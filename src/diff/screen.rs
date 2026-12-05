@@ -846,19 +846,20 @@ impl DiffScreen {
 
     /// The first row to draw so the cursor shows with some rows around it.
     fn visible_top(&self, look: &Look, height: usize) -> usize {
-        let mut top = self.top.get().min(self.cursor.saturating_sub(SCROLL_OFF));
-        if self.cursor < top + SCROLL_OFF {
-            top = self.cursor.saturating_sub(SCROLL_OFF);
-        }
         let last = self.layout.rows.len().saturating_sub(1);
         let below = (self.cursor + SCROLL_OFF).min(last);
-        loop {
-            let used: usize = (top..=below).map(|r| look.height(r)).sum();
-            if used <= height || top >= self.cursor {
-                break;
-            }
-            top += 1;
+        let mut lowest = below + 1;
+        let mut used = 0;
+        while lowest > 0 && used + look.height(lowest - 1) <= height {
+            lowest -= 1;
+            used += look.height(lowest);
         }
+        let top = self
+            .top
+            .get()
+            .min(self.cursor.saturating_sub(SCROLL_OFF))
+            .max(lowest)
+            .min(self.cursor);
         // No blank screen below the last row while earlier rows could fill it.
         let mut fill_from = last;
         let mut used = look.height(last);
@@ -1233,5 +1234,75 @@ impl Screen for DiffScreen {
             }
         };
         Line::from(text).fg(Color::DarkGray)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::source::Source;
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use std::fmt::Write as _;
+
+    fn key(screen: &mut DiffScreen, c: char) {
+        screen.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+
+    fn shown(screen: &DiffScreen, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|f| screen.draw(f, f.area(), jiff::Timestamp::now()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                let line: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+                line.trim_end().to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn g_and_capital_g_show_the_ends_of_a_long_diff_with_no_blank_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines = 3000;
+        let mut patch = format!(
+            "diff --git a/long.txt b/long.txt\n--- a/long.txt\n+++ b/long.txt\n@@ -1,{lines} +1,{lines} @@\n"
+        );
+        for i in 1..=lines {
+            writeln!(patch, "-old line {i}").unwrap();
+        }
+        for i in 1..=lines {
+            writeln!(patch, "+new line {i}").unwrap();
+        }
+        let file = dir.path().join("long.diff");
+        std::fs::write(&file, patch).unwrap();
+        let spec = Spec {
+            source: Source::Patch(file),
+            paths: Vec::new(),
+        };
+        let loaded = super::super::load(&spec, dir.path()).unwrap();
+        let (mut screen, _) = DiffScreen::new(
+            spec,
+            dir.path().to_owned(),
+            dir.path().join("state"),
+            Mode::Split,
+            Theme::default(),
+        );
+        screen.done(&Done::Diff(DiffDone::Loaded {
+            generation: 1,
+            result: Ok(Arc::new(loaded)),
+        }));
+
+        key(&mut screen, 'G');
+        let end = shown(&screen, 80, 12);
+        assert!(end[11].contains("new line 3000"), "{end:#?}");
+        assert!(end[10].contains("new line 2999"), "{end:#?}");
+
+        key(&mut screen, 'g');
+        let start = shown(&screen, 80, 12);
+        assert!(start[0].contains("long.txt +3000 −3000"), "{start:#?}");
+        assert!(start[1].contains("old line 1 "), "{start:#?}");
     }
 }
