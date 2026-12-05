@@ -5,10 +5,13 @@ Checks every source (uncommitted, staged, branch, base, range, revision,
 patch, a path filter), a rename, a binary file, an untracked file, changed
 word emphasis, a comment saved and listed by `hl comments --json`, an edit
 appearing while the viewer is open with no key pressed, and ⇧⌘D placement
-through `rex do` with a temp REX_CONFIG. Then times opening a 20k-line
-diff. Creates its own session (labelled hemlock-e2e-diff) and destroys it.
-Uses a temp HEMLOCK_HOME under /tmp and a fake pbcopy first on PATH, so the
-clipboard and your config are never touched.
+through `rex do` with a temp REX_CONFIG. On a Rust file: syntax colours,
+a fold labelled with the real enclosing function, sticky scope headers, the
+outline, `@` delivering a fenced excerpt to a fake agent, and ⇧⌘A through
+`rex do` opening the ask box. Then times opening a 20k-line diff. Creates
+its own session (labelled hemlock-e2e-diff) and destroys it. Uses a temp
+HEMLOCK_HOME under /tmp and a fake pbcopy first on PATH, so the clipboard
+and your config are never touched; the fake agent logs what it reads.
 
     python3 scripts/e2e-diff.py [path/to/hemlock]
 """
@@ -28,6 +31,8 @@ TMP = tempfile.mkdtemp(prefix="hl-e2e-diff.", dir="/tmp")
 HOME = os.path.join(TMP, "h")
 REPO = os.path.join(TMP, "repo")
 BIG = os.path.join(TMP, "big")
+STRUCT = os.path.join(TMP, "struct")
+AGENT_LOG = os.path.join(TMP, "agent.log")
 FAKEBIN = os.path.join(TMP, "bin")
 HLBIN = os.path.join(TMP, "hl-bin")
 CLIPBOARD = os.path.join(TMP, "clipboard")
@@ -72,6 +77,26 @@ fn main() {
 """
 
 
+LIB = ("use std::fmt;\n\nstruct Tints {\n    removed: u8,\n}\n\nimpl Tints {\n    fn new() -> Tints {\n"
+       + "".join(f"        let v{i} = {i};\n" for i in range(30))
+       + "        let retries = 3;\n        Tints { removed: 0 }\n    }\n}\n")
+
+# A fake agent: reports claude-code idle to Rex (OSC 7501) and logs stdin.
+FAKE_AGENT = r'''
+import os, select, sys, tty
+log = sys.argv[1]
+os.write(1, b"fake claude ready\r\n\x1b[?2004h\x1b]7501;state=idle:app=claude-code\x1b\\")
+tty.setraw(0)
+with open(log, "ab", buffering=0) as out:
+    while True:
+        if select.select([0], [], [], 0.05)[0]:
+            data = os.read(0, 65536)
+            if not data:
+                break
+            out.write(data)
+'''
+
+
 def setup():
     for d in (HOME, REPO, FAKEBIN, HLBIN):
         os.makedirs(d)
@@ -100,6 +125,15 @@ def setup():
     out = subprocess.run(["git", "-C", REPO, "diff", "main..feature"], capture_output=True, text=True,
                          check=True, env=GIT_ENV).stdout
     write(os.path.join(TMP, "change.diff"), out)
+    os.makedirs(STRUCT)
+    git("init", "-q", "-b", "main", cwd=STRUCT)
+    git("config", "user.email", "e2e@example.com", cwd=STRUCT)
+    git("config", "user.name", "e2e", cwd=STRUCT)
+    write(os.path.join(STRUCT, "src/lib.rs"), LIB)
+    git("add", "-A", cwd=STRUCT)
+    git("commit", "-qm", "init", cwd=STRUCT)
+    write(os.path.join(STRUCT, "src/lib.rs"), LIB.replace("retries = 3", "retries = 5"))
+    write(os.path.join(TMP, "fake_agent.py"), FAKE_AGENT)
 
 
 def rex(method, args):
@@ -190,6 +224,7 @@ def main():
         comments(session, pane)
         live_reload(session, pane)
         lua_action(session)
+        structure_and_ask(session)
         big_diff(session)
     finally:
         rex("session.destroy", {"session_id": session})
@@ -324,6 +359,111 @@ def lua_action(session):
           (run.stderr, shown[:400]))
     shown = quit_viewer(session, pane)
     check("…by typing hl diff at its prompt", "e2e% hl diff" in shown, shown[-400:])
+
+
+def agent_log():
+    return open(AGENT_LOG, "rb").read() if os.path.exists(AGENT_LOG) else b""
+
+
+def structure_and_ask(session):
+    """A Rust file in a tab of its own, beside a fake claude in the same repo."""
+    pane = zsh_pane(session, STRUCT)
+    agent = rex("session.new_split", {"session_id": session, "anchor_id": pane, "direction": "horizontal",
+                                      "side": "after", "focus": False, "layout": {"block": {
+                                          "flavor": SHELL, "label": "fake-claude", "options": {
+                                              "cwd": STRUCT,
+                                              "command": [sys.executable, os.path.join(TMP, "fake_agent.py"),
+                                                          AGENT_LOG]}}}})["block_ids"][0]
+    wait_for(session, agent, lambda s: "fake claude ready" in s)
+    rex("session.focus_block", {"session_id": session, "block_id": pane})
+    shown = open_diff(session, pane, "")
+    print("     --- src/lib.rs, first screen ---")
+    print("\n".join("     " + line for line in shown.splitlines()[:12]))
+    vt = screen(session, pane, "vt")
+    colours = {name: re.search(r"\x1b\[[0-9;]*38;5;" + code + r"[;m][^\x1b]*" + word, vt) is not None
+               for name, code, word in [("keyword", "5", "let"), ("number", "6", "27"), ("type", "3", "Tints")]}
+    print(f"     colours found: {colours}")
+    check("a Rust file shows syntax colours from the palette (keyword, number, type)", all(colours.values()),
+          repr(vt[:600]))
+    check("the fold is labelled with the real enclosing function, not git's impl line",
+          re.search(r"⋯ 35 unmodified lines · fn new\(\) -> Tints$", shown, re.M) is not None, shown)
+
+    send(session, pane, "j\r")
+    wait_for(session, pane, lambda s: "fn new() -> Tints {" in s, timeout=5)
+    send(session, pane, "j" * 25)
+    shown = wait_for(session, pane, lambda s: re.match(r"\s*7 impl Tints \{", s) is not None, timeout=5)
+    lines = shown.splitlines()
+    print("     --- scrolled into fn new ---")
+    print("\n".join("     " + line for line in lines[:6]))
+    check("the headers of the scopes scrolled into stay pinned at the top",
+          re.match(r"\s*7 impl Tints \{", lines[0]) is not None
+          and re.match(r"\s*8     fn new\(\) -> Tints \{", lines[1]) is not None, shown[:600])
+
+    send(session, pane, "t")
+    shown = wait_for(session, pane, lambda s: "◆ struct Tints" in s, timeout=5)
+    print("     --- outline sidebar ---")
+    print("\n".join("     " + line[:60] for line in shown.splitlines()[:6]))
+    send(session, pane, "g\r")
+    shown = wait_for(session, pane, lambda s: "src/lib.rs:3 " in s, timeout=5)
+    check("the outline lists the scopes and enter jumps to one inside a fold",
+          "src/lib.rs:3 " in shown and "ƒ fn new() -> Tints" in shown, shown[-800:])
+    quit_viewer(session, pane)
+
+    open_diff(session, pane, "")
+    send(session, pane, "jjjjV")
+    wait_for(session, pane, lambda s: "selecting" in s, timeout=5)
+    send(session, pane, "j@")
+    shown = wait_for(session, pane, lambda s: "→ claude" in s, timeout=10)
+    check("@ on a selection opens the ask box aimed at the agent beside it",
+          "→ claude" in shown and "src/lib.rs lines 38-39 (new side)" in shown, shown[-800:])
+    send(session, pane, "Why 5?\r")
+    want = [b"Why 5?\n\nsrc/lib.rs lines 38-39 (new side) \xc2\xb7 uncommitted changes (in ",
+            b"-        let retries = 3;\n+        let retries = 5;",
+            b"They sit in `fn new() -> Tints` (src/lib.rs lines 8-41, new side):",
+            b"    fn new() -> Tints {\n        let v0 = 0;"]
+    got = wait_for(session, pane, lambda s: all(w in agent_log() for w in want), timeout=10) and agent_log()
+    print("     --- the fake agent received ---")
+    print("\n".join("     " + line for line in agent_log().decode(errors="replace").splitlines()[:14]))
+    check("…and delivers the question, the fenced excerpt with its place, and the enclosing function",
+          all(w in got for w in want), got)
+    wait_for(session, pane, lambda s: "Sent to claude" in s, timeout=5)
+    send(session, pane, "\x1b")
+    shown = wait_for(session, pane, lambda s: "src/lib.rs:39" in s and "selecting" in s, timeout=5)
+    check("closing the box returns to the viewer as it was", "src/lib.rs:39" in shown and "selecting" in shown,
+          shown[-400:])
+    send(session, pane, "\x1b")
+
+    # ⇧⌘A from the fake agent's pane: Lua finds the viewer in the tab. The
+    # action's processes get Rex's environment, so its bin is a wrapper
+    # that points them at the temp HEMLOCK_HOME.
+    rex_dir = os.path.join(TMP, "rex-ask")
+    os.makedirs(rex_dir)
+    env = dict(ENV, REX_CONFIG=os.path.join(rex_dir, "init.lua"))
+    subprocess.run([BIN, "rex", "install", "--no-reload"], env=env, check=True, capture_output=True)
+    plugin = os.path.join(rex_dir, "plugins/hemlock")
+    wrapper = os.path.join(TMP, "hemlock-wrapper")
+    write(wrapper, f"#!/bin/sh\nexec /usr/bin/env HEMLOCK_HOME='{HOME}' '{BIN}' \"$@\"\n")
+    os.chmod(wrapper, 0o755)
+    script = os.path.join(TMP, "ask.lua")
+    write(script, f'dofile({json.dumps(plugin + "/init.lua")}).setup({{ bin = {json.dumps(wrapper)}, dir = {json.dumps(plugin)} }})\n'
+          'local _, err = rex.invoke("hemlock_agents_ask")\n'
+          'if err then error(err, 0) end\n')
+    plan = json.loads(subprocess.run([BIN, "rex", "plan", "--json"], env=env, capture_output=True,
+                                     text=True, check=True).stdout)
+    agents = next(f for f in plan["features"] if f["id"] == "agents")
+    keys = {a["name"]: a["key"] for a in agents["actions"]}
+    check("the agents feature binds ⇧⌘A to ask", keys.get("ask") == "shift+cmd+a", keys)
+    run = subprocess.run(["rex", "do", "-s", session, "-b", agent, script], env=env, capture_output=True, text=True)
+    shown = wait_for(session, pane, lambda s: "→ claude" in s, timeout=10)
+    focused = [w["focused_block_id"] for w in rex("session.view", {"session_id": session})["windows"]
+               if w["focused_block_id"] in (pane, agent)]
+    check("⇧⌘A from another pane in the tab opens the viewer's ask box and focuses the viewer",
+          run.returncode == 0 and "→ claude" in shown and focused == [pane], (run.stderr, shown[-500:], focused))
+    send(session, pane, "\x1b")
+    quit_viewer(session, pane)
+    run = subprocess.run(["rex", "do", "-s", session, "-b", pane, script], env=env, capture_output=True, text=True)
+    check("…and with no viewer in the tab, says to open hl diff first",
+          run.returncode != 0 and "open hl diff first" in run.stderr, (run.returncode, run.stderr))
 
 
 def big_diff(session):

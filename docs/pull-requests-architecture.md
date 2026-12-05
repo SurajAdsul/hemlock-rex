@@ -57,7 +57,8 @@ src/
     layout.rs        pure: Diff and settings into display rows (split, inline, folds)
     words.rs         pure: pair removed and added lines, mark the changed words (`similar`)
     blobs.rs         full old and new file contents (git cat-file --batch, or GraphQL blobs)
-    syntax.rs        tree-sitter: token colours, scope lines, outline, enclosing function
+    syntax.rs        tree-sitter: token colours, scopes (fold labels, sticky lines, outline,
+                     the enclosing function in asks), parsed per file side on first draw
     watch.rs         reload working-tree diffs when files change (`notify`)
     comments.rs      comment store (JSON per diff key)
     screen.rs        Diff screen: navigation, selection, comments, ask box
@@ -71,7 +72,9 @@ src/
     client.rs        + list_sessions, list_blocks, program_status, process (cwd), new_split, inspect
     paste.rs         moved from prompts/paste.rs, shared by prompts and agent
     place.rs         `hemlock rex place` (decision 6)
-    tell.rs          `hemlock rex tell <block> <request>` (client side of view/control.rs)
+    tell.rs          `hemlock rex tell <block> ask`: the pane, else another pane in its tab
+                     whose viewer answers, which is focused (client side of view/control.rs)
+    theme.rs         Rex's theme from the Mac app's preferences, read only (diff tints)
 lua/
   pulls.lua          ⇧⌘G: place `hl pr`
   diff.lua           ⇧⌘D: place `hl diff`; palette: staged, branch
@@ -185,15 +188,16 @@ Read 2026-12-05 from source: leaf (`Cargo.toml`, `src/diff.rs`, `src/linediff.rs
 | Full file contents | no; context is what the patch has | yes: git locally; one `gh api …/contents` REST call per file for a PR, 8 at a time | yes: one `git cat-file --batch` process locally; for a PR, GraphQL `object(expression: "sha:path")` blobs, many files per call |
 | Pairing removed and added lines | by similarity, so moved lines pair with their match (from `@pierre/diffs`) | by position, as GitHub does | by similarity, as leaf |
 | Changed words | `similar` word diff | `similar` unicode-word diff, shown only when at least 20% of the line is unchanged (git's diff-highlight rule) | `similar`, with both the similarity pairing and the 20% rule |
-| Syntax colours | WebAssembly lexers run by `wasmtime` | `tree-sitter-highlight` with about 19 grammars compiled in, run on whole files | `tree-sitter-highlight` on whole files, with a chosen set of grammars |
+| Syntax colours | WebAssembly lexers run by `wasmtime` | `tree-sitter-highlight` with about 19 grammars compiled in, run on whole files | `tree-sitter-highlight` on whole files, with 15 grammar crates chosen by their measured size (below) |
 | Code structure | regex outline | tree-sitter: sticky scope lines and context lines while scrolling | tree-sitter: sticky scope lines, real enclosing-function fold labels, outline, and the enclosing function in ask-the-agent context |
-| Colour scheme | the terminal's palette; reads Rex's theme from the Mac app's settings, else asks the terminal | 11 fixed RGB themes (GitHub, gruvbox, one-dark, solarized, flexoki, …), dark or light picked by background luminance (`terminal-light`) | tokens in the terminal's 16-colour palette, so they follow the Rex theme; line tints blended from the real background (asked with OSC 11) |
+| Colour scheme | the terminal's palette; reads Rex's theme from the Mac app's settings, else asks the terminal | 11 fixed RGB themes (GitHub, gruvbox, one-dark, solarized, flexoki, …), dark or light picked by background luminance (`terminal-light`) | tokens in the terminal's 16-colour palette, so they follow the Rex theme; line tints blended from the real background, read from Rex's preferences as leaf does (Rex 1.0.1 doesn't answer OSC 11), else asked with OSC 11 |
 | Live reload | `r` | file watcher (`notify`, debounced) | file watcher for working-tree diffs, so edits an agent makes appear while you read |
 
 Why each HemLock choice:
 - **Hunks from git or GitHub, not recomputed.** A posted comment's line numbers must match the diff GitHub shows, and a local diff should match what `git diff` prints, including the user's `diff.algorithm` and rename settings. Lumen recomputes hunks with its own Myers diff, so its hunks can differ from GitHub's.
 - **Full file contents as well.** With whole files, unchanged runs expand to any length, multi-line strings and comments highlight correctly (per-hunk highlighting gets them wrong), and tree-sitter can parse the file for structure. HemLock fetches them more cheaply than lumen. Checked: one GraphQL call returned two whole files from cli/cli, with `null` for a missing path (a new or deleted file), for rate-limit cost 1 in 0.5 s.
-- **tree-sitter over syntect.** Colours alone would favour syntect, which covers more languages with no C code. But the parse tree also gives sticky scope lines, fold labels, the outline, and the enclosing function to send with an ask. Files in languages without a compiled grammar show plain, with the structure features off. Phase 5 measures the binary size and the build cost of each grammar. `cargo install` needs a C compiler for the grammars; the prebuilt brew and shell installs don't.
+- **tree-sitter over syntect.** Colours alone would favour syntect, which covers more languages with no C code. But the parse tree also gives sticky scope lines, fold labels, the outline, and the enclosing function to send with an ask. Files in languages without a compiled grammar show plain, with the structure features off. `cargo install` needs a C compiler for the grammars; the prebuilt brew and shell installs don't.
+- **Which grammars (measured 2026-12-06).** Each grammar's parse tables are linked whole, so each costs its full size. Linked bytes per grammar, from a release build's linker map (`-Wl,-map`): SQL (`tree-sitter-sequel`) 13.4 MB, C# 7.2 MB, Swift 4.2 MB, C++ 3.4 MB, TypeScript and TSX 2.9 MB, Ruby 2.1 MB, Elixir 1.4 MB, Bash 1.4 MB, Rust 1.1 MB, PHP 1.1 MB, Markdown 0.8 MB, Zig 0.7 MB, C 0.6 MB, Python 0.5 MB, Java 0.4 MB, JavaScript 0.4 MB, Go 0.2 MB, YAML 0.2 MB, CSS 0.1 MB, and TOML, HTML and JSON under 30 KB each; tree-sitter's runtime and the regex crates its queries use add 1.4 MB once. With all of them the binary went from 5.9 MB to 50.5 MB. HemLock keeps a grammar when it costs at most about 1.5 MB and the language is common in the repos people review, with TypeScript as the one exception: TypeScript, TSX, JavaScript, Rust, Python, Go, Java, C, PHP, Bash, Markdown, JSON, YAML, TOML, CSS and HTML. That is a 17.8 MB release binary. Left out: SQL, C#, Swift and C++ for their size, Ruby at 2.1 MB, and Elixir and Zig as less common. Kotlin has no healthy crate: `tree-sitter-kotlin-ng` ships no highlight query, and `tree-sitter-kotlin` targets an old tree-sitter. Each language's queries compile on first use (Rust 33 ms, TypeScript 40 ms, most under 5 ms), on a thread started as the diff loads, so the first draw doesn't wait for them. A side parses at about 3-4 MB/s; a side over 512 KB shows plain.
 - **Terminal palette over fixed themes.** Fixed RGB themes clash with whatever theme the user picked in Rex. The 16-colour palette follows it in light and dark with no detection. Only the added and removed line tints need the real background colour, to blend a faint green or red into it.
 
 ## Data flow## Data flow
@@ -217,12 +221,13 @@ Toggling views or states runs the same steps for the new scope.
 1. `DiffSource` produces a patch: `git diff --no-color --find-renames` for local sources, `Forge::patch` for a PR.
 2. `patch.rs` parses it into a `Diff`, and `layout.rs` lays it out as rows.
 3. `blobs.rs` loads the full old and new contents in one batch. Unchanged runs between hunks fold, labelled with the enclosing function from the parse tree, and expand from the contents already loaded.
-4. Comments load from and save to `~/.local/state/hemlock/comments/<key-hash>.json`.
+4. `syntax.rs` parses a file's side the first time one of its rows is drawn, so opening a big diff costs only the files on screen. The colours, the fold labels, the scope headers pinned above the code, the outline (`t`, `T`) and the context sent with an ask all come from that one parse.
+5. Comments load from and save to `~/.local/state/hemlock/comments/<key-hash>.json`.
 
 **Placement and control:**
 1. ⇧⌘G runs `hemlock rex place <block> pulls -- pr`.
 2. If the pane runs a HemLock viewer, `place` sends `open pr` over that viewer's control socket (`~/.local/state/hemlock/control/<block>.sock`). If the pane is at a shell prompt, it types `hl pr`. If the pane is busy, it splits right.
-3. ⇧⌘A runs `hemlock rex tell <viewer block in this tab> ask`, and the viewer opens its ask box on the current line or selection.
+3. ⇧⌘A runs `hemlock rex tell <focused block> ask`. The binary, not the Lua, finds the viewer: it tells the focused pane, else each other pane in that tab until one's control socket answers, and focuses that pane. The viewer opens its ask box on the current line or selection. With no viewer in the tab, the action fails with "open hl diff first", which Rex shows.
 
 ## Storage additions
 
@@ -262,9 +267,9 @@ All phases ship together in one release (decided 2026-12-05). Each phase is a bu
    - Check: parser tests on real `git diff` output (renames, binary files, new and deleted files, no newline at end of file), and a throwaway-session run of ask from the diff.
 5. **Diff extras.**
    - Add tree-sitter colours and structure (sticky scope lines, outline, enclosing function in asks), after measuring the cost of each grammar, and posting comments to GitHub.
+   - Built so far (5a): colours, structure, `@` and ⇧⌘A asks, and Rex's theme for the tints. Posting comments waits for phase 3's forge actions.
 
 ## Open questions
 
 - **Sandbox repo.** Write actions (merge, approve, close, post comment) need a sandbox GitHub repo for checks in phase 3. Which repo?
-- **Grammar set.** Which tree-sitter grammars to compile in. Each adds binary size; phase 5 measures them, starting from lumen's list.
 - **Ask box speed.** Gathering candidates takes about two Rex calls per pane. Measure on a real session in phase 2, and cache the candidates while the ask box is open if the delay shows.
