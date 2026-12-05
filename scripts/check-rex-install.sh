@@ -1,13 +1,16 @@
 #!/bin/sh
 # Installs HemLock into a throwaway Rex config and asks Rex to load it.
-# Never touches your real Rex config or HemLock library.
+# Never touches your real Rex config, HemLock library or installed binary:
+# the hl link checks run a copy on a temp PATH entry.
 #   sh scripts/check-rex-install.sh [path/to/hemlock]
 set -eu
 bin=${1:-target/debug/hemlock}
 case $bin in /*) ;; *) bin=$(pwd)/$bin ;; esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hemlock-check.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/rex" "$tmp/home"
+mkdir -p "$tmp/rex" "$tmp/home" "$tmp/path"
+# First on PATH, so hl link lookups find this copy, never an installed one.
+export PATH="$tmp/path:$PATH"
 printf -- '-- user config\nrex.bind("cmd+0", "client.font.reset")\n' > "$tmp/rex/init.lua"
 cp "$tmp/rex/init.lua" "$tmp/original.lua"
 export REX_CONFIG="$tmp/rex/init.lua" HEMLOCK_HOME="$tmp/home"
@@ -40,7 +43,7 @@ fi
 # status and print a line matching the pattern.
 expect() {
   set +e
-  out=$("$bin" rex doctor 2>&1)
+  out=$("${doctor_bin:-$bin}" rex doctor 2>&1)
   got=$?
   set -e
   printf '%s\n' "$out"
@@ -80,3 +83,26 @@ expect 1 "^FAIL  bin .*/bin/hemlock, which isn't an executable file"
 echo "--- doctor with no managed block"
 "$bin" rex uninstall --no-reload >/dev/null
 expect 1 '^FAIL  init-block .*has no `-- >>> hemlock >>>` block'
+
+echo "--- hl link: install puts hl -> hemlock beside the hemlock on PATH"
+cp "$bin" "$tmp/path/hemlock"
+here="$tmp/path/hemlock"
+"$here" rex install --no-reload
+[ "$(readlink "$tmp/path/hl")" = hemlock ] || { echo "--- expected hl -> hemlock" >&2; exit 1; }
+"$here" rex install --no-reload | grep -q 'hl runs HemLock' && { echo "--- a second install repeated the link message" >&2; exit 1; }
+doctor_bin=$here
+expect 0 "^pass  short-name .*/path/hl runs HemLock"
+
+echo "--- hl link: uninstall removes it"
+"$here" rex uninstall --no-reload
+[ ! -e "$tmp/path/hl" ] && [ ! -L "$tmp/path/hl" ] || { echo "--- uninstall left hl" >&2; exit 1; }
+
+echo "--- hl link: another program's hl is left alone"
+printf '#!/bin/sh\necho other hl\n' > "$tmp/path/hl"
+chmod +x "$tmp/path/hl"
+"$here" rex install --no-reload | tee "$tmp/install.out"
+grep -q 'alias hl=hemlock' "$tmp/install.out" || { echo "--- install didn't suggest the alias" >&2; exit 1; }
+expect 0 "^warn  short-name .*another program"
+"$here" rex uninstall --no-reload
+[ "$("$tmp/path/hl")" = "other hl" ] || { echo "--- the other hl was changed" >&2; exit 1; }
+echo "--- all install checks passed"

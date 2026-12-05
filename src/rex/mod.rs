@@ -8,18 +8,19 @@ pub mod paste;
 
 use crate::config::load_plan;
 use crate::paths::{Dirs, invoked_binary, rex_init_lua};
+use crate::shortname;
 use anyhow::Result;
 use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum Cmd {
-    /// Load HemLock into Rex's config, then reload it.
+    /// Load HemLock into Rex's config, link `hl` to `hemlock`, then reload.
     Install {
         /// Don't run `rex config reload` afterwards.
         #[arg(long)]
         no_reload: bool,
     },
-    /// Take HemLock out of Rex's config, then reload it.
+    /// Take HemLock out of Rex's config and remove the `hl` link, then reload.
     Uninstall {
         #[arg(long)]
         no_reload: bool,
@@ -48,12 +49,14 @@ pub fn run(cmd: Cmd) -> Result<()> {
                 init.display(),
                 dir.display()
             );
+            shortname::link_on_path();
             reload(no_reload)
         }
         Cmd::Uninstall { no_reload } => {
             let init = rex_init_lua()?;
             install::uninstall(&init)?;
             println!("Removed HemLock from {}.", init.display());
+            shortname::unlink_on_path();
             reload(no_reload)
         }
         Cmd::Plan { json } => {

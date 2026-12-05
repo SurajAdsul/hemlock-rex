@@ -5,6 +5,7 @@ use super::{Check, Facts, Installed, Outcome, Server, shell_quote};
 use crate::config::Plan;
 use crate::rex::client::Binding;
 use crate::rex::install::{BEGIN, END};
+use crate::shortname::Status;
 use std::path::Path;
 
 pub const CORE: &[Check] = &[
@@ -36,7 +37,43 @@ pub const CORE: &[Check] = &[
         name: "keys",
         run: keys,
     },
+    Check {
+        name: "short-name",
+        run: short_name,
+    },
 ];
+
+fn short_name(f: &Facts) -> Outcome {
+    let (dir, status) = match &f.short_name {
+        Ok(Some(found)) => found,
+        Ok(None) => {
+            return Outcome::Skip(
+                "the hemlock on PATH isn't this binary, so there's no place for hl".into(),
+            );
+        }
+        Err(e) => return Outcome::Skip(format!("couldn't find this binary: {e:#}")),
+    };
+    let link = dir.join("hl");
+    let link = link.display();
+    match status {
+        Status::Linked => Outcome::Pass(format!("{link} runs HemLock")),
+        Status::Missing => Outcome::Warn {
+            found: format!("there's no {link}, so `hl` doesn't run HemLock"),
+            fix: install_cmd(f),
+        },
+        Status::Dangling => Outcome::Warn {
+            found: format!("{link} points at a hemlock that's gone or moved"),
+            fix: install_cmd(f),
+        },
+        Status::TakenByOther(other) => Outcome::Warn {
+            found: format!(
+                "{link} is another program ({}), so HemLock leaves it alone",
+                other.display()
+            ),
+            fix: "add `alias hl=hemlock` to your shell's rc file".into(),
+        },
+    }
+}
 
 fn install_cmd(f: &Facts) -> String {
     format!("{} rex install", f.hemlock)
@@ -329,6 +366,7 @@ mod tests {
     use crate::features::FEATURES;
     use crate::paths::Dirs;
     use crate::rex::install::{ManagedBlock, plugin_files};
+    use crate::shortname;
     use anyhow::anyhow;
     use serde_json::json;
     use std::path::{Path, PathBuf};
@@ -382,6 +420,7 @@ mod tests {
             plan: plan(FEATURES, &Config::default()),
             dirs: Dirs::under(home),
             hemlock: "hemlock".into(),
+            short_name: Ok(Some(("/bin".into(), shortname::Status::Linked))),
         }
     }
 
@@ -434,6 +473,7 @@ mod tests {
                 "plan",
                 "actions",
                 "keys",
+                "short-name",
                 "prompts-library"
             ]
         );
@@ -656,6 +696,43 @@ mod tests {
         let f = healthy(home.path());
         assert_eq!(status(&examine(&f), "prompts-library"), Status::Pass);
         assert!(!f.dirs.prompts.exists());
+    }
+
+    #[test]
+    fn another_programs_hl_warns_and_suggests_an_alias() {
+        let home = home();
+        let mut f = healthy(home.path());
+        f.short_name = Ok(Some((
+            "/opt/homebrew/bin".into(),
+            shortname::Status::TakenByOther("/opt/homebrew/Cellar/hl/0.31/bin/hl".into()),
+        )));
+        let report = examine(&f);
+        let short = check(&report, "short-name");
+        assert_eq!(short.status, Status::Warn);
+        assert!(short.found.contains("/opt/homebrew/Cellar/hl/0.31/bin/hl"));
+        assert!(short.fix.as_deref().unwrap().contains("alias hl=hemlock"));
+        assert!(report.ok);
+    }
+
+    #[test]
+    fn a_missing_or_dangling_hl_warns_with_reinstall() {
+        let home = home();
+        for status in [shortname::Status::Missing, shortname::Status::Dangling] {
+            let mut f = healthy(home.path());
+            f.short_name = Ok(Some(("/bin".into(), status)));
+            let report = examine(&f);
+            let short = check(&report, "short-name");
+            assert_eq!(short.status, Status::Warn);
+            assert_eq!(short.fix.as_deref(), Some("hemlock rex install"));
+        }
+    }
+
+    #[test]
+    fn a_dev_build_skips_the_short_name() {
+        let home = home();
+        let mut f = healthy(home.path());
+        f.short_name = Ok(None);
+        assert_eq!(status(&examine(&f), "short-name"), Status::Skip);
     }
 
     #[test]

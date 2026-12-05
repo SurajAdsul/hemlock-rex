@@ -2,9 +2,10 @@
 
 use super::{Facts, Installed, PluginFile, RexState, Server, shell_quote};
 use crate::config::load_plan;
-use crate::paths::{Dirs, find_on_path, invoked_binary, is_executable, rex_init_lua};
+use crate::paths::{Dirs, find_on_path, invoked_binary, is_executable, rex_init_lua, same_file};
 use crate::rex::client::Rex;
 use crate::rex::install::{ManagedBlock, plugin_files, read_block, read_or_empty};
+use crate::shortname;
 use anyhow::Result;
 use std::fs;
 use std::path::Path;
@@ -31,7 +32,14 @@ impl Facts {
             Some(found) if same_file(&found, &self_bin) => "hemlock".to_owned(),
             _ => shell_quote(&self_bin.to_string_lossy()),
         };
+        let short_name = shortname::bin_dir().map(|dir| {
+            dir.map(|dir| {
+                let status = shortname::check(&dir);
+                (dir, status)
+            })
+        });
         Ok(Facts {
+            short_name,
             init_lua,
             self_bin,
             install,
@@ -58,9 +66,4 @@ fn inspect(block: ManagedBlock, self_bin: &Path) -> Installed {
         plugin,
         block,
     }
-}
-
-/// Whether two paths, links followed, name the same file.
-fn same_file(a: &Path, b: &Path) -> bool {
-    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }

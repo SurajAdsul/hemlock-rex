@@ -16,6 +16,7 @@ use super::install::ManagedBlock;
 use crate::config::Plan;
 use crate::features::{FEATURES, Feature};
 use crate::paths::Dirs;
+use crate::shortname;
 use anyhow::{Result, bail};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -58,6 +59,9 @@ pub struct Facts {
     /// This binary, spelled for a fix command: `hemlock` when that's what
     /// `PATH` finds, else its full path.
     pub hemlock: String,
+    /// Where `hl` belongs and what's there; `None` when the `hemlock` on
+    /// `PATH` isn't this binary.
+    pub short_name: Result<Option<(PathBuf, shortname::Status)>>,
 }
 
 pub struct Installed {

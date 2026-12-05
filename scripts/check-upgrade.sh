@@ -203,4 +203,25 @@ echo "--- no releases"
 FAKE_API=404
 expect 1 'no published release' upgrade
 
+echo "--- the hl link: made beside the upgraded hemlock on PATH"
+FAKE_API=200
+layout cargo
+in_rex no
+PATH="$CARGO_HOME/bin:$PATH" expect 0 'hl runs HemLock' upgrade
+[ "$(readlink "$CARGO_HOME/bin/hl")" = hemlock ] || fail "no hl -> hemlock in $CARGO_HOME/bin"
+
+echo "--- the hl link: Homebrew's goes in bin, never the Cellar"
+layout brew
+in_rex no
+PATH="$FAKE_BREW/bin:$PATH" expect 0 'hl runs HemLock' upgrade
+[ "$(readlink "$FAKE_BREW/bin/hl")" = hemlock ] || fail "no hl -> hemlock in $FAKE_BREW/bin"
+[ ! -e "$FAKE_BREW/Cellar/hemlock/9.9.9/bin/hl" ] || fail "hl landed in the Cellar"
+
+echo "--- the hl link: another hl is left alone"
+layout cargo
+in_rex no
+printf 'other' > "$CARGO_HOME/bin/hl"
+PATH="$CARGO_HOME/bin:$PATH" expect 0 'alias hl=hemlock' upgrade
+[ "$(cat "$CARGO_HOME/bin/hl")" = other ] || fail "the other hl was changed"
+
 echo "--- all upgrade checks passed"

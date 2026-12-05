@@ -107,6 +107,7 @@ fn upgrade(args: UpgradeArgs) -> Result<ExitCode> {
                     bail!("the upgrade worked, but `{reinstall}` failed ({status})");
                 }
             }
+            crate::shortname::link_on_path();
             println!("Run `hemlock rex doctor` to check the setup.");
             Ok(ExitCode::SUCCESS)
         }

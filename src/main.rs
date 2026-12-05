@@ -3,6 +3,7 @@ mod features;
 mod paths;
 mod prompts;
 mod rex;
+mod shortname;
 mod upgrade;
 
 use clap::{Parser, Subcommand};
