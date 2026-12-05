@@ -1,0 +1,141 @@
+# HemLock
+
+HemLock adds features to the [Rex](https://www.superlogical.com/rex) terminal. Every feature ships in one binary, `hemlock`, and one Rex plugin.
+
+The first feature is **prompts**. Press ⌘' in a Rex pane to open your prompt library in a floating window. Pick a prompt, fill in its variables, and HemLock pastes it into the pane you were in.
+
+## Install
+
+Install the binary with one of these:
+
+```sh
+# Shell installer (macOS and Linux)
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/OWNER/hemlock/releases/latest/download/hemlock-rex-installer.sh | sh
+
+# Homebrew
+brew install OWNER/tap/hemlock
+
+# Cargo
+cargo install hemlock-rex
+```
+
+Then load it into Rex:
+
+```sh
+hemlock rex install
+```
+
+This writes the plugin to `plugins/hemlock/` next to Rex's `init.lua`, adds one managed block to `init.lua`, and reloads Rex's config. Running it again replaces the block. To remove HemLock from Rex, run `hemlock rex uninstall`.
+
+HemLock finds `init.lua` the way Rex does: `$REX_CONFIG`, then `$XDG_CONFIG_HOME/rex/init.lua`, then `~/.config/rex/init.lua`.
+
+## Prompts
+
+Press ⌘' in a local Rex pane. Press ⌘' again to close the picker.
+
+| Key | Action |
+|---|---|
+| type | Search titles, ids and tags |
+| ↑ ↓ | Move the selection |
+| Enter | Paste the prompt |
+| Shift+Enter, Ctrl+S, Alt+Enter | Paste the prompt, then press Enter in the pane |
+| 1 to 9 | Paste the prompt pinned to that slot (when the search is empty) |
+| Ctrl+E | Edit the selected prompt in `$EDITOR` |
+| Ctrl+N | Write a new prompt in `$EDITOR` |
+| Esc | Close the picker, or leave the variable form |
+
+Prompts for the program in the pane rank first. Prompts you use often and recently rank next.
+
+If the pane's program has turned on bracketed paste, HemLock wraps the prompt so the program receives it as one paste. If bracketed paste is off, a shell would run a multi-line prompt line by line, so HemLock asks before it pastes.
+
+The prompts feature works in local sessions only. In a session on a remote host it shows an error.
+
+### Prompt files
+
+Each prompt is one Markdown file in `~/.config/hemlock/prompts/`. The file name, without `.md`, is the prompt's id. Use lowercase letters, digits, `-` and `_`. On first run, HemLock adds three example prompts.
+
+```markdown
+---
+title: Explain an error
+tags: [debug]
+apps: [claude, codex]   # rank first in these panes: claude, codex, shell, or a program name
+submit: false           # true presses Enter after pasting
+pinned: 2               # 1 to 9: press this digit in the picker to paste
+---
+I hit this error while {{doing_what}}:
+
+{{clipboard}}
+
+Explain what causes it and suggest the smallest fix.
+```
+
+Every frontmatter field is optional. The title defaults to the id.
+
+### Variables
+
+HemLock fills in these variables:
+
+| Variable | Value |
+|---|---|
+| `{{cwd}}` | The pane's working directory |
+| `{{branch}}` | The git branch in that directory |
+| `{{clipboard}}` | The system clipboard |
+| `{{date}}` | Today's date, as `2026-12-05` |
+
+Any other `{{name}}` is a field in a form that the picker shows before it pastes. A name used twice is asked for once.
+
+### Commands
+
+```sh
+hemlock prompts list [--json]     # list the library
+hemlock prompts new [<id>]        # create a prompt and open it in $EDITOR
+hemlock prompts edit <id>
+hemlock prompts rm <id>
+hemlock prompts dir               # print the library's directory
+```
+
+Rex runs `hemlock prompts pick` and `hemlock prompts paste` for you. The **HemLock: Paste Prompt** action pastes one prompt by id, which you can bind to a key in Rex.
+
+## Configuration
+
+`~/.config/hemlock/config.toml` is optional:
+
+```toml
+[features.prompts]
+enabled = true
+keys = { open = "cmd+shift+p", paste = "" }   # "" removes a key
+```
+
+Run `hemlock rex plan` to see the features and keys that Rex will load. After you change this file, reload Rex's config with `rex config reload`.
+
+## Where files live
+
+| Path | Contents |
+|---|---|
+| `~/.config/hemlock/config.toml` | Optional settings |
+| `~/.config/hemlock/prompts/<id>.md` | One file per prompt |
+| `~/.local/state/hemlock/usage.json` | How often and when you used each prompt |
+
+`$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` move these. `$HEMLOCK_HOME` puts all of them in one directory, which the tests use.
+
+## Add a feature
+
+A feature is one module, one row in a table, and one subcommand:
+
+1. Add `src/<feature>/mod.rs` with a `pub const FEATURE: Feature` that names its id, title, actions and default keys, and `lua: include_str!("../../lua/<feature>.lua")`.
+2. Write `lua/<feature>.lua`. Its `setup(opts)` receives `opts.bin` and `opts.actions`, a list of `{ name, action, key }`. Register each action with `rex.action` and bind its key when `key` isn't nil.
+3. Add `crate::<feature>::FEATURE` to `FEATURES` in `src/features.rs`.
+4. Add a variant to `Cmd` in `src/main.rs` for the feature's own commands.
+
+`hemlock rex install` then writes the new Lua file, and the loader sets it up.
+
+## Development
+
+```sh
+cargo test
+cargo clippy -- -D warnings
+sh scripts/check-rex-install.sh     # install into a throwaway Rex config and run `rex config check`
+python3 scripts/e2e-picker.py       # drive the picker in a throwaway Rex session
+```
+
+Neither script touches your Rex config or prompt library.
