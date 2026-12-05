@@ -140,13 +140,12 @@ fn event_loop(
                 Some(failed) => screen = failed,
             },
             Effect::Change(change) => {
-                let follow = change.follows().cloned();
                 let applied = apply(terminal, session, change);
                 session.reload()?;
-                screen = match (applied, follow) {
-                    (Ok(()), Some(id)) => select(screen, &id, &session.cx()),
-                    (Ok(()), None) => screen,
-                    (Err(err), _) => Screen::Notice {
+                screen = match applied {
+                    Ok(Some(id)) => select(screen, &id, &session.cx()),
+                    Ok(None) => screen,
+                    Err(err) => Screen::Notice {
                         message: format!("{err:#}"),
                         back: Box::new(screen),
                     },
@@ -165,17 +164,33 @@ fn event_loop(
     }
 }
 
-/// Makes one change to the library on disk.
-fn apply(terminal: &mut DefaultTerminal, session: &Session, change: Change) -> Result<()> {
+/// Makes one change to the library on disk. Returns the prompt the list's
+/// selection should follow afterwards.
+fn apply(
+    terminal: &mut DefaultTerminal,
+    session: &Session,
+    change: Change,
+) -> Result<Option<PromptId>> {
+    let dirs = &session.dirs;
     match change {
-        Change::Edit(id) => suspended(terminal, || {
-            open_in_editor(&store::path_of(&session.dirs, &id))
-        }),
-        Change::New => suspended(terminal, || {
-            open_in_editor(&store::create(&session.dirs, None)?)
-        }),
-        Change::Delete(id) => store::remove(&session.dirs, &id),
-        Change::SetPin { prompt, slot } => store::set_pinned(&session.dirs, &prompt, slot),
+        Change::Edit(id) => {
+            suspended(terminal, || open_in_editor(&store::path_of(dirs, &id)))?;
+            Ok(Some(id))
+        }
+        Change::New => {
+            suspended(terminal, || open_in_editor(&store::create(dirs, None)?))?;
+            Ok(None)
+        }
+        Change::Delete(id) => store::remove(dirs, &id).map(|()| None),
+        Change::SetPin { prompt, slot } => {
+            store::set_pinned(dirs, &prompt, slot)?;
+            Ok(Some(prompt))
+        }
+        Change::Duplicate(id) => {
+            let copy = store::duplicate(dirs, &id)?;
+            suspended(terminal, || open_in_editor(&store::path_of(dirs, &copy)))?;
+            Ok(Some(copy))
+        }
     }
 }
 
@@ -232,6 +247,7 @@ fn translate(ev: event::Event) -> Option<Event> {
         KeyCode::Char('n') if ctrl => Event::New,
         KeyCode::Char('d') if ctrl => Event::Delete,
         KeyCode::Char('p') if ctrl => Event::Pin,
+        KeyCode::Char('y') if ctrl => Event::Duplicate,
         KeyCode::Char('c') if ctrl => Event::Esc,
         KeyCode::Char(c) if !ctrl && !alt => Event::Char(c),
         KeyCode::Esc => Event::Esc,

@@ -190,33 +190,60 @@ fn set_key(yaml: &str, key: &str, value: Option<&str>) -> String {
     out
 }
 
-/// Rewrites a prompt file's frontmatter with `edits`, and writes it only if
-/// it still parses and `took` holds for the result.
-fn update_frontmatter(
-    path: &Path,
-    id: &PromptId,
+/// Writes prompt `from`'s file, with `edits` made to its frontmatter, as
+/// prompt `to`. Writes only if the result parses and `took` holds for it.
+fn rewrite_frontmatter(
+    dirs: &Dirs,
+    from: &PromptId,
+    to: &PromptId,
     edits: &[(&str, Option<&str>)],
     took: impl FnOnce(&Prompt) -> bool,
 ) -> Result<()> {
-    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let source = path_of(dirs, from);
+    let text =
+        fs::read_to_string(&source).with_context(|| format!("reading {}", source.display()))?;
     let edited = edit_frontmatter(&text, edits);
-    let parsed = parse_prompt(id.clone(), &edited)
-        .with_context(|| format!("editing the frontmatter of {}", path.display()))?;
+    let parsed = parse_prompt(to.clone(), &edited)
+        .with_context(|| format!("editing the frontmatter of {}", source.display()))?;
     if !took(&parsed) {
-        bail!("couldn't edit the frontmatter of {}", path.display());
+        bail!("couldn't edit the frontmatter of {}", source.display());
     }
-    write_atomic(path, edited.as_bytes())
+    write_atomic(&path_of(dirs, to), edited.as_bytes())
 }
 
 /// Pins a prompt to a slot, 1 to 9, or unpins it with `None`.
 pub fn set_pinned(dirs: &Dirs, id: &PromptId, slot: Option<u8>) -> Result<()> {
     let value = slot.map(|s| s.to_string());
-    update_frontmatter(
-        &path_of(dirs, id),
+    rewrite_frontmatter(dirs, id, id, &[("pinned", value.as_deref())], |p| {
+        p.pinned == slot
+    })
+}
+
+/// Copies a prompt to the first free id of `<id>-copy`, `<id>-copy-2`, and
+/// so on, titled "<title> (copy)" and unpinned. Returns the new id.
+pub fn duplicate(dirs: &Dirs, id: &PromptId) -> Result<PromptId> {
+    let source = path_of(dirs, id);
+    let text =
+        fs::read_to_string(&source).with_context(|| format!("reading {}", source.display()))?;
+    let title = format!("{} (copy)", parse_prompt(id.clone(), &text)?.title);
+    let copy: PromptId = (1..)
+        .map(|n| match n {
+            1 => format!("{id}-copy"),
+            n => format!("{id}-copy-{n}"),
+        })
+        .filter_map(|name| name.parse().ok())
+        .find(|copy| !path_of(dirs, copy).exists())
+        .context("no free name")?;
+    // A JSON string is a valid YAML double-quoted scalar.
+    let quoted = serde_json::to_string(&title)?;
+    rewrite_frontmatter(
+        dirs,
         id,
-        &[("pinned", value.as_deref())],
-        |p| p.pinned == slot,
-    )
+        &copy,
+        &[("title", Some(&quoted)), ("pinned", None)],
+        |p| p.title == title && p.pinned.is_none(),
+    )?;
+    Ok(copy)
 }
 
 /// Counts a paste, for frecency ranking.
@@ -421,6 +448,32 @@ in it.
         assert_eq!(lib.get(&id("fix")).unwrap().pinned, Some(4));
         set_pinned(&dirs, &id("fix"), None).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), COMMENTED);
+    }
+
+    #[test]
+    fn duplicates_get_free_copy_names_unpinned_with_the_body_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        fs::create_dir_all(&dirs.prompts).unwrap();
+        let text = "---\ntitle: 'Fix: it'\npinned: 3\ntags: [a]  # kept\n---\nFix {{thing}}.\n";
+        fs::write(path_of(&dirs, &id("fix")), text).unwrap();
+
+        assert_eq!(duplicate(&dirs, &id("fix")).unwrap(), id("fix-copy"));
+        assert_eq!(duplicate(&dirs, &id("fix")).unwrap(), id("fix-copy-2"));
+        let copy = fs::read_to_string(path_of(&dirs, &id("fix-copy"))).unwrap();
+        assert_eq!(
+            copy,
+            "---\ntitle: \"Fix: it (copy)\"\ntags: [a]  # kept\n---\nFix {{thing}}.\n"
+        );
+        let (lib, warnings) = Library::load(&dirs).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            lib.get(&id("fix")).unwrap().pinned,
+            Some(3),
+            "the original keeps its pin"
+        );
+        let p = lib.get(&id("fix-copy-2")).unwrap();
+        assert_eq!((p.title.as_str(), p.pinned), ("Fix: it (copy)", None));
     }
 
     #[test]

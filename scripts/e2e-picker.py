@@ -115,7 +115,8 @@ def open_picker(session, target, *extra, path=PATH):
 
 
 def open_popup(session, args, path=PATH):
-    command = ["/usr/bin/env", f"HEMLOCK_HOME={HOME}", f"PATH={path}", BIN, *args]
+    # EDITOR=true stands in for the editor that ^e, ^n and ^y open.
+    command = ["/usr/bin/env", f"HEMLOCK_HOME={HOME}", f"PATH={path}", "VISUAL=", "EDITOR=true", BIN, *args]
     reply = rex("session.new_layer", {
         "session_id": session, "bounds": [0.2, 0.15, 0.6, 0.65], "focus": True,
         "layout": {"block": {"flavor": SHELL, "label": "hemlock:prompts",
@@ -350,6 +351,25 @@ def library_changes(session, target):
     wait_closed(session, popup)
     for slot in range(3, 10):
         os.remove(prompt_file(f"slot-{slot}"))
+
+    popup = open_picker(session, target)
+    typing(session, popup, "explain")
+    press(session, popup, ctrl("y"))
+    time.sleep(0.5)
+    copy = prompt_file("explain-error-copy")
+    with open(prompt_file("explain-error")) as f:
+        source = f.read()
+    copied = ""
+    if os.path.exists(copy):
+        with open(copy) as f:
+            copied = f.read()
+    want = source.replace("title: Explain an error\n", 'title: "Explain an error (copy)"\n').replace("pinned: 2\n", "")
+    check("^y copies the prompt to <id>-copy, retitled and unpinned", copied == want, copied)
+    shown = screen(session, popup)
+    check("the picker comes back from the editor with the copy listed",
+          "Explain an error (copy)" in shown, shown[-600:])
+    press(session, popup, ESC)
+    wait_closed(session, popup)
 
 
 def lua_toggle(session, target):

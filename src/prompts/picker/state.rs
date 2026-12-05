@@ -65,6 +65,7 @@ pub enum Event {
     New,
     Delete,
     Pin,
+    Duplicate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,16 +89,8 @@ pub enum Change {
         prompt: PromptId,
         slot: Option<u8>,
     },
-}
-
-impl Change {
-    /// The prompt the selection should follow once the change is made.
-    pub fn follows(&self) -> Option<&PromptId> {
-        match self {
-            Change::Edit(id) | Change::SetPin { prompt: id, .. } => Some(id),
-            Change::New | Change::Delete(_) => None,
-        }
-    }
+    /// Copy the prompt to a new id, then open the copy in `$EDITOR`.
+    Duplicate(PromptId),
 }
 
 /// What the picker reads but never changes.
@@ -224,10 +217,10 @@ fn browse(mut state: Browse, ev: Event, cx: &Context) -> (Screen, Effect) {
             let prompt = prompt.id.clone();
             Effect::Change(Change::SetPin { prompt, slot })
         }
+        (Event::Duplicate, Some(prompt)) => Effect::Change(Change::Duplicate(prompt.id.clone())),
         (Event::Esc, _) => Effect::Quit,
-        (Event::Enter | Event::SubmitEnter | Event::Edit | Event::Delete | Event::Pin, None) => {
-            Effect::None
-        }
+        // The rest act on the selected prompt, and nothing matches.
+        (_, None) => Effect::None,
     };
     (Screen::Browse(state), effect)
 }
@@ -256,7 +249,7 @@ fn fill(
         Event::Enter => return finish(prompt, &fields, submit, cx),
         Event::SubmitEnter => return finish(prompt, &fields, true, cx),
         Event::Esc => return (Screen::browse(), Effect::None),
-        Event::Edit | Event::New | Event::Delete | Event::Pin => {}
+        Event::Edit | Event::New | Event::Delete | Event::Pin | Event::Duplicate => {}
     }
     (
         Screen::Fill {
@@ -387,15 +380,19 @@ mod tests {
 
         /// What the loop does on disk, done to the in-memory library.
         fn apply(&mut self, change: &Change) {
-            match change {
-                Change::Delete(id) => self.lib.prompts.retain(|p| &p.id != id),
+            let follow = match change {
+                Change::Delete(id) => {
+                    self.lib.prompts.retain(|p| &p.id != id);
+                    None
+                }
                 Change::SetPin { prompt, slot } => {
                     let p = self.lib.prompts.iter_mut().find(|p| &p.id == prompt);
                     p.unwrap().pinned = *slot;
+                    Some(prompt)
                 }
-                Change::Edit(_) | Change::New => {}
-            }
-            if let Some(id) = change.follows() {
+                Change::Edit(_) | Change::New | Change::Duplicate(_) => None,
+            };
+            if let Some(id) = follow {
                 let cx = Context {
                     lib: &self.lib,
                     target: &self.target,
@@ -598,13 +595,23 @@ mod tests {
     }
 
     #[test]
-    fn edit_and_new_ask_the_loop_to_open_the_editor() {
+    fn edit_new_and_duplicate_ask_the_loop_to_change_the_library() {
         let mut p = Picker::new(true);
         assert_eq!(
             p.press(&[Event::Edit]),
             Effect::Change(Change::Edit("review".parse().unwrap()))
         );
         assert_eq!(p.press(&[Event::New]), Effect::Change(Change::New));
+        assert_eq!(
+            p.press(&[Event::Duplicate]),
+            Effect::Change(Change::Duplicate("review".parse().unwrap()))
+        );
+        p.typing("zzzz");
+        assert_eq!(
+            p.press(&[Event::Duplicate]),
+            Effect::None,
+            "nothing selected"
+        );
     }
 
     #[test]
