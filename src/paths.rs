@@ -2,7 +2,7 @@
 //!
 //! Every environment lookup for a location happens here, once.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -16,7 +16,7 @@ pub struct Dirs {
     pub usage_file: PathBuf,
     /// Safe to delete: the last PR listings.
     pub cache: PathBuf,
-    /// Runtime state, such as a running viewer's control socket.
+    /// Runtime state, such as where each agent send went last.
     pub state: PathBuf,
 }
 
@@ -53,6 +53,48 @@ impl Dirs {
             state: root.join("state"),
         }
     }
+}
+
+/// Where running viewers listen for `hemlock rex place` and `tell`:
+/// `/tmp/hemlock-<uid>`, links resolved (`/private/tmp` on macOS). No
+/// variable moves it, so a process Rex starts with launchd's environment
+/// finds the socket of a viewer started from the user's shell. It's short
+/// too: macOS caps a socket path at 104 bytes.
+pub fn control_dir() -> Result<PathBuf> {
+    let tmp = fs::canonicalize("/tmp").context("resolving /tmp")?;
+    // SAFETY: geteuid has no preconditions and can't fail.
+    let uid = unsafe { libc::geteuid() };
+    let dir = tmp.join(format!("hemlock-{uid}"));
+    private_dir(&dir, uid)?;
+    Ok(dir)
+}
+
+/// Makes `dir` (mode 0700) if it's missing, then refuses it unless it's a
+/// directory, not a link, that `uid` owns and no one else can open.
+/// Anyone can make a folder in /tmp first.
+fn private_dir(dir: &Path, uid: u32) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            return Err(e).with_context(|| format!("creating {}", dir.display()));
+        }
+        _ => {}
+    }
+    let meta = fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
+    let shown = dir.display();
+    if !meta.is_dir() {
+        bail!("{shown} isn't a directory");
+    }
+    if meta.uid() != uid {
+        bail!("{shown} belongs to uid {}, not you (uid {uid})", meta.uid());
+    }
+    if meta.mode() & 0o777 != 0o700 {
+        bail!(
+            "{shown} has mode {:o}; it must be 700, so only you can reach its sockets",
+            meta.mode() & 0o777
+        );
+    }
+    Ok(())
 }
 
 /// `$XDG_CONFIG_HOME`, else `~/.config`.
@@ -165,7 +207,15 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     tmp_name.push(format!(".tmp-{}", std::process::id()));
     let tmp = dir.join(tmp_name);
     fs::write(&tmp, contents).with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))
+    rename_or_remove(&tmp, &path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// Renames `tmp` to `dest`, removing `tmp` if that fails, so a failed
+/// replace leaves no temp file behind.
+pub fn rename_or_remove(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    fs::rename(tmp, dest).inspect_err(|_| {
+        let _ = fs::remove_file(tmp);
+    })
 }
 
 fn home() -> Result<PathBuf> {
@@ -203,6 +253,41 @@ mod tests {
             absolute_lexically(Path::new("/work"), Path::new("./target/debug/hemlock")),
             PathBuf::from("/work/target/debug/hemlock")
         );
+    }
+
+    #[test]
+    fn the_control_dir_must_be_a_private_directory_of_this_user() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let uid = fs::metadata(tmp.path()).unwrap().uid();
+        let dir = tmp.path().join("hemlock-x");
+        private_dir(&dir, uid).unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+        private_dir(&dir, uid).unwrap();
+
+        assert!(private_dir(&dir, uid + 1).is_err(), "another user's");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_dir(&dir, uid).is_err(), "others can open it");
+
+        let link = tmp.path().join("link");
+        let target = tmp.path().join("target");
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(private_dir(&link, uid).is_err(), "a link");
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(".hl.tmp-1");
+        std::os::unix::fs::symlink("hemlock", &tmp).unwrap();
+        let busy = dir.path().join("hl");
+        fs::create_dir(&busy).unwrap();
+        fs::write(busy.join("keep"), "").unwrap();
+        assert!(rename_or_remove(&tmp, &busy).is_err());
+        assert!(fs::symlink_metadata(&tmp).is_err(), "the temp link is gone");
+        assert!(busy.join("keep").exists());
     }
 
     #[test]

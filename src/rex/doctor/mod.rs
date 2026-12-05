@@ -17,10 +17,11 @@ use crate::config::Plan;
 use crate::features::{FEATURES, Feature};
 use crate::forge::ForgeError;
 use crate::paths::Dirs;
+use crate::paths::{find_on_path, same_file};
 use crate::shortname;
 use anyhow::{Result, bail};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What one check found.
 pub enum Outcome {
@@ -63,6 +64,8 @@ pub struct Facts {
     /// Where `hl` belongs and what's there; `None` when the `hemlock` on
     /// `PATH` isn't this binary.
     pub short_name: Result<Option<(PathBuf, shortname::Status)>>,
+    /// Where viewers' control sockets go, made and checked private.
+    pub control_dir: Result<PathBuf>,
     /// Whether `gh` is installed and logged in; `None` when the pulls
     /// feature is off, so doctor didn't ask.
     pub gh: Option<Result<(), ForgeError>>,
@@ -194,6 +197,16 @@ pub fn render(report: &Report) -> String {
         }
     }
     out
+}
+
+/// `bin` as a command to type: `hemlock` when that's what `PATH` finds,
+/// else its full path. Never `hl`, which another program or an alias may
+/// own in the user's shell.
+pub fn command_word(bin: &Path) -> String {
+    match find_on_path("hemlock".as_ref()) {
+        Some(found) if same_file(&found, bin) => "hemlock".to_owned(),
+        _ => shell_quote(&bin.to_string_lossy()),
+    }
 }
 
 /// `s` as one shell word, quoted only when it needs to be.

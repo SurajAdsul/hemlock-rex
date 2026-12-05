@@ -45,6 +45,20 @@ impl Origin {
     }
 }
 
+impl Origin {
+    /// The origin's repo when it's the one the text is about: always for a
+    /// plain send, and for a PR send only when it's a clone of the PR's
+    /// repo. A PR opened from the queue while the pane sits in another
+    /// repo is about that other repo.
+    pub fn subject_repo(&self) -> Option<&RepoLoc> {
+        let repo = self.repo.as_ref()?;
+        match &self.pr {
+            Some(pr) if repo.repo.as_ref() != Some(&pr.item.repo) => None,
+            _ => Some(repo),
+        }
+    }
+}
+
 /// The origin pane's session, and the agent panes found.
 pub struct Gathered {
     pub session: SessionId,
@@ -52,8 +66,13 @@ pub struct Gathered {
 }
 
 /// This session's agent panes, and other sessions' only when none here
-/// relates to the origin's repo.
-pub fn gather(rex: &Rex, origin: &Origin, block: &BlockId) -> Result<Gathered> {
+/// running the chosen CLI relates to the origin's repo.
+pub fn gather(
+    rex: &Rex,
+    origin: &Origin,
+    block: &BlockId,
+    chosen: Option<&'static Cli>,
+) -> Result<Gathered> {
     let sessions = list_everything(rex)?;
     let (home, blocks) = sessions
         .iter()
@@ -68,10 +87,7 @@ pub fn gather(rex: &Rex, origin: &Origin, block: &BlockId) -> Result<Gathered> {
         _ => Place::SameSession,
     };
     let mut candidates = session_candidates(rex, origin, home, blocks, Some(block), &place)?;
-    let related = candidates
-        .iter()
-        .any(|c| c.repo_match != RepoMatch::Unrelated);
-    if !related && (origin.repo.is_some() || origin.pr.is_some()) {
+    if search_elsewhere(&candidates, origin, chosen) {
         let others = std::thread::scope(|s| {
             let handles: Vec<_> = sessions
                 .iter()
@@ -97,6 +113,16 @@ pub fn gather(rex: &Rex, origin: &Origin, block: &BlockId) -> Result<Gathered> {
         session: home.id.clone(),
         candidates,
     })
+}
+
+/// Whether to look in other sessions: the origin has a repo or a PR, and
+/// no pane here that ranking would keep (one running the chosen CLI)
+/// relates to it.
+fn search_elsewhere(here: &[Candidate], origin: &Origin, chosen: Option<&'static Cli>) -> bool {
+    let related = here
+        .iter()
+        .any(|c| chosen.is_none_or(|cli| c.cli == cli) && c.repo_match != RepoMatch::Unrelated);
+    !related && (origin.repo.is_some() || origin.pr.is_some())
 }
 
 /// Every session and its blocks, listed in parallel.
@@ -194,52 +220,53 @@ fn session_candidates(
 }
 
 /// The agent running in a pane.
-struct Detected {
-    cli: &'static Cli,
+pub(super) struct Detected {
+    pub cli: &'static Cli,
     /// The agent process's directory.
-    cwd: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
     /// `None` when the CLI reports none, or the last one is stale.
-    status: Option<ProgramStatus>,
+    pub status: Option<ProgramStatus>,
 }
 
-/// Rex's own `app` comes first; for a CLI that doesn't report one, the
-/// foreground process and its parents up to the shell.
-fn detect(status: Option<ProgramStatus>, processes: &Processes) -> Option<Detected> {
-    let chain: Vec<_> = processes
-        .foreground
-        .iter()
-        .chain(processes.ancestors.iter())
-        .collect();
-    let status = status.filter(|s| {
-        s.owner
-            .is_none_or(|pid| chain.iter().any(|p| p.pid == Some(pid)))
+/// The agent running in one pane now, from fresh probes; `None` when the
+/// pane runs none.
+pub(super) fn agent_in(
+    rex: &Rex,
+    session: &SessionId,
+    block: &BlockId,
+) -> Result<Option<Detected>> {
+    let (status, processes) = std::thread::scope(|s| {
+        let status = s.spawn(|| rex.program_status(session, block));
+        let processes = s.spawn(|| rex.process(session, block));
+        (join(status), join(processes))
     });
-    if let Some(status) = status
+    Ok(detect(status?, &processes?))
+}
+
+/// The foreground process is the agent: the one that reported Rex's status
+/// (Rex's own `app`), or one that is an agent CLI by its name. Rex keeps a
+/// status after its program exits, and an agent can hand the terminal to an
+/// editor or a shell; either way a paste would land in something else, so
+/// an agent anywhere but the foreground doesn't count.
+fn detect(status: Option<ProgramStatus>, processes: &Processes) -> Option<Detected> {
+    let fg = processes.foreground.as_ref()?;
+    if let Some(status) = status.filter(|s| s.owner.is_some() && s.owner == fg.pid)
         && let Some(cli) = status.app.as_deref().and_then(clis::by_app)
     {
-        let owner = chain
-            .iter()
-            .find(|p| status.owner.is_some() && p.pid == status.owner)
-            .or(chain.first());
         return Some(Detected {
             cli,
-            cwd: owner.and_then(|p| p.cwd.clone()),
+            cwd: fg.cwd.clone(),
             status: Some(status),
         });
     }
-    chain
-        .iter()
-        .take_while(|p| !clis::is_shell(&p.name))
-        .find_map(|p| {
-            match App::from_process(p.script.as_deref(), p.argv0.as_deref(), Some(&p.name)) {
-                App::Agent(cli) => Some(Detected {
-                    cli,
-                    cwd: p.cwd.clone(),
-                    status: None,
-                }),
-                _ => None,
-            }
-        })
+    match App::from_process(fg.script.as_deref(), fg.argv0.as_deref(), Some(&fg.name)) {
+        App::Agent(cli) => Some(Detected {
+            cli,
+            cwd: fg.cwd.clone(),
+            status: None,
+        }),
+        _ => None,
+    }
 }
 
 /// Each directory's repo, found with one `git` run per directory, in
@@ -282,12 +309,14 @@ fn dir_label(repo: Option<&RepoLoc>, cwd: Option<&Path>) -> Option<String> {
     }
 }
 
-/// How the pane's repo relates to the origin (decision 9, rule 3.2).
+/// How the pane's repo relates to the origin (decision 9, rule 3.2). For
+/// a PR from a repo other than the origin's, only the PR's remote and head
+/// branch count.
 pub fn repo_match(origin: &Origin, pane: Option<&RepoLoc>) -> RepoMatch {
     let Some(pane) = pane else {
         return RepoMatch::Unrelated;
     };
-    let here = origin.repo.as_ref();
+    let here = origin.subject_repo();
     let same_repo = here.is_some_and(|o| o.common_dir == pane.common_dir);
     let same_remote = pane.repo.is_some()
         && (here.is_some_and(|o| o.repo == pane.repo)
@@ -394,6 +423,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_pr_from_another_repo_ranks_by_its_own_remote_and_head() {
+        let api = loc("/w/api", "/w/api/.git", Some("main"), Some("me/api"));
+        let o = origin(Some(api.clone()), Some(("me/web#4", "fix-x")));
+        let cases = [
+            (api.clone(), RepoMatch::Unrelated),
+            (
+                loc("/w/api-x", "/w/api/.git", Some("x"), Some("me/api")),
+                RepoMatch::Unrelated,
+            ),
+            (
+                loc("/w/api-fix", "/w/api/.git", Some("fix-x"), Some("me/api")),
+                RepoMatch::Unrelated,
+            ),
+            (
+                loc("/c/web", "/c/web/.git", Some("main"), Some("me/web")),
+                RepoMatch::SameRemote,
+            ),
+            (
+                loc("/c/web-fix", "/c/web/.git", Some("fix-x"), Some("me/web")),
+                RepoMatch::SameWorktree,
+            ),
+        ];
+        for (pane, want) in cases {
+            assert_eq!(repo_match(&o, Some(&pane)), want, "{pane:?}");
+        }
+        assert_eq!(o.subject_repo(), None);
+
+        let scratch = loc("/w/notes", "/w/notes/.git", Some("fix-x"), None);
+        let o = origin(Some(scratch.clone()), Some(("me/web#4", "fix-x")));
+        assert_eq!(repo_match(&o, Some(&scratch)), RepoMatch::Unrelated);
+    }
+
     fn process(pid: u32, name: &str, argv0: &str, cwd: &str) -> Process {
         Process {
             pid: Some(pid),
@@ -430,11 +492,8 @@ mod tests {
     #[test]
     fn detects_an_agent_by_its_reported_app_while_it_runs() {
         let running = Processes {
-            foreground: Some(process(20, "cargo", "cargo", "/w/web/sub")),
-            ancestors: vec![
-                process(10, "2.1.337", "claude", "/w/web"),
-                process(5, "zsh", "-zsh", "/w"),
-            ],
+            foreground: Some(process(10, "2.1.337", "claude", "/w/web")),
+            ancestors: vec![process(5, "zsh", "-zsh", "/w")],
             ..Processes::default()
         };
         assert_eq!(
@@ -453,16 +512,29 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_that_handed_the_terminal_to_another_program_is_not_detected() {
+        for (pid, name) in [(20, "vim"), (21, "bash")] {
+            let editing = Processes {
+                foreground: Some(process(pid, name, name, "/w/web")),
+                ancestors: vec![
+                    process(10, "2.1.337", "claude", "/w/web"),
+                    process(5, "zsh", "-zsh", "/w"),
+                ],
+                ..Processes::default()
+            };
+            assert_eq!(detected(Some(status("claude-code", 10)), &editing), None);
+            assert_eq!(detected(None, &editing), None);
+        }
+    }
+
+    #[test]
     fn a_cli_that_reports_nothing_is_found_by_its_process() {
         let aider = Processes {
-            foreground: Some(process(30, "git", "git", "/w/api")),
-            ancestors: vec![
-                Process {
-                    script: Some("/opt/bin/aider".into()),
-                    ..process(20, "Python", "python3", "/w/api")
-                },
-                process(5, "zsh", "-zsh", "/w"),
-            ],
+            foreground: Some(Process {
+                script: Some("/opt/bin/aider".into()),
+                ..process(20, "Python", "python3", "/w/api")
+            }),
+            ancestors: vec![process(5, "zsh", "-zsh", "/w")],
             ..Processes::default()
         };
         assert_eq!(
@@ -480,6 +552,34 @@ mod tests {
         };
         assert_eq!(detected(None, &behind_a_shell), None);
         assert_eq!(detected(Some(status("make", 30)), &behind_a_shell), None);
+    }
+
+    #[test]
+    fn a_related_pane_running_another_cli_doesnt_stop_the_search() {
+        let o = origin(Some(loc("/w/web", "/w/web/.git", Some("main"), None)), None);
+        let codex = Candidate {
+            pane: Pane {
+                session: "session:s".parse().unwrap(),
+                session_label: "work".into(),
+                block: "block:b".parse().unwrap(),
+                tab: 1,
+            },
+            cli: clis::named("codex").unwrap(),
+            state: None,
+            updated: None,
+            dir: None,
+            repo_match: RepoMatch::SameWorktree,
+            place: Place::SameTab,
+        };
+        let here = [codex];
+        assert!(!search_elsewhere(&here, &o, None));
+        assert!(!search_elsewhere(&here, &o, clis::named("codex")));
+        assert!(search_elsewhere(&here, &o, clis::named("claude")));
+        assert!(!search_elsewhere(
+            &[],
+            &origin(None, None),
+            clis::named("claude")
+        ));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! an agent beside the origin, or copy to the clipboard.
 
 use super::choice;
-use super::clis::{self, App, Cli};
+use super::clis::{self, Cli};
 use super::continuity;
 use super::gather::{self, Origin};
 use super::rank::{self, Pane, Ranking, Target, Why};
@@ -14,6 +14,7 @@ use crate::rex::ids::{BlockId, SessionId};
 use crate::rex::paste::{self, Encoded, PasteMode};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::json;
+use std::path::Path;
 use std::time::Duration;
 
 const PIN_VAR: &str = "HEMLOCK_AGENT_PANE";
@@ -48,6 +49,11 @@ pub enum Outcome {
     },
     /// It became blocked after the box opened; nothing was sent.
     Waiting(Target, Wait),
+    /// Its agent quit after the box opened; nothing was sent.
+    Gone(Target),
+    /// Pasted, but before Enter the agent began waiting on you (`Some`) or
+    /// quit (`None`), so the text sits there unsent.
+    Unsent(Target, Option<Wait>),
     Copied(Why),
 }
 
@@ -67,6 +73,14 @@ impl Outcome {
             Outcome::Waiting(target, wait) => {
                 format!("{}, so nothing was sent", target.waiting_line(*wait))
             }
+            Outcome::Gone(target) => format!("{}, so nothing was sent", target.gone_line()),
+            Outcome::Unsent(target, wait) => {
+                let why = match wait {
+                    Some(wait) => target.waiting_line(*wait),
+                    None => target.gone_line(),
+                };
+                format!("{why}, so the text was pasted but Enter wasn't pressed")
+            }
             Outcome::Copied(why) => format!("{why}, so the text was copied to the clipboard"),
         }
     }
@@ -74,7 +88,10 @@ impl Outcome {
     /// The pane to jump to, if the text went to one.
     pub fn pane(&self) -> Option<&Pane> {
         match self {
-            Outcome::Sent(target) | Outcome::Waiting(target, _) => Some(&target.pane),
+            Outcome::Sent(target)
+            | Outcome::Waiting(target, _)
+            | Outcome::Gone(target)
+            | Outcome::Unsent(target, _) => Some(&target.pane),
             Outcome::Started { pane, .. } => Some(pane),
             Outcome::Copied(_) => None,
         }
@@ -112,7 +129,7 @@ impl Router {
             return Ok((router, Plan::Pinned(target)));
         }
         let block = router.origin.block.clone().context("in Rex")?;
-        let gathered = gather::gather(rex, &router.origin, &block)?;
+        let gathered = gather::gather(rex, &router.origin, &block, chosen)?;
         let keys = continuity::keys(&router.origin, &gathered.session);
         let last = continuity::target(
             &router.dirs.state,
@@ -132,21 +149,28 @@ impl Router {
         self.rex.as_ref().context("couldn't find the rex CLI")
     }
 
-    /// Pastes `text` into the target and presses Enter, unless it has
-    /// started waiting on you since it was ranked.
+    /// Pastes `text` into the target and presses Enter, while the agent it
+    /// was ranked for still runs there and doesn't wait on you. Both are
+    /// read again right before the paste and right before the Enter: a pane
+    /// whose agent quit is back at a shell, which would run the text.
     pub fn send(&self, target: &Target, text: &str) -> Result<Outcome> {
         let rex = self.rex()?;
         let (session, block) = (&target.pane.session, &target.pane.block);
-        if let Some(ProgramState::Blocked(wait)) =
-            rex.program_status(session, block)?.map(|s| s.state)
-        {
-            return Ok(Outcome::Waiting(target.clone(), wait));
+        match agent_state(rex, target)? {
+            Ready::Yes => {}
+            Ready::Gone => return Ok(Outcome::Gone(target.clone())),
+            Ready::Waiting(wait) => return Ok(Outcome::Waiting(target.clone(), wait)),
         }
         let Encoded::Ready(keys) = paste::encode(text, PasteMode::Bracketed, false) else {
             bail!("a bracketed paste never needs confirming");
         };
         rex.write(session, block, &keys)?;
         std::thread::sleep(ENTER_AFTER);
+        match agent_state(rex, target)? {
+            Ready::Yes => {}
+            Ready::Gone => return Ok(Outcome::Unsent(target.clone(), None)),
+            Ready::Waiting(wait) => return Ok(Outcome::Unsent(target.clone(), Some(wait))),
+        }
         rex.write(session, block, "\r")?;
         self.remember(block)?;
         Ok(Outcome::Sent(target.clone()))
@@ -178,11 +202,7 @@ impl Router {
             format!("PATH={}", joined.to_string_lossy()),
         ];
         command.extend(argv);
-        let dir = self
-            .origin
-            .repo
-            .as_ref()
-            .map_or(&self.origin.cwd, |r| &r.toplevel);
+        let (dir, label) = start_dir(&self.origin);
         let layout = json!({ "block": {
             "flavor": SHELL_FLAVOR,
             "label": cli.name,
@@ -198,7 +218,7 @@ impl Router {
                 block,
                 tab: 0,
             },
-            dir: dir.file_name().map(|n| n.to_string_lossy().into_owned()),
+            dir: label,
         })
     }
 
@@ -231,8 +251,51 @@ impl Router {
     }
 }
 
+/// Where an agent started for the text runs, and how the confirmation
+/// names it: the top folder of the repo the text is about, else the
+/// directory. A PR whose repo isn't here starts in the directory, and the
+/// label says so.
+fn start_dir(origin: &Origin) -> (&Path, Option<String>) {
+    let dir = origin.subject_repo().map_or(&origin.cwd, |r| &r.toplevel);
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+    let label = match &origin.pr {
+        Some(pr) if origin.subject_repo().is_none() => Some(format!(
+            "{}, not a clone of {}",
+            name.unwrap_or_else(|| dir.display().to_string()),
+            pr.item.repo
+        )),
+        _ => name,
+    };
+    (dir, label)
+}
+
+/// Whether the target's agent can take text now.
+enum Ready {
+    Yes,
+    /// The agent it was ranked for no longer runs in the pane.
+    Gone,
+    Waiting(Wait),
+}
+
+fn agent_state(rex: &Rex, target: &Target) -> Result<Ready> {
+    let agent = gather::agent_in(rex, &target.pane.session, &target.pane.block)?;
+    Ok(ready(agent, target))
+}
+
+/// `agent` is what runs in the target's pane now.
+fn ready(agent: Option<gather::Detected>, target: &Target) -> Ready {
+    match agent {
+        Some(agent) if agent.cli.name == target.name => match agent.status.map(|s| s.state) {
+            Some(ProgramState::Blocked(wait)) => Ready::Waiting(wait),
+            _ => Ready::Yes,
+        },
+        _ => Ready::Gone,
+    }
+}
+
 /// The pane `HEMLOCK_AGENT_PANE` names (a block id or its end), if it's
-/// open and not waiting on you; also the origin pane's session, if any.
+/// open, runs an agent and isn't waiting on you; also the origin pane's
+/// session, if any.
 fn pinned(rex: &Rex, pin: &str, origin: Option<&BlockId>) -> Result<(Target, Option<Here>)> {
     let sessions = gather::list_everything(rex)?;
     let mut found = sessions.iter().flat_map(|(session, blocks)| {
@@ -256,11 +319,9 @@ fn pinned(rex: &Rex, pin: &str, origin: Option<&BlockId>) -> Result<(Target, Opt
                 block: origin.clone(),
             })
     });
-    let processes = rex.process(&session.id, &block.id)?;
-    let fg = processes.foreground.unwrap_or_default();
-    let name = App::from_process(fg.script.as_deref(), fg.argv0.as_deref(), Some(&fg.name))
-        .label()
-        .to_owned();
+    let Some(agent) = gather::agent_in(rex, &session.id, &block.id)? else {
+        bail!("{PIN_VAR}={pin} names a pane that runs no agent CLI, so nothing was sent");
+    };
     let tab = rex
         .inspect_session(&session.id)?
         .windows
@@ -274,17 +335,133 @@ fn pinned(rex: &Rex, pin: &str, origin: Option<&BlockId>) -> Result<(Target, Opt
             block: block.id.clone(),
             tab,
         },
-        name,
+        name: agent.cli.name.to_owned(),
         whereabouts: format!("tab {tab} of {}", session.label),
         dir: None,
     };
-    if let Some(ProgramState::Blocked(wait)) =
-        rex.program_status(&session.id, &block.id)?.map(|s| s.state)
-    {
+    if let Some(ProgramState::Blocked(wait)) = agent.status.map(|s| s.state) {
         bail!(
             "{}; {PIN_VAR} pins it, so nothing was sent",
             target.waiting_line(wait)
         );
     }
     Ok((target, here))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forge::ItemRef;
+    use crate::git::RepoLoc;
+    use crate::rex::client::panes::ProgramStatus;
+    use gather::PrOrigin;
+
+    fn target() -> Target {
+        Target {
+            pane: Pane {
+                session: "session:s".parse().unwrap(),
+                session_label: "work".into(),
+                block: "block:b".parse().unwrap(),
+                tab: 2,
+            },
+            name: "claude".into(),
+            whereabouts: "tab 2".into(),
+            dir: None,
+        }
+    }
+
+    fn agent(cli: &str, state: Option<ProgramState>) -> Option<gather::Detected> {
+        Some(gather::Detected {
+            cli: clis::named(cli).unwrap(),
+            cwd: None,
+            status: state.map(|state| ProgramStatus {
+                app: None,
+                state,
+                updated_at: "2026-12-05T10:00:00Z".parse().unwrap(),
+                msg: None,
+                owner: Some(10),
+            }),
+        })
+    }
+
+    #[test]
+    fn text_goes_only_to_the_ranked_agent_while_it_runs_and_doesnt_wait() {
+        let t = target();
+        assert!(matches!(
+            ready(agent("claude", Some(ProgramState::Idle)), &t),
+            Ready::Yes
+        ));
+        assert!(matches!(ready(agent("claude", None), &t), Ready::Yes));
+        assert!(matches!(
+            ready(
+                agent("claude", Some(ProgramState::Blocked(Wait::Question))),
+                &t
+            ),
+            Ready::Waiting(Wait::Question)
+        ));
+        assert!(matches!(ready(None, &t), Ready::Gone));
+        assert!(matches!(
+            ready(agent("codex", Some(ProgramState::Idle)), &t),
+            Ready::Gone
+        ));
+    }
+
+    #[test]
+    fn a_prs_agent_starts_in_its_repo_never_in_an_unrelated_one() {
+        let loc = |top: &str, repo: &str| RepoLoc {
+            toplevel: top.into(),
+            common_dir: format!("{top}/.git").into(),
+            branch: Some("main".into()),
+            repo: Some(repo.parse().unwrap()),
+        };
+        let pr = Some(PrOrigin {
+            item: ItemRef {
+                repo: "me/web".parse().unwrap(),
+                number: 4,
+            },
+            head: "fix-x".into(),
+        });
+        let origin = |repo: Option<RepoLoc>, pr: Option<PrOrigin>| Origin {
+            cwd: "/w/api/src".into(),
+            repo,
+            pr,
+            block: None,
+        };
+        let own = |o: &Origin| {
+            let (dir, label) = start_dir(o);
+            (dir.to_path_buf(), label)
+        };
+        assert_eq!(
+            own(&origin(Some(loc("/w/web", "me/web")), pr.clone())),
+            ("/w/web".into(), Some("web".into()))
+        );
+        assert_eq!(
+            own(&origin(Some(loc("/w/api", "me/api")), pr.clone())),
+            (
+                "/w/api/src".into(),
+                Some("src, not a clone of me/web".into())
+            )
+        );
+        assert_eq!(
+            own(&origin(Some(loc("/w/api", "me/api")), None)),
+            ("/w/api".into(), Some("api".into()))
+        );
+    }
+
+    #[test]
+    fn an_unsent_paste_says_why_enter_wasnt_pressed() {
+        let t = target();
+        assert_eq!(
+            Outcome::Gone(t.clone()).line(),
+            "claude in tab 2 is no longer running, so nothing was sent"
+        );
+        assert_eq!(
+            Outcome::Unsent(t.clone(), None).line(),
+            "claude in tab 2 is no longer running, so the text was pasted but Enter wasn't pressed"
+        );
+        assert_eq!(
+            Outcome::Unsent(t, Some(Wait::Permission)).line(),
+            "claude in tab 2 is waiting for your permission, so the text was pasted but Enter wasn't pressed"
+        );
+    }
 }

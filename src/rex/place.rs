@@ -5,11 +5,10 @@
 
 use super::client::Rex;
 use super::client::panes::{Process, Split};
-use super::doctor::shell_quote;
+use super::doctor::{command_word, shell_quote};
 use super::ids::{BlockId, SessionId};
 use crate::config::{Config, Placement};
-use crate::paths::{Dirs, find_on_path, invoked_binary, same_file};
-use crate::shortname;
+use crate::paths::{Dirs, control_dir, invoked_binary, same_file};
 use crate::view::control::{self, Request};
 use anyhow::Result;
 use serde_json::json;
@@ -47,8 +46,40 @@ fn decide(placement: Placement, pane: Pane) -> Place {
     }
 }
 
+/// Where to open the viewer. Only smart placement asks a viewer already in
+/// the pane to switch (`switch`, true when it did); a configured placement
+/// opens somewhere new and leaves that viewer showing what it shows. A
+/// shell counts as at its prompt only while it reads keys one at a time
+/// (`reads_keys`), as a line editor does.
+fn choose(
+    placement: Placement,
+    foreground: &Process,
+    reads_keys: impl FnOnce() -> bool,
+    switch: impl FnOnce() -> bool,
+) -> Place {
+    if placement != Placement::Smart {
+        return decide(placement, Pane::Busy);
+    }
+    let pane = if is_hemlock(foreground) {
+        if switch() { Pane::Viewer } else { Pane::Busy }
+    } else if is_shell(foreground) && reads_keys() {
+        Pane::AtPrompt
+    } else {
+        Pane::Busy
+    };
+    decide(placement, pane)
+}
+
 fn is_shell(process: &Process) -> bool {
     crate::agent::clis::is_shell(&process.name)
+}
+
+/// The pane's shell is at its prompt: a line editor reads keys one at a
+/// time. A shell running a script looks the same in `process` (Rex
+/// reports `bash ./deploy.sh` as plain `bash`), but its `read -p` reads a
+/// line, with the terminal in canonical mode.
+fn at_prompt(rex: &Rex, session: &SessionId, block: &BlockId, foreground: &Process) -> bool {
+    is_shell(foreground) && rex.reads_keys(session, block).unwrap_or(false)
 }
 
 fn is_hemlock(process: &Process) -> bool {
@@ -78,17 +109,21 @@ pub fn run(
         .process(&session, &block)?
         .foreground
         .unwrap_or_default();
-    let pane = if is_hemlock(&foreground) {
-        let socket = control::socket_path(&dirs.state, &block);
-        match control::send(&socket, &Request::Open(args.clone())) {
-            Ok(()) => Pane::Viewer,
-            Err(_) => Pane::Busy,
-        }
-    } else if is_shell(&foreground) {
-        Pane::AtPrompt
-    } else {
-        Pane::Busy
-    };
+    let place = choose(
+        placement,
+        &foreground,
+        || at_prompt(&rex, &session, &block, &foreground),
+        || {
+            control_dir()
+                .and_then(|dir| {
+                    control::send(
+                        &control::socket_path(&dir, &block),
+                        &Request::Open(args.clone()),
+                    )
+                })
+                .is_ok()
+        },
+    );
     let command = || command(&bin, &args);
     let layout = || {
         json!({ "block": {
@@ -97,13 +132,21 @@ pub fn run(
             "options": { "command": command(), "cwd": foreground.cwd },
         }})
     };
-    match decide(placement, pane) {
+    match place {
         Place::Switched => rex.focus_block(&session, &block),
         Place::Type => {
-            // ctrl+u first, so anything half typed at the prompt doesn't
-            // run glued to the command; zsh keeps it for ctrl+y.
+            // The shell may have started a command since; then split.
+            let now = rex.process(&session, &block)?.foreground;
+            if !now.is_some_and(|now| at_prompt(&rex, &session, &block, &now)) {
+                return rex
+                    .new_split(&session, &block, Split::Right, layout(), true)
+                    .map(drop);
+            }
+            // ctrl+e then ctrl+u first, so anything half typed at the
+            // prompt, after the cursor too, doesn't run glued to the
+            // command; zsh keeps it for ctrl+y.
             let typed = typed_command(&bin, &args);
-            rex.write(&session, &block, &format!("\x15{typed}\r"))?;
+            rex.write(&session, &block, &format!("\x05\x15{typed}\r"))?;
             rex.focus_block(&session, &block)
         }
         Place::SplitRight => rex
@@ -146,22 +189,9 @@ fn command(bin: &Path, args: &[String]) -> Vec<String> {
     argv
 }
 
-/// The command line typed at a prompt: `hl pr` when `hl` is this binary,
-/// else its full path. `hemlock rex install` puts the `hl` link beside the
-/// `hemlock` the user's `PATH` finds, so a link there counts, even though
-/// this process (started by Rex) may have a shorter `PATH`.
+/// The command line typed at a prompt, such as `hemlock pr`.
 fn typed_command(bin: &Path, args: &[String]) -> String {
-    let short = find_on_path("hl".as_ref()).is_some_and(|hl| same_file(&hl, bin))
-        || bin.parent().is_some_and(|dir| {
-            bin.file_name() == Some("hemlock".as_ref())
-                && shortname::check(dir) == shortname::Status::Linked
-        });
-    let name = if short {
-        "hl".to_owned()
-    } else {
-        shell_quote(&bin.to_string_lossy())
-    };
-    let words: Vec<String> = std::iter::once(name)
+    let words: Vec<String> = std::iter::once(command_word(bin))
         .chain(args.iter().map(|a| shell_quote(a)))
         .collect();
     words.join(" ")
@@ -188,26 +218,69 @@ mod tests {
     }
 
     #[test]
+    fn only_smart_placement_asks_a_running_viewer_to_switch() {
+        let viewer = Process {
+            name: "hemlock".into(),
+            ..Process::default()
+        };
+        let untouched = || -> bool { panic!("asked the viewer to switch") };
+        assert_eq!(
+            choose(Placement::Split, &viewer, || true, untouched),
+            Place::SplitRight
+        );
+        assert_eq!(
+            choose(Placement::Popup, &viewer, || true, untouched),
+            Place::Popup
+        );
+        assert_eq!(
+            choose(Placement::Tab, &viewer, || true, untouched),
+            Place::Tab
+        );
+        assert_eq!(
+            choose(Placement::Smart, &viewer, || true, || true),
+            Place::Switched
+        );
+        assert_eq!(
+            choose(Placement::Smart, &viewer, || true, || false),
+            Place::SplitRight
+        );
+    }
+
+    #[test]
     fn shells_at_their_prompt_are_told_from_busy_programs() {
         let named = |name: &str| Process {
             name: name.into(),
             ..Process::default()
         };
         assert!(is_shell(&named("zsh")) && is_shell(&named("bash")) && is_shell(&named("fish")));
+        let no_viewer = || -> bool { panic!("no viewer to switch") };
+        assert_eq!(
+            choose(Placement::Smart, &named("zsh"), || true, no_viewer),
+            Place::Type
+        );
+        assert_eq!(
+            choose(Placement::Smart, &named("bash"), || false, no_viewer),
+            Place::SplitRight,
+            "a script reading a line"
+        );
+        assert_eq!(
+            choose(Placement::Smart, &named("sleep"), || true, no_viewer),
+            Place::SplitRight
+        );
         assert!(!is_shell(&named("sleep")) && !is_shell(&named("claude")));
         assert!(is_hemlock(&named("hemlock")) && !is_hemlock(&named("zsh")));
     }
 
     #[test]
-    fn hl_is_typed_when_its_link_sits_beside_hemlock() {
+    fn the_typed_command_is_never_the_short_name() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("hemlock");
         std::fs::write(&bin, "").unwrap();
-        let args = vec!["pr".to_owned()];
-        assert_eq!(typed_command(&bin, &args), format!("{} pr", bin.display()));
         std::os::unix::fs::symlink("hemlock", dir.path().join("hl")).unwrap();
-        assert_eq!(typed_command(&bin, &args), "hl pr");
-        let spaced = vec!["pr".to_owned(), "a b".to_owned()];
-        assert_eq!(typed_command(&bin, &spaced), "hl pr 'a b'");
+        let args = vec!["pr".to_owned(), "a b".to_owned()];
+        assert_eq!(
+            typed_command(&bin, &args),
+            format!("{} pr 'a b'", bin.display())
+        );
     }
 }

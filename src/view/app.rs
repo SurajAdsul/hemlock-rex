@@ -252,7 +252,7 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
     let control_tx = tx.clone();
     let server = env.block.as_ref().map(|block| {
         control::serve(
-            control::socket_path(&env.dirs.state, block),
+            control::socket_path(&crate::paths::control_dir()?, block),
             move |incoming| drop(control_tx.send(Msg::Control(incoming))),
         )
     });

@@ -41,7 +41,21 @@ pub const CORE: &[Check] = &[
         name: "short-name",
         run: short_name,
     },
+    Check {
+        name: "control-sockets",
+        run: control_sockets,
+    },
 ];
+
+fn control_sockets(f: &Facts) -> Outcome {
+    match &f.control_dir {
+        Ok(dir) => Outcome::Pass(format!("viewers listen in {}", dir.display())),
+        Err(e) => Outcome::Fail {
+            found: format!("{e:#}, so ⇧⌘G and ⇧⌘D can't reach a running viewer"),
+            fix: "remove that path, or `chmod 700` it if it's your directory".into(),
+        },
+    }
+}
 
 fn short_name(f: &Facts) -> Outcome {
     let (dir, status) = match &f.short_name {
@@ -71,6 +85,13 @@ fn short_name(f: &Facts) -> Outcome {
                 other.display()
             ),
             fix: "add `alias hl=hemlock` to your shell's rc file".into(),
+        },
+        Status::OtherHemlock(other) => Outcome::Warn {
+            found: format!(
+                "{link} runs another hemlock ({}), so HemLock leaves it alone",
+                other.display()
+            ),
+            fix: format!("rm {link} && {}", install_cmd(f)),
         },
     }
 }
@@ -437,6 +458,7 @@ mod tests {
             dirs: Dirs::under(home),
             hemlock: "hemlock".into(),
             short_name: Ok(Some(("/bin".into(), shortname::Status::Linked))),
+            control_dir: Ok("/private/tmp/hemlock-501".into()),
             gh: Some(Ok(())),
         }
     }
@@ -491,6 +513,7 @@ mod tests {
                 "actions",
                 "keys",
                 "short-name",
+                "control-sockets",
                 "gh",
                 "pulls-hide",
                 "prompts-library"
@@ -752,6 +775,36 @@ mod tests {
             assert_eq!(short.status, Status::Warn);
             assert_eq!(short.fix.as_deref(), Some("hemlock rex install"));
         }
+    }
+
+    #[test]
+    fn an_unusable_socket_dir_fails() {
+        let home = home();
+        let mut f = healthy(home.path());
+        assert_eq!(status(&examine(&f), "control-sockets"), Status::Pass);
+        f.control_dir = Err(anyhow::anyhow!(
+            "/private/tmp/hemlock-501 belongs to uid 502, not you (uid 501)"
+        ));
+        let report = examine(&f);
+        let sockets = check(&report, "control-sockets");
+        assert_eq!(sockets.status, Status::Fail);
+        assert!(sockets.found.contains("belongs to uid 502"));
+        assert!(!report.ok);
+    }
+
+    #[test]
+    fn hl_leading_to_another_hemlock_warns() {
+        let home = home();
+        let mut f = healthy(home.path());
+        f.short_name = Ok(Some((
+            "/bin".into(),
+            shortname::Status::OtherHemlock("/w/hemlock/target/debug/hemlock".into()),
+        )));
+        let report = examine(&f);
+        let short = check(&report, "short-name");
+        assert_eq!(short.status, Status::Warn);
+        assert!(short.found.contains("/w/hemlock/target/debug/hemlock"));
+        assert!(report.ok);
     }
 
     #[test]

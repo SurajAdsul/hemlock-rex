@@ -36,9 +36,35 @@ pub struct Incoming {
     pub reply: mpsc::Sender<Result<(), String>>,
 }
 
-/// `<state>/control/<block>.sock`.
-pub fn socket_path(state: &Path, block: &BlockId) -> PathBuf {
-    state.join("control").join(format!("{block}.sock"))
+/// `<dir>/<block>.sock`, `dir` being [`crate::paths::control_dir`].
+pub fn socket_path(dir: &Path, block: &BlockId) -> PathBuf {
+    dir.join(format!("{block}.sock"))
+}
+
+/// Sockets younger than this are kept by [`sweep`]: their viewer may have
+/// bound the name and not be listening yet.
+const SWEEP_AFTER: Duration = Duration::from_secs(5);
+
+/// Removes the sockets in `dir` that refuse connections and are older
+/// than `age`. A viewer killed with its pane (SIGHUP) can't remove its own.
+fn sweep(dir: &Path, age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|elapsed| elapsed >= age));
+        let dead = || {
+            UnixStream::connect(&path)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+        };
+        if path.extension() == Some("sock".as_ref()) && old && dead() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 /// A listening socket. Dropping it removes the file, unless another
@@ -58,15 +84,10 @@ impl Drop for Server {
 
 /// Listens at `path` and hands each request to `deliver`. A socket left
 /// behind by a viewer that crashed is replaced; one a live viewer answers
-/// on is left alone.
+/// on is left alone. Other dead viewers' sockets beside it are removed.
 pub fn serve(path: PathBuf, deliver: impl Fn(Incoming) + Send + Sync + 'static) -> Result<Server> {
-    use std::os::unix::fs::DirBuilderExt;
     let dir = path.parent().context("a socket path has a directory")?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .with_context(|| format!("creating {}", dir.display()))?;
+    sweep(dir, SWEEP_AFTER);
     let listener = match UnixListener::bind(&path) {
         Ok(listener) => listener,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
@@ -209,6 +230,30 @@ mod tests {
         assert!(serve(path.clone(), |_| {}).is_err());
         send(&path, &Request::Open(vec![])).unwrap();
         drop(live);
+    }
+
+    #[test]
+    fn sweeping_removes_only_dead_sockets() {
+        let dir = short_dir();
+        let dead = dir.path().join("block:dead.sock");
+        drop(UnixListener::bind(&dead).unwrap());
+        let live = socket_path(dir.path(), &block());
+        let _server = serve(live.clone(), |i: Incoming| drop(i.reply.send(Ok(())))).unwrap();
+        let other = dir.path().join("notes.txt");
+        std::fs::write(&other, "").unwrap();
+        // A process other tests fork can hold the dead listener until it
+        // execs.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while UnixStream::connect(&dead).is_ok() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        sweep(dir.path(), Duration::from_secs(3600));
+        assert!(dead.exists(), "a new socket is kept");
+        sweep(dir.path(), Duration::ZERO);
+        assert!(!dead.exists(), "a dead socket is removed");
+        assert!(live.exists() && other.exists());
+        send(&live, &Request::Open(vec![])).unwrap();
     }
 
     #[test]

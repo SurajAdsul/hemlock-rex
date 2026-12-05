@@ -1,9 +1,9 @@
 //! Gathers [`Facts`]: the one place doctor reads files and runs `rex`.
 
-use super::{Facts, Installed, PluginFile, RexState, Server, shell_quote};
+use super::{Facts, Installed, PluginFile, RexState, Server, command_word};
 use crate::config::load_plan;
 use crate::forge::github::GitHub;
-use crate::paths::{Dirs, find_on_path, invoked_binary, is_executable, rex_init_lua, same_file};
+use crate::paths::{Dirs, control_dir, invoked_binary, is_executable, rex_init_lua, same_file};
 use crate::rex::client::Rex;
 use crate::rex::install::{ManagedBlock, plugin_files, read_block, read_or_empty};
 use crate::shortname;
@@ -29,10 +29,7 @@ impl Facts {
             }),
         });
         let plan = load_plan(&dirs.config_file);
-        let hemlock = match find_on_path("hemlock".as_ref()) {
-            Some(found) if same_file(&found, &self_bin) => "hemlock".to_owned(),
-            _ => shell_quote(&self_bin.to_string_lossy()),
-        };
+        let hemlock = command_word(&self_bin);
         let short_name = shortname::bin_dir().map(|dir| {
             dir.map(|dir| {
                 let status = shortname::check(&dir);
@@ -44,6 +41,7 @@ impl Facts {
         });
         let gh = pulls_on.then(|| GitHub::new().auth_status());
         Ok(Facts {
+            control_dir: control_dir(),
             gh,
             short_name,
             init_lua,

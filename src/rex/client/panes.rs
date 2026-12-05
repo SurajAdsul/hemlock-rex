@@ -90,10 +90,10 @@ pub enum ProgramState {
     Idle,
     Working,
     Done,
-    /// Waiting on you, whatever for: never paste into it.
+    /// Waiting on you, whatever for, or a state HemLock can't read:
+    /// never paste into it.
     Blocked(Wait),
     Error,
-    Other(String),
 }
 
 /// What a blocked program waits for, from the record's `kind`.
@@ -118,7 +118,9 @@ impl ProgramState {
                 Some("auth") => Wait::Auth,
                 _ => Wait::Unknown,
             }),
-            other => ProgramState::Other(other.to_owned()),
+            // A state from a newer Rex or program may mean it waits on
+            // you, so it's never pasted into.
+            _ => ProgramState::Blocked(Wait::Unknown),
         }
     }
 }
@@ -392,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn every_state_rex_keeps_has_a_variant() {
+    fn every_state_rex_keeps_has_a_variant_and_unknown_ones_count_as_blocked() {
         let cases = [
             ("idle", None, ProgramState::Idle),
             ("working", None, ProgramState::Working),
@@ -410,7 +412,7 @@ mod tests {
             ),
             ("blocked", Some("auth"), ProgramState::Blocked(Wait::Auth)),
             ("blocked", None, ProgramState::Blocked(Wait::Unknown)),
-            ("paused", None, ProgramState::Other("paused".into())),
+            ("paused", None, ProgramState::Blocked(Wait::Unknown)),
         ];
         for (state, kind, want) in cases {
             assert_eq!(ProgramState::parse(state, kind), want, "{state} {kind:?}");

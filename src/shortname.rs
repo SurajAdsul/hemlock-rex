@@ -3,7 +3,7 @@
 //! Homebrew already has an unrelated `hl`, so HemLock makes the link
 //! itself and never replaces an `hl` that isn't its own.
 
-use crate::paths::{find_on_path, invoked_binary, same_file};
+use crate::paths::{find_on_path, invoked_binary, rename_or_remove, same_file};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,9 +15,11 @@ const TARGET: &str = "hemlock";
 pub enum Status {
     Linked,
     Missing,
-    /// HemLock's link, pointing at a `hemlock` that's gone or isn't the
-    /// one in this directory.
+    /// HemLock's link, pointing at a `hemlock` that's gone.
     Dangling,
+    /// A working link to another `hemlock`, such as a dev build: someone
+    /// made it on purpose, so it's left alone.
+    OtherHemlock(PathBuf),
     /// Another program's `hl`, links followed where they lead somewhere.
     TakenByOther(PathBuf),
 }
@@ -33,14 +35,18 @@ pub fn check(bin_dir: &Path) -> Status {
         }
         let ours = fs::read_link(&link).is_ok_and(|to| to.file_name() == Some(TARGET.as_ref()));
         if ours {
-            return Status::Dangling;
+            return match fs::canonicalize(&link) {
+                Ok(other) => Status::OtherHemlock(other),
+                Err(_) => Status::Dangling,
+            };
         }
     }
     Status::TakenByOther(fs::canonicalize(&link).unwrap_or(link))
 }
 
-/// Makes `hl` lead to `hemlock` unless another program owns the name.
-/// Returns the status afterwards: `Linked` or `TakenByOther`.
+/// Makes `hl` lead to `hemlock` unless another program, or another
+/// `hemlock`, owns the name. Returns the status afterwards: `Linked`,
+/// `OtherHemlock` or `TakenByOther`.
 pub fn ensure(bin_dir: &Path) -> Result<Status> {
     match check(bin_dir) {
         Status::Missing | Status::Dangling => {}
@@ -54,7 +60,7 @@ pub fn ensure(bin_dir: &Path) -> Result<Status> {
     let _ = fs::remove_file(&tmp);
     std::os::unix::fs::symlink(TARGET, &tmp)
         .with_context(|| format!("creating a link in {}", bin_dir.display()))?;
-    fs::rename(&tmp, bin_dir.join(LINK))
+    rename_or_remove(&tmp, &bin_dir.join(LINK))
         .with_context(|| format!("putting hl in {}", bin_dir.display()))?;
     Ok(check(bin_dir))
 }
@@ -67,7 +73,7 @@ pub fn remove(bin_dir: &Path) -> Result<bool> {
             fs::remove_file(&link).with_context(|| format!("removing {}", link.display()))?;
             Ok(true)
         }
-        Status::Missing | Status::TakenByOther(_) => Ok(false),
+        Status::Missing | Status::OtherHemlock(_) | Status::TakenByOther(_) => Ok(false),
     }
 }
 
@@ -91,6 +97,11 @@ pub fn describe(bin_dir: &Path, status: &Status) -> Option<String> {
         Status::TakenByOther(other) => Some(format!(
             "{dir}/hl is another program ({}), so HemLock left it alone. \
              For a short name, add `alias hl=hemlock` to your shell's rc file.",
+            other.display()
+        )),
+        Status::OtherHemlock(other) => Some(format!(
+            "{dir}/hl runs another hemlock ({}), so HemLock left it alone. \
+             Remove the link for hl to run this one.",
             other.display()
         )),
         Status::Missing | Status::Dangling => None,
@@ -220,6 +231,22 @@ mod tests {
         assert_eq!(check(bin.path()), Status::Dangling);
         assert!(remove(bin.path()).unwrap());
         assert_eq!(check(bin.path()), Status::Missing);
+    }
+
+    #[test]
+    fn a_working_link_to_another_hemlock_is_left_alone() {
+        let bin = bin_with_hemlock();
+        let dev = tempfile::tempdir().unwrap();
+        let build = dev.path().join("hemlock");
+        fs::write(&build, "dev build").unwrap();
+        symlink(&build, bin.path().join("hl")).unwrap();
+        let other = Status::OtherHemlock(fs::canonicalize(&build).unwrap());
+        assert_eq!(check(bin.path()), other);
+        assert_eq!(ensure(bin.path()).unwrap(), other);
+        assert!(!remove(bin.path()).unwrap());
+        assert_eq!(fs::read_link(bin.path().join("hl")).unwrap(), build);
+        let line = describe(bin.path(), &other).unwrap();
+        assert!(line.contains("another hemlock"), "{line}");
     }
 
     #[test]

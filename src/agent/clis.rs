@@ -13,7 +13,9 @@ pub struct Cli {
     /// What it calls itself in Rex's `program_status`.
     pub apps: &'static [&'static str],
     /// The arguments before the prompt that start it with the prompt as
-    /// its first message; `None` for a CLI HemLock only detects.
+    /// its first message, ending in `--` where the CLI takes it, so a
+    /// prompt that starts with `-` isn't read as a flag; `None` for a CLI
+    /// HemLock only detects.
     pub start: Option<&'static [&'static str]>,
 }
 
@@ -32,8 +34,8 @@ const fn cli(
 }
 
 pub static CLIS: &[Cli] = &[
-    cli("claude", &[], &["claude-code", "claude"], Some(&[])),
-    cli("codex", &[], &["codex"], Some(&[])),
+    cli("claude", &[], &["claude-code", "claude"], Some(&["--"])),
+    cli("codex", &[], &["codex"], Some(&["--"])),
     cli("opencode", &[], &["opencode"], Some(&["--prompt"])),
     cli("gemini", &[], &["gemini", "gemini-cli"], Some(&["-i"])),
     cli(
@@ -42,7 +44,12 @@ pub static CLIS: &[Cli] = &[
         &["agy", "antigravity"],
         Some(&["--prompt-interactive"]),
     ),
-    cli("cursor-agent", &[], &["cursor-agent", "cursor"], Some(&[])),
+    cli(
+        "cursor-agent",
+        &[],
+        &["cursor-agent", "cursor"],
+        Some(&["--"]),
+    ),
     cli("grok", &[], &["grok"], Some(&[])),
     cli("pi", &[], &["pi"], Some(&["--"])),
     cli("copilot", &[], &["copilot"], Some(&["-i"])),
@@ -123,7 +130,13 @@ impl Cli {
         let before = self.start?;
         let mut argv = vec![exe.to_string_lossy().into_owned()];
         argv.extend(before.iter().map(|a| (*a).to_owned()));
-        argv.push(prompt.to_owned());
+        // Without `--` before it, a leading space keeps a prompt that
+        // starts with `-` from reading as a flag.
+        argv.push(if before.last() != Some(&"--") && prompt.starts_with('-') {
+            format!(" {prompt}")
+        } else {
+            prompt.to_owned()
+        });
         Some(argv)
     }
 }
@@ -229,7 +242,7 @@ mod tests {
     #[test]
     fn starts_each_cli_with_the_prompt_where_it_takes_one() {
         let argv = |name: &str| named(name).unwrap().start_argv(Path::new(name), "fix it");
-        assert_eq!(argv("claude").unwrap(), ["claude", "fix it"]);
+        assert_eq!(argv("claude").unwrap(), ["claude", "--", "fix it"]);
         assert_eq!(
             argv("opencode").unwrap(),
             ["opencode", "--prompt", "fix it"]
@@ -240,6 +253,21 @@ mod tests {
             ["agy", "--prompt-interactive", "fix it"]
         );
         assert_eq!(argv("aider"), None);
+    }
+
+    #[test]
+    fn a_prompt_starting_with_a_dash_is_never_read_as_a_flag() {
+        for cli in CLIS {
+            let Some(argv) = cli.start_argv(Path::new(cli.name), "--help me") else {
+                continue;
+            };
+            let (prompt, before) = argv.split_last().unwrap();
+            assert!(
+                before.last().map(String::as_str) == Some("--") || !prompt.starts_with('-'),
+                "{argv:?}"
+            );
+            assert_eq!(prompt.trim_start(), "--help me");
+        }
     }
 
     #[test]

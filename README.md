@@ -158,7 +158,7 @@ Rex loads its config without showing errors, so a broken HemLock setup does noth
 hemlock rex doctor          # add --json for a machine-readable report
 ```
 
-Doctor checks the managed block in `init.lua`, the `hemlock` binary it runs, the plugin files, the Rex server, `config.toml`, the actions and keys Rex registered, and your prompt files. It prints one line per check. Under each problem it prints the command that fixes it, often `hemlock rex install` or `rex config reload`. It exits with status 1 if a check fails, and it changes no files.
+Doctor checks the managed block in `init.lua`, the `hemlock` binary it runs, the plugin files, the Rex server, `config.toml`, the actions and keys Rex registered, the control-socket folder, and your prompt files. It prints one line per check. Under each problem it prints the command that fixes it, often `hemlock rex install` or `rex config reload`. It exits with status 1 if a check fails, and it changes no files.
 
 ## Where files live
 
@@ -167,8 +167,9 @@ Doctor checks the managed block in `init.lua`, the `hemlock` binary it runs, the
 | `~/.config/hemlock/config.toml` | Optional settings |
 | `~/.config/hemlock/prompts/<id>.md` | One file per prompt |
 | `~/.local/state/hemlock/usage.json` | How often and when you used each prompt |
+| `/tmp/hemlock-<uid>/<block>.sock` | A running viewer's control socket |
 
-`hemlock config path` prints these paths, and Rex's `init.lua` and plugin folder. `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` move these. `$HEMLOCK_HOME` puts all of them in one directory, which the tests use.
+`hemlock config path` prints these paths, and Rex's `init.lua` and plugin folder. `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` move these. `$HEMLOCK_HOME` puts all of them in one directory, which the tests use. Nothing moves the sockets: a Rex action runs with launchd's environment, not your shell's, and still has to find them. HemLock refuses the socket folder unless it's yours with mode 700.
 
 ## Add a feature
 

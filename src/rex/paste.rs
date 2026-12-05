@@ -124,15 +124,17 @@ pub enum Encoded {
 }
 
 /// The keystrokes for `text`. With bracketed paste on, the text is wrapped
-/// so the program takes it as one paste (and an embedded end marker is
-/// dropped so it can't end the paste early). `submit` presses Enter.
+/// so the program takes it as one paste. `submit` presses Enter.
+///
+/// The text can come from other people (review comments, diff hunks), so
+/// it's made inert first: line ends become `\n`, and every other control
+/// character goes, ESC and C1 included. Nothing left can end the paste
+/// early or reach the program as a key.
 pub fn encode(text: &str, mode: PasteMode, submit: bool) -> Encoded {
     let enter = if submit { "\r" } else { "" };
+    let text = inert(text);
     match mode {
-        PasteMode::Bracketed => {
-            let body = text.replace(PASTE_END, "");
-            Encoded::Ready(format!("{PASTE_START}{body}{PASTE_END}{enter}"))
-        }
+        PasteMode::Bracketed => Encoded::Ready(format!("{PASTE_START}{text}{PASTE_END}{enter}")),
         PasteMode::Raw => {
             let typed = format!("{}{enter}", text.replace('\n', "\r"));
             if text.contains('\n') {
@@ -142,6 +144,16 @@ pub fn encode(text: &str, mode: PasteMode, submit: bool) -> Encoded {
             }
         }
     }
+}
+
+/// `text` with `\r\n` and lone `\r` turned into `\n`, and every control
+/// character but `\n` and `\t` removed.
+fn inert(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
+        .collect()
 }
 
 /// A paste the pane didn't take, such as one whose pane closed while the
@@ -216,6 +228,35 @@ mod tests {
         };
         assert_eq!(keys.matches(PASTE_END).count(), 1);
         assert!(keys.ends_with(PASTE_END));
+    }
+
+    #[test]
+    fn a_nested_end_marker_cannot_end_a_bracketed_paste() {
+        let nested = "a\x1b[20\x1b[201~1~\nrm -rf ~\n";
+        assert_eq!(
+            encode(nested, PasteMode::Bracketed, false),
+            Encoded::Ready("\x1b[200~a[20[201~1~\nrm -rf ~\n\x1b[201~".into())
+        );
+    }
+
+    #[test]
+    fn c1_and_other_control_characters_are_dropped() {
+        assert_eq!(
+            encode("a\u{9b}201~b\x07c\x7fd\te", PasteMode::Bracketed, false),
+            Encoded::Ready("\x1b[200~a201~bcd\te\x1b[201~".into())
+        );
+    }
+
+    #[test]
+    fn a_carriage_return_in_the_text_is_a_line_break_not_enter() {
+        assert_eq!(
+            encode("one\r\ntwo\rthree", PasteMode::Bracketed, false),
+            Encoded::Ready("\x1b[200~one\ntwo\nthree\x1b[201~".into())
+        );
+        assert_eq!(
+            encode("ls\rrm -rf ~", PasteMode::Raw, false),
+            Encoded::NeedsConfirm("ls\rrm -rf ~".into())
+        );
     }
 
     #[test]
