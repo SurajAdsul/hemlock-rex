@@ -276,7 +276,7 @@ impl std::error::Error for ForgeError {}
     not(test),
     expect(
         dead_code,
-        reason = "patch: the diff viewer's PR source (phase 4) reads it"
+        reason = "patch: hl diff's PR source (Source::Pr, which bails for now) and the Code tab read it in phase 5"
     )
 )]
 pub trait Forge: Send + Sync {

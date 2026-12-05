@@ -47,12 +47,8 @@ fn decide(placement: Placement, pane: Pane) -> Place {
     }
 }
 
-const SHELLS: &[&str] = &[
-    "zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish",
-];
-
 fn is_shell(process: &Process) -> bool {
-    SHELLS.contains(&process.name.as_str())
+    crate::agent::clis::is_shell(&process.name)
 }
 
 fn is_hemlock(process: &Process) -> bool {
@@ -75,7 +71,8 @@ pub fn run(
         None => rex.session_of(&block)?,
     };
     let dirs = Dirs::from_env()?;
-    let placement = Config::load(&dirs.config_file)?.pulls.open;
+    let feature = label.strip_prefix("hemlock:").unwrap_or(label);
+    let placement = Config::load(&dirs.config_file)?.placement(feature);
     let bin = invoked_binary()?;
     let foreground = rex
         .process(&session, &block)?

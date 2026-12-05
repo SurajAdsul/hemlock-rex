@@ -1,0 +1,8 @@
+diff --git a/tail.txt b/tail.txt
+index db1dabe9eabb6348685baf640a33d5cd120d4561..425b553eaa61407898ed3c899274158aaa817480 100644
+--- a/tail.txt
++++ b/tail.txt
+@@ -1 +1 @@
+-no newline, changed
+\ No newline at end of file
++no newline, changed

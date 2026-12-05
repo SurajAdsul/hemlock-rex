@@ -189,8 +189,9 @@ hl diff [--staged | --branch | --base <ref> | --range <spec> | --patch <file> | 
         [path | revision | PR url]        diff viewer (default: uncommitted changes)
 hl comments [--json]                      saved diff comments, for tools and agents
 hl ask --title <name> [--question <text>] ask the agent pane about text on stdin (routing: pull-requests.md decision 9)
-hl send [--title <name>] [file | -]       send text or output to the agent pane (roadmap item 2)
-hl agents [--list | --set <cli>]          choose the agent CLI that receives sends
+hl send [--title <name>] [--yes] [file | -]  send text or output to the agent pane (roadmap item 2)
+hl agents [--list [--json] | --set <cli> | --unset | --candidates [--json]]
+                                          choose the agent CLI that receives sends; --candidates shows the ranking
 hl prompts                                prompt picker in this pane; the chosen prompt is typed at its prompt
 hl prompts list [--json] | new | edit <id> | rm <id> | dir
 hl rex install | uninstall | plan --json | doctor

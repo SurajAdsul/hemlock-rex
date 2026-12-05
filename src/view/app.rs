@@ -40,6 +40,11 @@ pub trait Screen {
     /// What the status bar says when there's no message.
     fn status(&self, now: jiff::Timestamp) -> Line<'static>;
     fn keys(&self) -> Line<'static>;
+    /// Called every tick, for a screen that runs work of its own (the
+    /// send box gathers and delivers off the UI thread).
+    fn poll(&mut self) -> Vec<Effect> {
+        Vec::new()
+    }
 }
 
 pub enum Effect {
@@ -95,6 +100,7 @@ pub enum Job {
         item: ItemRef,
         action: Action,
     },
+    Diff(crate::diff::Job),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +136,7 @@ pub enum Done {
         action: Action,
         result: Result<(), ForgeError>,
     },
+    Diff(crate::diff::Done),
 }
 
 /// Does a job's work on the host. A listing's cache is `App::start`'s.
@@ -164,6 +171,7 @@ fn work(forge: &dyn Forge, job: Job) -> Done {
             item,
             action,
         },
+        Job::Diff(_) => unreachable!("App::start runs diff jobs on diff's own threads"),
     }
 }
 
@@ -178,6 +186,7 @@ pub struct Env {
 }
 
 enum Msg {
+    Input(Event),
     Done(Box<Done>),
     Control(Incoming),
 }
@@ -206,6 +215,9 @@ impl Message {
     }
 }
 
+/// The longest the loop waits before redrawing when nothing happens.
+const TICK: Duration = Duration::from_millis(100);
+
 /// Runs the viewer on `screen` until a screen quits or the stack empties.
 pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()> {
     let (tx, rx) = mpsc::channel();
@@ -227,6 +239,16 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
     }
     let mut terminal = ratatui::try_init()?;
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    // Keys come through the channel too, so a finished job paints at once
+    // instead of waiting out a poll for input.
+    let input_tx = app.tx.clone();
+    std::thread::spawn(move || {
+        while let Ok(event) = event::read() {
+            if input_tx.send(Msg::Input(event)).is_err() {
+                break;
+            }
+        }
+    });
     let outcome = app.run_effects(effects).and_then(|go| {
         if go {
             app.event_loop(&mut terminal, &rx)
@@ -252,45 +274,51 @@ impl App {
                 self.message = None;
             }
             terminal.draw(|frame| self.draw(frame, now))?;
-            let mut effects = Vec::new();
-            if event::poll(Duration::from_millis(100))? {
-                match event::read()? {
-                    Event::Key(key) if key.kind != KeyEventKind::Release => {
-                        if let Some(top) = self.stack.last_mut() {
-                            effects.extend(top.key(key));
-                        }
-                    }
-                    Event::Paste(text) => {
-                        if let Some(top) = self.stack.last_mut() {
-                            effects.extend(top.paste(&text));
-                        }
-                    }
-                    _ => {}
+            let mut next = rx.recv_timeout(TICK).ok();
+            while let Some(msg) = next {
+                let effects = self.handle(msg);
+                if !self.run_effects(effects)? {
+                    return Ok(());
                 }
+                next = rx.try_recv().ok();
             }
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    Msg::Done(done) => {
-                        for screen in &mut self.stack {
-                            effects.extend(screen.done(&done));
-                        }
-                    }
-                    Msg::Control(Incoming { request, reply }) => {
-                        let Request::Open(args) = request;
-                        match (self.env.open)(&args) {
-                            Ok(opened) => {
-                                effects.extend(opened);
-                                let _ = reply.send(Ok(()));
-                            }
-                            Err(err) => {
-                                let _ = reply.send(Err(format!("{err:#}")));
-                            }
-                        }
-                    }
-                }
-            }
-            if !self.run_effects(effects)? {
+            let polled: Vec<Effect> = self.stack.iter_mut().flat_map(|s| s.poll()).collect();
+            if !self.run_effects(polled)? {
                 return Ok(());
+            }
+        }
+    }
+
+    fn handle(&mut self, msg: Msg) -> Vec<Effect> {
+        match msg {
+            Msg::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => self
+                .stack
+                .last_mut()
+                .map(|top| top.key(key))
+                .unwrap_or_default(),
+            Msg::Input(Event::Paste(text)) => self
+                .stack
+                .last_mut()
+                .map(|top| top.paste(&text))
+                .unwrap_or_default(),
+            Msg::Input(_) => Vec::new(),
+            Msg::Done(done) => self
+                .stack
+                .iter_mut()
+                .flat_map(|screen| screen.done(&done))
+                .collect(),
+            Msg::Control(Incoming { request, reply }) => {
+                let Request::Open(args) = request;
+                match (self.env.open)(&args) {
+                    Ok(opened) => {
+                        let _ = reply.send(Ok(()));
+                        opened
+                    }
+                    Err(err) => {
+                        let _ = reply.send(Err(format!("{err:#}")));
+                        Vec::new()
+                    }
+                }
             }
         }
     }
@@ -306,6 +334,7 @@ impl App {
                     Err(err) => self.say(format!("Couldn't open a browser: {err:#}")),
                 },
                 Effect::Copy { text, what } => match crate::clipboard::copy(&text) {
+                    Ok(()) if text.contains('\n') => self.say(format!("Copied {what}")),
                     Ok(()) => self.say(format!("Copied {what}: {text}")),
                     Err(err) => self.say(format!("Couldn't copy: {err:#}")),
                 },
@@ -329,6 +358,13 @@ impl App {
     /// next frame, so it paints at once. With no cache, a PR listing also
     /// makes a quick call, whose rows paint while the full one runs.
     fn start(&mut self, job: Job) -> Vec<Effect> {
+        if let Job::Diff(job) = job {
+            let tx = self.tx.clone();
+            crate::diff::start(job, move |done| {
+                tx.send(Msg::Done(Box::new(Done::Diff(done)))).is_ok()
+            });
+            return Vec::new();
+        }
         let mut effects = Vec::new();
         if let Job::List { scope, state, kind } = &job {
             match cache::load(&self.env.dirs.cache, scope, *state, *kind) {

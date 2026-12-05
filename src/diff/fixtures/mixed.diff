@@ -1,0 +1,81 @@
+diff --git a/added.txt b/added.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..9d8f9d4a378dc2d307900fd0f88963a1134af213
+--- /dev/null
++++ b/added.txt
+@@ -0,0 +1,2 @@
++fresh
++file
+diff --git a/blob.bin b/blob.bin
+index 96db3e1c616a9650209b6a2491a6a663261c7edf..103c9417553d5fd411ad26b244fc56f4e7606584 100644
+Binary files a/blob.bin and b/blob.bin differ
+diff --git a/numbers.txt b/counted.txt
+similarity index 92%
+rename from numbers.txt
+rename to counted.txt
+index 0ff3bbb9c8bba2291654cd64067fa417ff54c508..6c69c71ba46ca288c1a04df59bbbdc8f0d66908f 100644
+--- a/numbers.txt
++++ b/counted.txt
+@@ -7,7 +7,7 @@
+ 7
+ 8
+ 9
+-10
++ten
+ 11
+ 12
+ 13
+diff --git a/doomed.txt b/doomed.txt
+deleted file mode 100644
+index e0808fa1636ba0f6c16048fd3292ecbe55078dd0..0000000000000000000000000000000000000000
+--- a/doomed.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-keep me
+diff --git a/empty.txt b/empty.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/lib.rs b/lib.rs
+index dd8a4d043ccc8a19cbea7df51bfa5a613055a237..ce91a21bd57a6434f26cda532f2e3ca550fda5a6 100644
+--- a/lib.rs
++++ b/lib.rs
+@@ -3,7 +3,7 @@ use std::fmt;
+ fn total(items: &[u32]) -> u32 {
+     let mut sum = 0;
+     for item in items {
+-        sum += item;
++        sum += item * 2;
+     }
+     sum
+ }
+@@ -15,6 +15,6 @@ fn unchanged_four() {}
+ fn unchanged_five() {}
+ 
+ fn main() {
+-    let retries = 3;
++    let retries = 5;
+     println!("{}", retries);
+ }
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+diff --git a/tail.txt b/tail.txt
+index 20cbb4d89224e1ed724b7feaf5c4f4479e25212a..db1dabe9eabb6348685baf640a33d5cd120d4561 100644
+--- a/tail.txt
++++ b/tail.txt
+@@ -1 +1 @@
+-no newline
+\ No newline at end of file
++no newline, changed
+\ No newline at end of file
+diff --git "a/caf\303\251.txt" "b/th\303\251.txt"
+similarity index 100%
+rename from "caf\303\251.txt"
+rename to "th\303\251.txt"
+diff --git a/with space.txt b/with space.txt
+index bd4269ff9d6818e647e89bacacf357bc8b8eb33c..9daf38354469c694532042cfb415e211256b19b9 100644
+--- a/with space.txt	
++++ b/with space.txt	
+@@ -1 +1 @@
+-spaced
++spaced, changed

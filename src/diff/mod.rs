@@ -1,0 +1,356 @@
+//! The diff viewer: `hl diff` reads a change (the working tree, staged
+//! changes, a branch, a range, a commit or a patch) in one scrolling diff,
+//! and `hl comments` lists the review comments left on diffs.
+
+pub mod blobs;
+pub mod comments;
+pub mod layout;
+pub mod patch;
+pub mod render;
+pub mod screen;
+pub mod source;
+pub mod theme;
+pub mod watch;
+pub mod words;
+
+use crate::config::{Config, DiffLayout};
+use crate::features::{ActionSpec, Feature, MenuEntry};
+use crate::forge::github::GitHub;
+use crate::paths::Dirs;
+use crate::view::app::{self, Effect, Env};
+use anyhow::{Context, Result, bail};
+use clap::Args;
+use layout::Mode;
+use source::{Patch, Source, Spec};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub const FEATURE: Feature = Feature {
+    id: "diff",
+    title: "Diff",
+    lua: include_str!("../../lua/diff.lua"),
+    actions: &[
+        ActionSpec {
+            name: "open",
+            default_key: Some("shift+cmd+d"),
+        },
+        ActionSpec {
+            name: "staged",
+            default_key: None,
+        },
+        ActionSpec {
+            name: "branch",
+            default_key: None,
+        },
+    ],
+    checks: &[],
+    menu: Some(MenuEntry {
+        title: "Diff",
+        subtitle: "review changes in this repo",
+        args: &["diff"],
+    }),
+};
+
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct DiffArgs {
+    /// Staged changes against HEAD.
+    #[arg(long, conflicts_with_all = ["branch", "base", "range", "patch"])]
+    staged: bool,
+    /// The working tree, untracked files included, against the merge base
+    /// with the base branch (origin/HEAD, else main, else master).
+    #[arg(long, conflicts_with_all = ["range", "patch"])]
+    branch: bool,
+    /// Like --branch, against <REF>.
+    #[arg(long, value_name = "REF", conflicts_with_all = ["range", "patch"])]
+    base: Option<String>,
+    /// Any revision or range git diff takes, such as main...HEAD.
+    #[arg(long, value_name = "SPEC", conflicts_with = "patch")]
+    range: Option<String>,
+    /// A .diff or .patch file; - reads standard input.
+    #[arg(long, value_name = "FILE")]
+    patch: Option<PathBuf>,
+    /// One column, removed lines above added ones (i switches).
+    #[arg(long, conflicts_with = "split")]
+    inline: bool,
+    /// Old and new side by side (i switches).
+    #[arg(long)]
+    split: bool,
+    /// Paths to limit the diff to, or a revision to show against its
+    /// parent. Without either, everything uncommitted is shown.
+    #[arg(value_name = "PATH | REVISION")]
+    targets: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct CommentsArgs {
+    /// Print them as JSON, one object per comment with its diff key.
+    #[arg(long)]
+    json: bool,
+}
+
+/// A loaded diff: the patch and every file's full contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loaded {
+    pub patch: Patch,
+    pub contents: Vec<blobs::Contents>,
+}
+
+/// Background work the Diff screen asks the viewer for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Job {
+    Load {
+        spec: Spec,
+        cwd: PathBuf,
+        /// Echoed in the answer, so a stale load is told apart.
+        generation: u64,
+    },
+    /// Report file changes in the worktree holding `cwd`.
+    Watch { cwd: PathBuf },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Done {
+    Loaded {
+        generation: u64,
+        result: Result<Arc<Loaded>, String>,
+    },
+    Changed {
+        cwd: PathBuf,
+    },
+    /// The watcher couldn't start; the diff reloads only with `r`.
+    Unwatched {
+        reason: String,
+    },
+}
+
+pub fn load(spec: &Spec, cwd: &Path) -> Result<Loaded> {
+    let patch = source::load(spec, cwd)?;
+    let contents = blobs::load(&patch);
+    Ok(Loaded { patch, contents })
+}
+
+/// Runs `job` on a thread and hands its answers to `send`, which says
+/// whether the viewer still listens.
+pub fn start(job: Job, send: impl Fn(Done) -> bool + Send + Sync + 'static) {
+    match job {
+        Job::Load {
+            spec,
+            cwd,
+            generation,
+        } => {
+            std::thread::spawn(move || {
+                let result = load(&spec, &cwd)
+                    .map(Arc::new)
+                    .map_err(|err| format!("{err:#}"));
+                send(Done::Loaded { generation, result });
+            });
+        }
+        Job::Watch { cwd } => {
+            let send = Arc::new(send);
+            let notify = send.clone();
+            let changed = cwd.clone();
+            let watched = watch::watch(&cwd, move || {
+                notify(Done::Changed {
+                    cwd: changed.clone(),
+                })
+            });
+            if let Err(err) = watched {
+                send(Done::Unwatched {
+                    reason: format!("{err:#}"),
+                });
+            }
+        }
+    }
+}
+
+/// What `args` compare, read against the repo at `cwd`.
+fn spec(args: &DiffArgs, cwd: &Path) -> Result<Spec> {
+    let mut paths = Vec::new();
+    let mut revision = None;
+    let mut pr = None;
+    for target in &args.targets {
+        if cwd.join(target).exists() {
+            paths.push(target.clone());
+        } else if (target.contains("github.com/") || target.contains('#'))
+            && let Ok(crate::pulls::Target::Item(item)) = target.parse()
+        {
+            pr = Some(item);
+        } else if source::is_revision(cwd, target) {
+            if revision.is_some() {
+                bail!("name one revision; for a range use --range {target}..");
+            }
+            revision = Some(target.clone());
+        } else {
+            bail!("{target:?} isn't a path here or a revision in this repository");
+        }
+    }
+    let chosen = [
+        args.staged,
+        args.branch || args.base.is_some(),
+        args.range.is_some(),
+        args.patch.is_some(),
+    ]
+    .iter()
+    .filter(|on| **on)
+    .count();
+    if chosen > 0 && (revision.is_some() || pr.is_some()) {
+        bail!("a revision can't be combined with --staged, --branch, --base, --range or --patch");
+    }
+    let source = if let Some(item) = pr {
+        Source::Pr(item)
+    } else if let Some(rev) = revision {
+        Source::Revision(rev)
+    } else if args.staged {
+        Source::Staged
+    } else if args.branch || args.base.is_some() {
+        Source::Branch {
+            base: args.base.clone(),
+        }
+    } else if let Some(range) = &args.range {
+        Source::Range(range.clone())
+    } else if let Some(patch) = &args.patch {
+        Source::Patch(patch.clone())
+    } else {
+        Source::Uncommitted
+    };
+    Ok(Spec { source, paths })
+}
+
+fn mode(args: &DiffArgs, config: &Config) -> Mode {
+    if args.inline {
+        Mode::Inline
+    } else if args.split {
+        Mode::Split
+    } else {
+        match config.diff.layout {
+            DiffLayout::Split => Mode::Split,
+            DiffLayout::Inline => Mode::Inline,
+        }
+    }
+}
+
+/// The effects that show `args` in a viewer. A running viewer's control
+/// socket uses this too.
+pub fn open(args: DiffArgs) -> Result<Vec<Effect>> {
+    let cwd = std::env::current_dir().context("reading the current directory")?;
+    let dirs = Dirs::from_env()?;
+    let config = Config::load(&dirs.config_file)?;
+    let spec = spec(&args, &cwd)?;
+    let (screen, mut effects) = screen::DiffScreen::new(
+        spec,
+        cwd,
+        dirs.state,
+        mode(&args, &config),
+        theme::current(),
+    );
+    effects.insert(0, Effect::Replace(Box::new(screen)));
+    Ok(effects)
+}
+
+/// `hl diff`.
+pub fn run(args: DiffArgs, open_in_viewer: fn(&[String]) -> Result<Vec<Effect>>) -> Result<()> {
+    theme::detect();
+    let mut effects = open(args)?;
+    let Effect::Replace(screen) = effects.remove(0) else {
+        unreachable!("the diff opens with a Replace");
+    };
+    let env = Env {
+        forge: Arc::new(GitHub::new()),
+        dirs: Dirs::from_env()?,
+        open: open_in_viewer,
+        block: std::env::var("REX_BLOCK").ok().and_then(|b| b.parse().ok()),
+    };
+    app::run(screen, effects, env)
+}
+
+/// `hl comments [--json]`: every saved comment with its diff key.
+pub fn run_comments(args: CommentsArgs) -> Result<()> {
+    let reviews = comments::all(&Dirs::from_env()?.state)?;
+    if args.json {
+        let mut all = Vec::new();
+        for review in &reviews {
+            for comment in &review.comments {
+                let mut value = serde_json::to_value(comment)?;
+                value["key"] = serde_json::Value::String(review.key.clone());
+                all.push(value);
+            }
+        }
+        println!("{}", serde_json::to_string_pretty(&all)?);
+        return Ok(());
+    }
+    if reviews.is_empty() {
+        println!("No comments yet. In hl diff, c comments on a line.");
+    }
+    for review in &reviews {
+        println!("{}", review.key);
+        for comment in &review.comments {
+            let mut lines = comment.body.lines();
+            println!(
+                "  {}  {}",
+                comment.place(),
+                lines.next().unwrap_or_default()
+            );
+            for more in lines {
+                println!(
+                    "  {:width$}  {more}",
+                    "",
+                    width = comment.place().chars().count()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source::tests::TempRepo;
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: DiffArgs,
+    }
+
+    fn spec_of(repo: &TempRepo, argv: &[&str]) -> Result<Spec> {
+        let cli = Cli::try_parse_from(std::iter::once("hl").chain(argv.iter().copied()))?;
+        spec(&cli.args, &repo.path())
+    }
+
+    #[test]
+    fn arguments_pick_the_source_and_paths() {
+        let repo = TempRepo::new();
+        repo.write("src/a.rs", "x\n");
+        repo.commit("init");
+        let source = |argv: &[&str]| spec_of(&repo, argv).unwrap().source;
+        assert_eq!(source(&[]), Source::Uncommitted);
+        assert_eq!(source(&["--staged"]), Source::Staged);
+        assert_eq!(source(&["--branch"]), Source::Branch { base: None });
+        assert_eq!(
+            source(&["--base", "main"]),
+            Source::Branch {
+                base: Some("main".into())
+            }
+        );
+        assert_eq!(source(&["--range", "a..b"]), Source::Range("a..b".into()));
+        assert_eq!(source(&["HEAD"]), Source::Revision("HEAD".into()));
+        assert_eq!(
+            source(&["--patch", "x.diff"]),
+            Source::Patch("x.diff".into())
+        );
+        assert!(matches!(
+            source(&["https://github.com/cli/cli/pull/7"]),
+            Source::Pr(_)
+        ));
+
+        let spec = spec_of(&repo, &["--staged", "src"]).unwrap();
+        assert_eq!(spec.paths, ["src"]);
+
+        assert!(spec_of(&repo, &["--staged", "HEAD"]).is_err());
+        assert!(spec_of(&repo, &["--staged", "--branch"]).is_err());
+        let err = spec_of(&repo, &["nope"]).unwrap_err();
+        assert!(err.to_string().contains("isn't a path"), "{err}");
+    }
+}

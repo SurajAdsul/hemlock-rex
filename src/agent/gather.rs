@@ -1,0 +1,499 @@
+//! Agent panes from Rex: which panes run an agent, what state it's in, and
+//! how its directory and place relate to the origin. The Rex calls run in
+//! parallel, one thread each.
+
+use super::clis::{self, App, Cli};
+use super::rank::{Candidate, Pane, Place, RepoMatch};
+use crate::forge::ItemRef;
+use crate::git::RepoLoc;
+use crate::rex::client::panes::{BlockInfo, Processes, ProgramStatus, SessionInfo, SessionView};
+use crate::rex::client::{Rex, join};
+use crate::rex::ids::{BlockId, SessionId, WindowId};
+use anyhow::{Context, Result, anyhow};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+const TERMINAL: &str = "com.superlogical.terminal";
+
+/// What a send or an ask is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub cwd: PathBuf,
+    pub repo: Option<RepoLoc>,
+    pub pr: Option<PrOrigin>,
+    /// The Rex pane HemLock runs in; `None` outside Rex.
+    pub block: Option<BlockId>,
+}
+
+/// A PR the text is about, for PR sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrOrigin {
+    pub item: ItemRef,
+    pub head: String,
+}
+
+impl Origin {
+    /// This process's directory and Rex pane.
+    pub fn here() -> Result<Origin> {
+        let cwd = std::env::current_dir().context("reading the current directory")?;
+        Ok(Origin {
+            repo: RepoLoc::find(&cwd)?,
+            cwd,
+            pr: None,
+            block: std::env::var("REX_BLOCK").ok().and_then(|b| b.parse().ok()),
+        })
+    }
+}
+
+/// The origin pane's session, and the agent panes found.
+pub struct Gathered {
+    pub session: SessionId,
+    pub candidates: Vec<Candidate>,
+}
+
+/// This session's agent panes, and other sessions' only when none here
+/// relates to the origin's repo.
+pub fn gather(rex: &Rex, origin: &Origin, block: &BlockId) -> Result<Gathered> {
+    let sessions = list_everything(rex)?;
+    let (home, blocks) = sessions
+        .iter()
+        .find(|(_, blocks)| blocks.iter().any(|b| &b.id == block))
+        .ok_or_else(|| anyhow!("no Rex session has the pane {block}"))?;
+    let tab = blocks
+        .iter()
+        .find(|b| &b.id == block)
+        .and_then(|b| b.window.clone());
+    let place = |window: Option<&WindowId>| match (window, &tab) {
+        (Some(w), Some(t)) if w == t => Place::SameTab,
+        _ => Place::SameSession,
+    };
+    let mut candidates = session_candidates(rex, origin, home, blocks, Some(block), &place)?;
+    let related = candidates
+        .iter()
+        .any(|c| c.repo_match != RepoMatch::Unrelated);
+    if !related && (origin.repo.is_some() || origin.pr.is_some()) {
+        let others = std::thread::scope(|s| {
+            let handles: Vec<_> = sessions
+                .iter()
+                .filter(|(session, _)| session.id != home.id)
+                .map(|(session, blocks)| {
+                    s.spawn(move || {
+                        session_candidates(rex, origin, session, blocks, None, &|_| {
+                            Place::OtherSession
+                        })
+                    })
+                })
+                .collect();
+            handles.into_iter().map(join).collect::<Result<Vec<_>>>()
+        })?;
+        candidates.extend(
+            others
+                .into_iter()
+                .flatten()
+                .filter(|c| c.repo_match != RepoMatch::Unrelated),
+        );
+    }
+    Ok(Gathered {
+        session: home.id.clone(),
+        candidates,
+    })
+}
+
+/// Every session and its blocks, listed in parallel.
+pub(super) fn list_everything(rex: &Rex) -> Result<Vec<(SessionInfo, Vec<BlockInfo>)>> {
+    let sessions = rex.list_sessions()?;
+    let blocks = std::thread::scope(|s| {
+        let handles: Vec<_> = sessions
+            .iter()
+            .map(|session| s.spawn(|| rex.list_blocks(&session.id)))
+            .collect();
+        handles.into_iter().map(join).collect::<Result<Vec<_>>>()
+    })?;
+    Ok(sessions.into_iter().zip(blocks).collect())
+}
+
+/// A pane HemLock could paste into: a placed terminal.
+fn is_terminal(block: &BlockInfo) -> bool {
+    block.window.is_some() && block.creator.as_deref() == Some(TERMINAL)
+}
+
+struct Probe {
+    block: BlockInfo,
+    status: Result<Option<ProgramStatus>>,
+    processes: Result<Processes>,
+}
+
+fn session_candidates(
+    rex: &Rex,
+    origin: &Origin,
+    session: &SessionInfo,
+    blocks: &[BlockInfo],
+    exclude: Option<&BlockId>,
+    place: &dyn Fn(Option<&WindowId>) -> Place,
+) -> Result<Vec<Candidate>> {
+    let panes: Vec<&BlockInfo> = blocks
+        .iter()
+        .filter(|b| is_terminal(b) && Some(&b.id) != exclude)
+        .collect();
+    if panes.is_empty() {
+        return Ok(vec![]);
+    }
+    let (view, probes) = std::thread::scope(|s| {
+        let view = s.spawn(|| rex.inspect_session(&session.id));
+        let probes: Vec<_> = panes
+            .iter()
+            .map(|b| {
+                let status = s.spawn(|| rex.program_status(&session.id, &b.id));
+                let processes = s.spawn(|| rex.process(&session.id, &b.id));
+                (b, status, processes)
+            })
+            .collect();
+        let probes: Vec<Probe> = probes
+            .into_iter()
+            .map(|(b, status, processes)| Probe {
+                block: (*b).clone(),
+                status: join(status),
+                processes: join(processes),
+            })
+            .collect();
+        (join(view), probes)
+    });
+    let view = view?;
+    // A pane that closed between listing and probing just drops out.
+    let agents: Vec<(BlockInfo, Detected)> = probes
+        .into_iter()
+        .filter_map(|p| {
+            let processes = p.processes.ok()?;
+            Some((p.block, detect(p.status.ok().flatten(), &processes)?))
+        })
+        .collect();
+    let repos = find_repos(agents.iter().filter_map(|(_, d)| d.cwd.as_deref()));
+    Ok(agents
+        .into_iter()
+        .map(|(block, Detected { cli, cwd, status })| {
+            let repo = cwd
+                .as_ref()
+                .and_then(|c| repos.get(c))
+                .and_then(Option::as_ref);
+            Candidate {
+                place: place(block.window.as_ref()),
+                pane: Pane {
+                    session: session.id.clone(),
+                    session_label: session.label.clone(),
+                    tab: tab_number(&view, block.window.as_ref()),
+                    block: block.id,
+                },
+                cli,
+                state: status.as_ref().map(|s| s.state.clone()),
+                updated: status.map(|s| s.updated_at),
+                dir: dir_label(repo, cwd.as_deref()),
+                repo_match: repo_match(origin, repo),
+            }
+        })
+        .collect())
+}
+
+/// The agent running in a pane.
+struct Detected {
+    cli: &'static Cli,
+    /// The agent process's directory.
+    cwd: Option<PathBuf>,
+    /// `None` when the CLI reports none, or the last one is stale.
+    status: Option<ProgramStatus>,
+}
+
+/// Rex's own `app` comes first; for a CLI that doesn't report one, the
+/// foreground process and its parents up to the shell.
+fn detect(status: Option<ProgramStatus>, processes: &Processes) -> Option<Detected> {
+    let chain: Vec<_> = processes
+        .foreground
+        .iter()
+        .chain(processes.ancestors.iter())
+        .collect();
+    let status = status.filter(|s| {
+        s.owner
+            .is_none_or(|pid| chain.iter().any(|p| p.pid == Some(pid)))
+    });
+    if let Some(status) = status
+        && let Some(cli) = status.app.as_deref().and_then(clis::by_app)
+    {
+        let owner = chain
+            .iter()
+            .find(|p| status.owner.is_some() && p.pid == status.owner)
+            .or(chain.first());
+        return Some(Detected {
+            cli,
+            cwd: owner.and_then(|p| p.cwd.clone()),
+            status: Some(status),
+        });
+    }
+    chain
+        .iter()
+        .take_while(|p| !clis::is_shell(&p.name))
+        .find_map(|p| {
+            match App::from_process(p.script.as_deref(), p.argv0.as_deref(), Some(&p.name)) {
+                App::Agent(cli) => Some(Detected {
+                    cli,
+                    cwd: p.cwd.clone(),
+                    status: None,
+                }),
+                _ => None,
+            }
+        })
+}
+
+/// Each directory's repo, found with one `git` run per directory, in
+/// parallel.
+fn find_repos<'a>(dirs: impl Iterator<Item = &'a Path>) -> HashMap<PathBuf, Option<RepoLoc>> {
+    let mut unique: Vec<&Path> = dirs.collect();
+    unique.sort();
+    unique.dedup();
+    std::thread::scope(|s| {
+        let handles: Vec<_> = unique
+            .iter()
+            .map(|dir| (dir, s.spawn(|| RepoLoc::find(dir).ok().flatten())))
+            .collect();
+        handles
+            .into_iter()
+            .map(|(dir, h)| (dir.to_path_buf(), h.join().ok().flatten()))
+            .collect()
+    })
+}
+
+fn tab_number(view: &SessionView, window: Option<&WindowId>) -> usize {
+    view.windows
+        .iter()
+        .position(|w| Some(&w.window) == window)
+        .map_or(0, |i| i + 1)
+}
+
+/// `web (feature-x)`: the worktree's folder and branch, or the folder.
+fn dir_label(repo: Option<&RepoLoc>, cwd: Option<&Path>) -> Option<String> {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    match repo {
+        Some(repo) => {
+            let folder = name(&repo.toplevel)?;
+            Some(match &repo.branch {
+                Some(branch) => format!("{folder} ({branch})"),
+                None => folder,
+            })
+        }
+        None => cwd.and_then(name),
+    }
+}
+
+/// How the pane's repo relates to the origin (decision 9, rule 3.2).
+pub fn repo_match(origin: &Origin, pane: Option<&RepoLoc>) -> RepoMatch {
+    let Some(pane) = pane else {
+        return RepoMatch::Unrelated;
+    };
+    let here = origin.repo.as_ref();
+    let same_repo = here.is_some_and(|o| o.common_dir == pane.common_dir);
+    let same_remote = pane.repo.is_some()
+        && (here.is_some_and(|o| o.repo == pane.repo)
+            || origin
+                .pr
+                .as_ref()
+                .is_some_and(|pr| pane.repo.as_ref() == Some(&pr.item.repo)));
+    let on_head = origin
+        .pr
+        .as_ref()
+        .is_some_and(|pr| pane.branch.as_deref() == Some(pr.head.as_str()));
+    if here.is_some_and(|o| o.toplevel == pane.toplevel) || (on_head && (same_repo || same_remote))
+    {
+        RepoMatch::SameWorktree
+    } else if same_repo {
+        RepoMatch::SameRepo
+    } else if same_remote {
+        RepoMatch::SameRemote
+    } else {
+        RepoMatch::Unrelated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rex::client::panes::{Process, ProgramState};
+
+    fn loc(top: &str, common: &str, branch: Option<&str>, repo: Option<&str>) -> RepoLoc {
+        RepoLoc {
+            toplevel: top.into(),
+            common_dir: common.into(),
+            branch: branch.map(str::to_owned),
+            repo: repo.map(|r| r.parse().unwrap()),
+        }
+    }
+
+    fn origin(repo: Option<RepoLoc>, pr: Option<(&str, &str)>) -> Origin {
+        Origin {
+            cwd: "/w/web".into(),
+            repo,
+            pr: pr.map(|(item, head)| {
+                let (repo, n) = item.split_once('#').unwrap();
+                PrOrigin {
+                    item: ItemRef {
+                        repo: repo.parse().unwrap(),
+                        number: n.parse().unwrap(),
+                    },
+                    head: head.into(),
+                }
+            }),
+            block: None,
+        }
+    }
+
+    #[test]
+    fn repo_match_follows_worktree_common_dir_then_remote() {
+        let web = loc("/w/web", "/w/web/.git", Some("main"), Some("me/web"));
+        let o = origin(Some(web.clone()), None);
+        let cases = [
+            (Some(web.clone()), RepoMatch::SameWorktree),
+            (
+                Some(loc("/w/web-x", "/w/web/.git", Some("x"), Some("me/web"))),
+                RepoMatch::SameRepo,
+            ),
+            (
+                Some(loc("/c/web", "/c/web/.git", Some("main"), Some("me/web"))),
+                RepoMatch::SameRemote,
+            ),
+            (
+                Some(loc("/w/api", "/w/api/.git", Some("main"), Some("me/api"))),
+                RepoMatch::Unrelated,
+            ),
+            (
+                Some(loc("/w/scratch", "/w/scratch/.git", None, None)),
+                RepoMatch::Unrelated,
+            ),
+            (None, RepoMatch::Unrelated),
+        ];
+        for (pane, want) in cases {
+            assert_eq!(repo_match(&o, pane.as_ref()), want, "{pane:?}");
+        }
+    }
+
+    #[test]
+    fn a_pane_on_the_prs_head_branch_counts_as_its_worktree() {
+        let web = loc("/w/web", "/w/web/.git", Some("main"), Some("me/web"));
+        let o = origin(Some(web), Some(("me/web#4", "fix-x")));
+        let on_head = loc("/w/web-fix", "/w/web/.git", Some("fix-x"), Some("me/web"));
+        assert_eq!(repo_match(&o, Some(&on_head)), RepoMatch::SameWorktree);
+
+        let queue = origin(None, Some(("me/web#4", "fix-x")));
+        let clone = loc("/c/web", "/c/web/.git", Some("fix-x"), Some("me/web"));
+        assert_eq!(repo_match(&queue, Some(&clone)), RepoMatch::SameWorktree);
+        let other_branch = loc("/c/web", "/c/web/.git", Some("main"), Some("me/web"));
+        assert_eq!(
+            repo_match(&queue, Some(&other_branch)),
+            RepoMatch::SameRemote
+        );
+        let same_branch_elsewhere = loc("/c/api", "/c/api/.git", Some("fix-x"), Some("me/api"));
+        assert_eq!(
+            repo_match(&queue, Some(&same_branch_elsewhere)),
+            RepoMatch::Unrelated
+        );
+    }
+
+    fn process(pid: u32, name: &str, argv0: &str, cwd: &str) -> Process {
+        Process {
+            pid: Some(pid),
+            name: name.into(),
+            argv0: Some(argv0.into()),
+            cwd: Some(cwd.into()),
+            ..Process::default()
+        }
+    }
+
+    fn status(app: &str, owner: u32) -> ProgramStatus {
+        ProgramStatus {
+            app: Some(app.into()),
+            state: ProgramState::Idle,
+            updated_at: "2026-12-05T10:00:00Z".parse().unwrap(),
+            msg: None,
+            owner: Some(owner),
+        }
+    }
+
+    fn detected(
+        status: Option<ProgramStatus>,
+        processes: &Processes,
+    ) -> Option<(&str, String, bool)> {
+        detect(status, processes).map(|d| {
+            (
+                d.cli.name,
+                d.cwd.unwrap().display().to_string(),
+                d.status.is_some(),
+            )
+        })
+    }
+
+    #[test]
+    fn detects_an_agent_by_its_reported_app_while_it_runs() {
+        let running = Processes {
+            foreground: Some(process(20, "cargo", "cargo", "/w/web/sub")),
+            ancestors: vec![
+                process(10, "2.1.337", "claude", "/w/web"),
+                process(5, "zsh", "-zsh", "/w"),
+            ],
+            ..Processes::default()
+        };
+        assert_eq!(
+            detected(Some(status("claude-code", 10)), &running),
+            Some(("claude", "/w/web".into(), true))
+        );
+    }
+
+    #[test]
+    fn a_status_left_by_a_program_that_exited_is_ignored() {
+        let at_prompt = Processes {
+            foreground: Some(process(5, "zsh", "-zsh", "/w")),
+            ..Processes::default()
+        };
+        assert_eq!(detected(Some(status("claude-code", 10)), &at_prompt), None);
+    }
+
+    #[test]
+    fn a_cli_that_reports_nothing_is_found_by_its_process() {
+        let aider = Processes {
+            foreground: Some(process(30, "git", "git", "/w/api")),
+            ancestors: vec![
+                Process {
+                    script: Some("/opt/bin/aider".into()),
+                    ..process(20, "Python", "python3", "/w/api")
+                },
+                process(5, "zsh", "-zsh", "/w"),
+            ],
+            ..Processes::default()
+        };
+        assert_eq!(
+            detected(None, &aider),
+            Some(("aider", "/w/api".into(), false))
+        );
+
+        let behind_a_shell = Processes {
+            foreground: Some(process(30, "vim", "vim", "/w")),
+            ancestors: vec![
+                process(5, "zsh", "-zsh", "/w"),
+                process(2, "2.1.3", "claude", "/w"),
+            ],
+            ..Processes::default()
+        };
+        assert_eq!(detected(None, &behind_a_shell), None);
+        assert_eq!(detected(Some(status("make", 30)), &behind_a_shell), None);
+    }
+
+    #[test]
+    fn labels_a_pane_by_its_worktree_and_branch() {
+        let web = loc("/w/web", "/w/web/.git", Some("feature-x"), None);
+        assert_eq!(
+            dir_label(Some(&web), None).as_deref(),
+            Some("web (feature-x)")
+        );
+        let detached = loc("/w/web", "/w/web/.git", None, None);
+        assert_eq!(dir_label(Some(&detached), None).as_deref(), Some("web"));
+        assert_eq!(
+            dir_label(None, Some(Path::new("/tmp/notes"))).as_deref(),
+            Some("notes")
+        );
+    }
+}

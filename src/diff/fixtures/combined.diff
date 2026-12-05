@@ -1,0 +1,8 @@
+diff --cc merged.txt
+index ba2906d,2299c37..2ab19ae
+--- a/merged.txt
++++ b/merged.txt
+@@@ -1,1 -1,1 +1,1 @@@
+- main
+ -side
+++resolved

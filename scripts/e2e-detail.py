@@ -201,6 +201,14 @@ def sandbox_reads(pane):
     check("#7's Comments put its two unresolved threads first",
           "src/app.rs:10" in shown and "src/app.rs:14" in shown and "trim() also strips newlines" in shown, shown)
     excerpt("sandbox #7 Comments", shown, 26)
+    pane.keys("c")
+    pane.wait_for("Comment on")
+    pane.write("\x1b[200~first pasted line\r\nsecond pasted line\x1b[201~")
+    shown = pane.wait_for("second pasted line", timeout=5)
+    check("a multi-line paste lands in the comment box without sending it",
+          "first pasted line" in shown and "second pasted line" in shown and "Commented on" not in shown,
+          shown[-600:])
+    pane.keys("\x1b")
     pane.quit()
 
     shown = pane.open(f"https://github.com/{SANDBOX}/issues/9", ready="Status")

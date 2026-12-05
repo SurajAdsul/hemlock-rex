@@ -410,14 +410,20 @@ mod tests {
                     actions: [
                         "pane.zoom",
                         "hemlock_pulls_open",
+                        "hemlock_diff_open",
+                        "hemlock_diff_staged",
+                        "hemlock_diff_branch",
                         "hemlock_prompts_open",
                         "hemlock_prompts_paste",
+                        "hemlock_agents_choose",
                     ]
                     .map(String::from)
                     .to_vec(),
                     keymap: keymap(json!([
                         { "keys": ["shift+cmd+g"], "action": "hemlock_pulls_open",
                           "source": "plugins/hemlock/pulls.lua:55" },
+                        { "keys": ["shift+cmd+d"], "action": "hemlock_diff_open",
+                          "source": "plugins/hemlock/diff.lua:72" },
                         { "keys": ["cmd+'"], "action": "hemlock_prompts_open",
                           "source": "plugins/hemlock/prompts.lua:90" },
                         { "keys": ["ctrl+a", "c"], "action": "client.tab.new", "source": "init.lua:25" },
@@ -673,6 +679,7 @@ mod tests {
         );
         server(&mut f).keymap = keymap(json!([
             { "keys": ["CMD+Shift+G"], "action": "hemlock_pulls_open" },
+            { "keys": ["Cmd+SHIFT+d"], "action": "hemlock_diff_open" },
             { "keys": ["cmd+shift+p"], "action": "hemlock_prompts_open" },
             { "keys": ["ctrl+a", "v"], "action": "hemlock_prompts_paste" },
         ]));

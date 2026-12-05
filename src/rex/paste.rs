@@ -1,9 +1,9 @@
 //! Turning prompt text into keystrokes for the target pane, and sending them.
 
-use super::client::Rex;
+use super::client::{Rex, join};
 use super::ids::{BlockId, SessionId};
+use crate::agent::clis::App;
 use crate::clipboard;
-use crate::prompts::model::App;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -87,12 +87,6 @@ impl Target {
             block,
         })
     }
-}
-
-fn join<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
-    handle
-        .join()
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("a Rex call panicked")))
 }
 
 /// A shell's reported directory: a `file://host/path` URL or a plain path.

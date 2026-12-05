@@ -1,5 +1,7 @@
+mod agent;
 mod clipboard;
 mod config;
+mod diff;
 mod features;
 mod forge;
 mod git;
@@ -32,8 +34,19 @@ enum Cmd {
     /// PRs and issues for this repo, or your queue outside one; a number,
     /// owner/repo#number or link opens that PR or issue.
     Pr(pulls::PrArgs),
+    /// Review changes in this repo: uncommitted (the default), --staged,
+    /// --branch, --range, a revision or a --patch, side by side or inline.
+    Diff(diff::DiffArgs),
+    /// List the review comments saved in hl diff.
+    Comments(diff::CommentsArgs),
     /// Pick a prompt to type at this pane's prompt, or manage the library.
     Prompts(prompts::PromptsArgs),
+    /// Ask the best agent pane about the text on stdin.
+    Ask(agent::AskArgs),
+    /// Send a file or stdin to the best agent pane.
+    Send(agent::SendArgs),
+    /// Choose the agent CLI that receives sends and asks.
+    Agents(agent::AgentsArgs),
     /// Show where HemLock's files are, check config.toml, or list keys.
     Config(config::cmd::ConfigArgs),
     /// Install the latest release the way HemLock was installed, then
@@ -57,7 +70,12 @@ fn main() -> ExitCode {
         }
         Some(Cmd::Rex(cmd)) => rex::run(cmd).map(|()| ExitCode::SUCCESS),
         Some(Cmd::Pr(args)) => pulls::run(args, viewer_open).map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Diff(args)) => diff::run(args, viewer_open).map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Comments(args)) => diff::run_comments(args).map(|()| ExitCode::SUCCESS),
         Some(Cmd::Prompts(cmd)) => prompts::run(cmd).map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Ask(args)) => agent::ask(args),
+        Some(Cmd::Send(args)) => agent::send(args),
+        Some(Cmd::Agents(args)) => agent::agents(args).map(|()| ExitCode::SUCCESS),
         Some(Cmd::Config(args)) => config::cmd::run(args),
         Some(Cmd::Upgrade(args)) => upgrade::run(args),
     };
@@ -76,6 +94,7 @@ fn viewer_open(args: &[String]) -> anyhow::Result<Vec<view::app::Effect>> {
     let argv = std::iter::once("hl".to_owned()).chain(args.iter().cloned());
     match Cli::try_parse_from(argv)?.cmd {
         Some(Cmd::Pr(pr)) => pulls::open(pr),
+        Some(Cmd::Diff(args)) => diff::open(args),
         _ => anyhow::bail!("a viewer can't show `{}`", args.join(" ")),
     }
 }

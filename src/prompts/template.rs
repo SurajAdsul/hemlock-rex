@@ -1,7 +1,8 @@
 //! Prompt bodies with `{{variables}}`.
 //!
 //! `{{cwd}}`, `{{branch}}`, `{{clipboard}}` and `{{date}}` are filled in by
-//! HemLock; any other `{{name}}` is asked for in the picker's form.
+//! HemLock; any other `{{name}}` (dots allowed, as in `{{pr.title}}`) is
+//! asked for in the picker's form, or filled by the feature sending it.
 
 use std::collections::BTreeMap;
 
@@ -62,7 +63,7 @@ impl Template {
                 let valid = !name.is_empty()
                     && name
                         .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
                 valid.then_some((name, close))
             });
             match var {
@@ -186,6 +187,20 @@ mod tests {
         let source = "a {{ not closed, {{}} and {{two words}} and {single}";
         assert_eq!(render_with(source, &[], &[]), source);
         assert!(user_vars(&Template::parse(source)).is_empty());
+    }
+
+    #[test]
+    fn dotted_names_are_variables() {
+        let t = Template::parse("{{pr.repo}}#{{ pr.number }}");
+        assert_eq!(user_vars(&t), ["pr.repo", "pr.number"]);
+        assert_eq!(
+            render_with(
+                "{{pr.repo}}#{{pr.number}}",
+                &[],
+                &[("pr.repo", "cli/cli"), ("pr.number", "7")]
+            ),
+            "cli/cli#7"
+        );
     }
 
     #[test]
