@@ -165,28 +165,32 @@ impl Review {
     }
 
     /// Saves this review merged with what's saved now, and takes in what
-    /// another viewer saved since.
+    /// another viewer saved since. Until the write lands, what was just
+    /// read counts as synced, so a failed save keeps every change of this
+    /// viewer's for the next one.
     pub fn save(&mut self, state: &Path) -> Result<()> {
         let saved = Review::load(state, &self.key)?;
-        let base = std::mem::take(&mut self.synced);
+        let base = std::mem::replace(&mut self.synced, saved.synced);
         let comments = std::mem::take(&mut self.comments);
         self.comments = merge(&base.comments, by_id(comments), by_id(saved.comments))
             .into_values()
             .collect();
         self.viewed = merge(&base.viewed, std::mem::take(&mut self.viewed), saved.viewed);
-        self.synced = Synced::of(self);
         let file = path(state, &self.key);
         if self.comments.is_empty() && self.viewed.is_empty() {
-            return match std::fs::remove_file(&file) {
+            match std::fs::remove_file(&file) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    Err(e).with_context(|| format!("removing {}", file.display()))
+                    return Err(e).with_context(|| format!("removing {}", file.display()));
                 }
-                _ => Ok(()),
-            };
+                _ => {}
+            }
+        } else {
+            let mut json = serde_json::to_vec_pretty(self)?;
+            json.push(b'\n');
+            write_atomic(&file, &json)?;
         }
-        let mut json = serde_json::to_vec_pretty(self)?;
-        json.push(b'\n');
-        write_atomic(&file, &json)
+        self.synced = Synced::of(self);
+        Ok(())
     }
 
     /// Adds a comment and returns its id: the time in milliseconds, so
