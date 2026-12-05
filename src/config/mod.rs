@@ -77,13 +77,6 @@ pub struct PullsConfig {
     pub open: Placement,
     /// Send-to-agent actions left out of the menu, by id.
     #[serde(default)]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by pulls::send, which phase 5 puts on PR rows"
-        )
-    )]
     pub hide: Vec<String>,
 }
 

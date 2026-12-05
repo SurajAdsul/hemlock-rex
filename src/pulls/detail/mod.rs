@@ -4,9 +4,10 @@
 mod draw;
 
 use crate::forge::{
-    self, Action, CheckGroup, CheckJob, CloseReason, DetailKind, EventKind, ForgeError, IssueRow,
-    IssueState, ItemRef, MergeMethod, PrRow, PrState, RepoId, ReviewState, Thread,
+    self, Action, CheckGroup, CheckJob, Ci, CloseReason, DetailKind, EventKind, ForgeError,
+    IssueRow, IssueState, ItemRef, MergeMethod, PrRow, PrState, RepoId, ReviewState, Thread,
 };
+use crate::pulls::send::PrFacts;
 use crate::view::app::{Done, Effect, Job, Screen};
 use crate::view::input::{self, Input};
 use ratatui::Frame;
@@ -573,6 +574,34 @@ impl Detail {
         }))]
     }
 
+    /// The send-to-agent menu, with the actions that apply to this PR.
+    fn send_menu(&self) -> Vec<Effect> {
+        let Some(detail) = &self.detail.value else {
+            return say("Still loading…".to_owned());
+        };
+        let DetailKind::Pr(pr) = &detail.kind else {
+            return say("Sending to an agent works on PRs".to_owned());
+        };
+        let facts = PrFacts {
+            item: self.item.clone(),
+            title: detail.title.clone(),
+            branch: pr.head.clone(),
+            failing: pr.ci == Ci::Failing
+                || self
+                    .jobs()
+                    .iter()
+                    .any(|(_, j)| j.outcome == forge::Outcome::Failed),
+            unresolved: self
+                .threads
+                .value
+                .as_ref()
+                .is_none_or(|threads| threads.iter().any(|t| !t.resolved)),
+        };
+        vec![Effect::Open(Box::new(move |dirs| {
+            crate::pulls::sendmenu::open(facts, dirs)
+        }))]
+    }
+
     /// The link `o` opens: the picked job or comment, else the item.
     fn link(&self) -> String {
         match self.tab {
@@ -668,6 +697,7 @@ impl Detail {
             KeyCode::Char('o') => return vec![Effect::OpenBrowser(self.link())],
             KeyCode::Char(c @ ('y' | 'Y' | 'n')) => return self.copy(c),
             KeyCode::Char('R') => return self.reload(),
+            KeyCode::Char('s') => return self.send_menu(),
             KeyCode::Char('?') => self.mode = Mode::Help,
             KeyCode::Char(c @ ('m' | 'x' | 'r' | 'a' | 'A' | 'c')) => return self.action_key(c),
             _ => {}

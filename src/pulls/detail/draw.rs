@@ -1120,6 +1120,10 @@ const HELP: &[(&str, &str)] = &[
         "approve (with an optional comment), request changes",
     ),
     ("c", "comment"),
+    (
+        "s",
+        "send to an agent: address the review comments, fix the failing check, or a pr prompt",
+    ),
     ("o", "open on GitHub: the item, the picked comment or job"),
     (
         "y, Y, n",
@@ -1248,6 +1252,7 @@ pub fn keys(d: &Detail) -> Line<'static> {
         ],
         _ => vec![
             "←→ tabs",
+            "s send to agent",
             "m merge",
             "x close",
             "r ready/draft",

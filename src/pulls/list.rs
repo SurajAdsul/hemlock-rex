@@ -3,6 +3,7 @@
 
 use super::detail::{Detail, Seed};
 use super::section::{Section, group};
+use super::send::PrFacts;
 use crate::config::{Order, PullsConfig, View};
 use crate::forge::{
     Ci, ForgeError, IssueRow, IssueState, ItemRef, ItemState, Kind, Listing, PrRow, PrState,
@@ -249,6 +250,29 @@ impl List {
         effects
     }
 
+    /// The send-to-agent menu for the selected PR. A quick listing hasn't
+    /// read CI or threads yet, so every action shows.
+    fn send_menu(&self) -> Vec<Effect> {
+        let entries = self.entries();
+        let Some(Entry::Pr(row)) = self.selected_index(&entries).map(|i| &entries[i]) else {
+            return vec![Effect::Say("Sending to an agent works on PRs".to_owned())];
+        };
+        let quick = self
+            .slot()
+            .and_then(|s| s.listing.as_ref())
+            .is_some_and(|l| l.quick);
+        let facts = PrFacts {
+            item: row.item.clone(),
+            title: row.title.clone(),
+            branch: row.head.clone(),
+            failing: quick || row.ci == Ci::Failing,
+            unresolved: quick || row.unresolved > 0,
+        };
+        vec![Effect::Open(Box::new(move |dirs| {
+            crate::pulls::sendmenu::open(facts, dirs)
+        }))]
+    }
+
     fn delete_word(&mut self) {
         let kept = self.filter.trim_end().rfind(' ').map_or(0, |i| i + 1);
         self.filter.truncate(kept);
@@ -324,6 +348,7 @@ impl Screen for List {
                     .into_iter()
                     .collect();
             }
+            KeyCode::Char('s') if ctrl => return self.send_menu(),
             KeyCode::Char('u') if ctrl => self.filter.clear(),
             KeyCode::Char('w') if ctrl => self.delete_word(),
             KeyCode::Backspace if ctrl || alt => self.delete_word(),
@@ -513,6 +538,9 @@ impl Screen for List {
         ];
         if !other.is_empty() {
             keys.push(format!("^t {other}"));
+        }
+        if self.tab == Kind::Prs {
+            keys.push("^s send to agent".to_owned());
         }
         keys.extend(["^y copy link", "^n copy number", "^r refresh", "esc quit"].map(String::from));
         Line::from(format!(" {}", keys.join(" · "))).fg(Color::DarkGray)
@@ -830,6 +858,32 @@ mod tests {
             false,
         ));
         list
+    }
+
+    #[test]
+    fn ctrl_s_opens_the_send_menu_with_the_rows_ci_and_threads() {
+        let mut failing = row(1);
+        failing.ci = Ci::Failing;
+        failing.head = "fix-x".into();
+        let mut list = loaded(vec![failing]);
+        let [Effect::Open(open)] = <[Effect; 1]>::try_from(list.key(ctrl('s'))).unwrap() else {
+            panic!("an opener")
+        };
+        let home = tempfile::tempdir().unwrap();
+        let Some(Effect::Push(menu)) = open(&crate::paths::Dirs::under(home.path())).unwrap().pop()
+        else {
+            panic!("a menu")
+        };
+        let mut terminal = Terminal::new(TestBackend::new(60, 6)).unwrap();
+        terminal.draw(|f| menu.draw(f, f.area(), now())).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = (0..6)
+            .flat_map(|y| (0..60).map(move |x| (x, y)))
+            .map(|(x, y)| buffer[(x, y)].symbol().to_owned())
+            .collect();
+        assert!(text.contains("Fix failing check"), "{text}");
+        assert!(!text.contains("Address review comments"), "{text}");
+        assert_eq!(menu.status(now()).to_string(), " PR 1 · fix-x");
     }
 
     #[test]

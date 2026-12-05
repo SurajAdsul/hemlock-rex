@@ -4,7 +4,7 @@
 //! action from the menu. Library prompts tagged `pr` join the menu too.
 
 use crate::config::PullsConfig;
-use crate::forge::RepoId;
+use crate::forge::{CheckGroup, Forge, ForgeError, ItemRef, Outcome, RepoId, Thread};
 use crate::prompts::model::PromptId;
 use crate::prompts::store::Library;
 use crate::prompts::template::{self, Bindings, Builtin, Template};
@@ -20,7 +20,8 @@ pub struct PrContext {
     pub branch: String,
     /// The unresolved review threads, each with its file and line.
     pub comments: String,
-    /// The tail of the failing job's log.
+    /// The failing job's log from its failing step to just past the first
+    /// error.
     pub failed_log: String,
 }
 
@@ -33,7 +34,7 @@ pub enum Source {
     Library(PromptId),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendAction {
     /// What `[pulls] hide` names: a built-in's id or a library prompt's.
     pub id: String,
@@ -65,9 +66,153 @@ const BUILT_IN: &[BuiltIn] = &[
         body: "A check is failing on {{pr.repo}}#{{pr.number}} (\"{{pr.title}}\").\n\n\
                {{checkout}}\n\nFind the cause in the log below, fix it, and run the check \
                locally if you can. Then summarize the cause and the fix.\n\n\
-               The end of the failing job's log:\n\n{{pr.failed_log}}",
+               The failing step of the job's log:\n\n{{pr.failed_log}}",
     },
 ];
+
+/// What decides which built-in actions apply to a PR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrFacts {
+    pub item: ItemRef,
+    pub title: String,
+    /// The head branch.
+    pub branch: String,
+    pub failing: bool,
+    pub unresolved: bool,
+}
+
+impl SendAction {
+    /// "Fix failing check" needs a failure and "Address review comments"
+    /// an unresolved thread; library prompts always apply.
+    pub fn applies(&self, pr: &PrFacts) -> bool {
+        match self.id.as_str() {
+            "fix-failing-check" => pr.failing,
+            "address-review-comments" => pr.unresolved,
+            _ => true,
+        }
+    }
+
+    /// Whether the text names the threads and the failing log, which each
+    /// take a call to the forge.
+    fn wants(&self) -> (bool, bool) {
+        let vars = template::user_vars(&self.body);
+        (
+            vars.contains(&"pr.comments"),
+            vars.contains(&"pr.failed_log"),
+        )
+    }
+}
+
+/// Fills in a PR's context for `action`, asking the forge only for what
+/// its text uses.
+pub fn context(
+    forge: &dyn Forge,
+    pr: &PrFacts,
+    action: &SendAction,
+) -> Result<PrContext, ForgeError> {
+    let (wants_comments, wants_log) = action.wants();
+    let comments = if wants_comments {
+        comments(&forge.threads(&pr.item)?)
+    } else {
+        String::new()
+    };
+    let failed_log = if wants_log {
+        failed_log(forge, &pr.item, &forge.checks(&pr.item)?)?
+    } else {
+        String::new()
+    };
+    Ok(PrContext {
+        repo: pr.item.repo.clone(),
+        number: pr.item.number,
+        title: pr.title.clone(),
+        branch: pr.branch.clone(),
+        comments,
+        failed_log,
+    })
+}
+
+/// Each unresolved thread: where it is, the end of its hunk, and what was
+/// said.
+pub fn comments(threads: &[Thread]) -> String {
+    let mut out = Vec::new();
+    for thread in threads.iter().filter(|t| !t.resolved) {
+        let mut text = format!("{}\n", thread.place());
+        if !thread.hunk.is_empty() {
+            text.push_str(&format!("```diff\n{}\n```\n", thread.hunk.join("\n")));
+        }
+        for comment in &thread.comments {
+            let mut lines = comment.body.trim().lines();
+            text.push_str(&format!(
+                "- {}: {}\n",
+                comment.author,
+                lines.next().unwrap_or_default()
+            ));
+            for more in lines {
+                text.push_str(&format!("  {more}\n"));
+            }
+        }
+        out.push(text);
+    }
+    out.join("\n").trim_end().to_owned()
+}
+
+/// The most lines kept before and after the failing log's first `##[error]`.
+const LOG_BEFORE: usize = 60;
+const LOG_AFTER: usize = 20;
+/// The excerpt's cap, so a send stays a readable paste.
+const LOG_BYTES: usize = 12_000;
+
+/// The first failed Actions job's log around its first error, headed with
+/// the job's name.
+fn failed_log(
+    forge: &dyn Forge,
+    item: &ItemRef,
+    checks: &[CheckGroup],
+) -> Result<String, ForgeError> {
+    let failed = checks.iter().find_map(|group| {
+        group.run?;
+        let job = group.jobs.iter().find(|j| j.outcome == Outcome::Failed)?;
+        Some((format!("{} / {}", group.name, job.name), job.id?))
+    });
+    let Some((name, id)) = failed else {
+        return Ok("(no failed GitHub Actions job has a log to show)".to_owned());
+    };
+    let log = forge.job_log(item, id)?;
+    Ok(format!("{name}:\n\n```\n{}\n```", around_first_error(&log)))
+}
+
+/// The failing step's lines up to a little past the first `##[error]`, or
+/// the tail, at most [`LOG_BYTES`] long. GitHub opens each step with
+/// `##[group]Run …` and ends the job with `Post job cleanup.`.
+pub fn around_first_error(log: &str) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    let error = lines.iter().position(|l| l.starts_with("##[error]"));
+    let (from, to) = match error {
+        Some(at) => {
+            let step = lines[..at]
+                .iter()
+                .rposition(|l| l.starts_with("##[group]Run "))
+                .unwrap_or(0);
+            let cleanup = lines[at..]
+                .iter()
+                .position(|l| l.starts_with("Post job cleanup."))
+                .map_or(lines.len(), |n| at + n);
+            (
+                step.max(at.saturating_sub(LOG_BEFORE)),
+                cleanup.min(at + LOG_AFTER + 1),
+            )
+        }
+        None => (
+            lines.len().saturating_sub(LOG_BEFORE + LOG_AFTER),
+            lines.len(),
+        ),
+    };
+    let mut kept: Vec<&str> = lines[from..to].to_vec();
+    while kept.iter().map(|l| l.len() + 1).sum::<usize>() > LOG_BYTES && kept.len() > 1 {
+        kept.remove(0);
+    }
+    kept.join("\n")
+}
 
 /// The send menu for a PR: the built-ins (or their library overrides),
 /// then library prompts tagged `pr`, minus anything `[pulls] hide` names.
@@ -170,6 +315,149 @@ mod tests {
 
     fn ids(actions: &[SendAction]) -> Vec<&str> {
         actions.iter().map(|a| a.id.as_str()).collect()
+    }
+
+    fn facts(failing: bool, unresolved: bool) -> PrFacts {
+        PrFacts {
+            item: ItemRef {
+                repo: "o/r".parse().unwrap(),
+                number: 3,
+            },
+            title: "Add multiply".into(),
+            branch: "add-multiply".into(),
+            failing,
+            unresolved,
+        }
+    }
+
+    fn thread(line: u32, resolved: bool, said: &[(&str, &str)]) -> Thread {
+        Thread {
+            id: format!("t{line}"),
+            path: "src/app.rs".into(),
+            line: Some(line),
+            resolved,
+            outdated: false,
+            hunk: vec![" pub fn shout() {".into(), "+    text.trim()".into()],
+            comments: said
+                .iter()
+                .map(|(author, body)| crate::forge::ThreadComment {
+                    author: (*author).into(),
+                    body: (*body).into(),
+                    at: "2026-12-06T00:00:00Z".parse().unwrap(),
+                    url: String::new(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_built_ins_show_only_when_they_apply() {
+        let lib = library(&[("pr-review", "---\ntags: [pr]\n---\nReview it.")]);
+        let shown = |failing, unresolved| -> Vec<String> {
+            actions(&lib, &PullsConfig::default())
+                .into_iter()
+                .filter(|a| a.applies(&facts(failing, unresolved)))
+                .map(|a| a.id)
+                .collect()
+        };
+        assert_eq!(shown(false, false), ["pr-review"]);
+        assert_eq!(shown(true, false), ["fix-failing-check", "pr-review"]);
+        assert_eq!(shown(false, true), ["address-review-comments", "pr-review"]);
+    }
+
+    #[test]
+    fn comments_list_each_unresolved_thread_with_its_hunk_and_replies() {
+        let threads = [
+            thread(
+                10,
+                false,
+                &[("ann", "trim strips newlines?"), ("bob", "yes\non purpose")],
+            ),
+            thread(12, true, &[("ann", "resolved one")]),
+            thread(14, false, &[("ann", "whisper needs a test")]),
+        ];
+        assert_eq!(
+            comments(&threads),
+            "src/app.rs:10\n```diff\n pub fn shout() {\n+    text.trim()\n```\n\
+             - ann: trim strips newlines?\n- bob: yes\n  on purpose\n\n\
+             src/app.rs:14\n```diff\n pub fn shout() {\n+    text.trim()\n```\n\
+             - ann: whisper needs a test"
+        );
+    }
+
+    #[test]
+    fn the_failed_log_is_cut_around_its_first_error() {
+        let mut log: Vec<String> = (0..200).map(|n| format!("line {n}")).collect();
+        log[150] = "##[error]Process completed with exit code 1.".into();
+        log[160] = "##[error]second".into();
+        let cut = around_first_error(&log.join("\n"));
+        let lines: Vec<&str> = cut.lines().collect();
+        assert_eq!(lines.first(), Some(&"line 90"));
+        assert_eq!(lines[60], "##[error]Process completed with exit code 1.");
+        assert_eq!(lines.last(), Some(&"line 170"));
+
+        log[20] = "##[group]Run cargo build".into();
+        log[140] = "##[group]Run cargo test".into();
+        log[158] = "Post job cleanup.".into();
+        let step = around_first_error(&log.join("\n"));
+        let lines: Vec<&str> = step.lines().collect();
+        assert_eq!(lines.first(), Some(&"##[group]Run cargo test"));
+        assert_eq!(lines.last(), Some(&"line 157"));
+
+        let no_error = around_first_error(&log[..100].join("\n"));
+        assert_eq!(no_error.lines().last(), Some("line 99"));
+        let long: String = (0..100)
+            .map(|n| format!("{n} {}\n", "x".repeat(500)))
+            .collect();
+        assert!(around_first_error(&long).len() <= LOG_BYTES);
+    }
+
+    #[test]
+    fn context_asks_the_forge_only_for_what_the_text_uses() {
+        use crate::forge::{CheckJob, fake::Fake};
+        let job = |id, outcome| CheckJob {
+            id: Some(id),
+            name: format!("job {id}"),
+            outcome,
+            started: None,
+            finished: None,
+            url: None,
+            steps: Vec::new(),
+        };
+        let forge = Fake {
+            threads: vec![thread(10, false, &[("ann", "why?")])],
+            checks: vec![
+                CheckGroup {
+                    name: "Other app".into(),
+                    run: None,
+                    jobs: vec![job(1, Outcome::Failed)],
+                },
+                CheckGroup {
+                    name: "ci".into(),
+                    run: Some(9),
+                    jobs: vec![job(2, Outcome::Passed), job(3, Outcome::Failed)],
+                },
+            ],
+            logs: [(
+                3,
+                "running tests\nerror: test_parse_rows failed\n##[error]exit 1\n".to_owned(),
+            )]
+            .into(),
+            ..Fake::default()
+        };
+        let all = actions(&library(&[]), &PullsConfig::default());
+        let pr = facts(true, true);
+        let review = context(&forge, &pr, &all[0]).unwrap();
+        assert!(review.comments.starts_with("src/app.rs:10"), "{review:?}");
+        assert_eq!(review.failed_log, "");
+        let fix = context(&forge, &pr, &all[1]).unwrap();
+        assert_eq!(fix.comments, "");
+        assert_eq!(
+            fix.failed_log,
+            "ci / job 3:\n\n```\nrunning tests\nerror: test_parse_rows failed\n##[error]exit 1\n```"
+        );
+        assert_eq!((fix.branch.as_str(), fix.number), ("add-multiply", 3));
+        assert!(render(&all[1], &fix).contains("test_parse_rows failed"));
     }
 
     #[test]

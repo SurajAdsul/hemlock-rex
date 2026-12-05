@@ -545,6 +545,31 @@ fn the_code_tab_opens_the_prs_diff_here_at_the_picked_file() {
 }
 
 #[test]
+fn s_offers_the_send_actions_that_apply_to_the_pr() {
+    let mut d = pr();
+    let [Effect::Open(open)] = <[Effect; 1]>::try_from(press(&mut d, "s")).unwrap() else {
+        panic!("an opener");
+    };
+    let home = tempfile::tempdir().unwrap();
+    let Some(Effect::Push(menu)) = open(&crate::paths::Dirs::under(home.path())).unwrap().pop()
+    else {
+        panic!("a menu");
+    };
+    let mut terminal = Terminal::new(TestBackend::new(70, 6)).unwrap();
+    terminal.draw(|f| menu.draw(f, f.area(), now())).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let text: String = (0..6)
+        .flat_map(|y| (0..70).map(move |x| (x, y)))
+        .map(|(x, y)| buffer[(x, y)].symbol().to_owned())
+        .collect();
+    assert!(text.contains("1  Address review comments"), "{text}");
+    assert!(text.contains("2  Fix failing check"), "{text}");
+    assert!(
+        matches!(press(&mut issue(), "s").as_slice(), [Effect::Say(s)] if s == "Sending to an agent works on PRs")
+    );
+}
+
+#[test]
 fn pasted_text_goes_into_the_comment_box() {
     let mut d = pr();
     press(&mut d, "c");

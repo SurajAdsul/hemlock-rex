@@ -12,6 +12,7 @@ use crate::forge::{
 };
 use crate::paths::Dirs;
 use crate::pulls::cache;
+use crate::pulls::send::{PrContext, PrFacts, SendAction};
 use crate::rex::ids::BlockId;
 use anyhow::Result;
 use ratatui::Frame;
@@ -106,6 +107,11 @@ pub enum Job {
         item: ItemRef,
         action: Action,
     },
+    /// What a send-to-agent action's text needs from the PR.
+    SendContext {
+        pr: PrFacts,
+        action: SendAction,
+    },
     Diff(crate::diff::Job),
 }
 
@@ -142,6 +148,10 @@ pub enum Done {
         action: Action,
         result: Result<(), ForgeError>,
     },
+    SendContext {
+        item: ItemRef,
+        result: Result<PrContext, ForgeError>,
+    },
     Diff(crate::diff::Done),
 }
 
@@ -176,6 +186,10 @@ fn work(forge: &dyn Forge, job: Job) -> Done {
             result: forge.act(&item, &action),
             item,
             action,
+        },
+        Job::SendContext { pr, action } => Done::SendContext {
+            result: crate::pulls::send::context(forge, &pr, &action),
+            item: pr.item,
         },
         Job::Diff(_) => unreachable!("App::start runs diff jobs on diff's own threads"),
     }
