@@ -970,8 +970,9 @@ mod tests {
     }
 
     /// Re-records the fixtures from public cli/cli data, with the same
-    /// documents `list` sends, both kinds' replies in one file; searches name public accounts in place of
-    /// `@me`, and the viewer's login is replaced.
+    /// documents `list` sends and both kinds' replies in one file. Searches
+    /// name public accounts in place of `@me`, and the viewer's login is
+    /// replaced.
     /// `cargo test record_fixtures -- --ignored`
     #[test]
     #[ignore = "calls GitHub through gh"]
