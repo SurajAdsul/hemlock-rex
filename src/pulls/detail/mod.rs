@@ -726,7 +726,7 @@ impl Detail {
                 Tab::Code => return self.open_code(),
                 _ => {}
             },
-            KeyCode::Char('o') => return vec![Effect::OpenBrowser(self.link())],
+            KeyCode::Char('o') => return open_web(self.link()),
             KeyCode::Char(c @ ('y' | 'Y' | 'n')) => return self.copy(c),
             KeyCode::Char('R') => return self.reload(),
             KeyCode::Char('s') => return self.send_menu(),
@@ -767,6 +767,23 @@ fn say(text: String) -> Vec<Effect> {
 
 fn warn(text: String) -> Vec<Effect> {
     vec![Effect::Warn(text)]
+}
+
+/// Opens `url` only if it's a web link: a check's or status's link is
+/// whatever the app that posted it said, and the opener takes options and
+/// other schemes too.
+fn open_web(url: String) -> Vec<Effect> {
+    let web = ["https://", "http://"].iter().any(|s| {
+        url.get(..s.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(s))
+    });
+    if web {
+        vec![Effect::OpenBrowser(url)]
+    } else {
+        warn(format!(
+            "Not opening {url:?}: only http and https links open"
+        ))
+    }
 }
 
 /// A commit's id as GitHub abbreviates it.

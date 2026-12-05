@@ -527,6 +527,37 @@ fn statuses_without_a_log_say_where_to_look() {
 }
 
 #[test]
+fn o_opens_only_web_links() {
+    let mut d = pr();
+    press(&mut d, "4");
+    let mut open = |url: &str| {
+        if let Some(groups) = d.checks.value.as_mut() {
+            groups[0].jobs[0].url = Some(url.into());
+        }
+        press(&mut d, "o")
+    };
+    for url in ["https://ci.example/1", "HTTP://ci.example/1"] {
+        assert!(
+            matches!(open(url).as_slice(), [Effect::OpenBrowser(u)] if u == url),
+            "{url}"
+        );
+    }
+    for url in [
+        "-a Calculator",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "ci.example/1",
+        "",
+    ] {
+        let effects = open(url);
+        assert!(
+            matches!(effects.as_slice(), [Effect::Warn(w)] if w.starts_with("Not opening")),
+            "{url}: {effects:?}"
+        );
+    }
+}
+
+#[test]
 fn copy_keys_give_the_checkout_command_link_and_number() {
     let copied = |d: &mut Detail, c: &str| match press(d, c).as_slice() {
         [Effect::Copy { text, .. }] => text.clone(),
