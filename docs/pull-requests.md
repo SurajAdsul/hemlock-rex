@@ -51,7 +51,10 @@ Goal: an ideal pull request workflow inside Rex that any developer can use, fill
    - **What runs there:** the **agent set in `config.toml`** (for example `[pulls] agent = "claude"`), or a plain shell when none is set; the other choice is one key away. The pane is labelled with the PR (`api#409`).
    - **Cleanup:** by default HemLock **offers** it: the list marks merged or closed PRs that still have a worktree, and one key removes the worktree and closes its pane. A config option switches to **automatic** cleanup once the PR is merged or closed (for example `[pulls] cleanup = "offer" | "auto"`). Both refuse a worktree with uncommitted or unpushed work and say what's left.
 
+10. **Send to agent prompts (2026-12-05).** The PR actions' wording (**Address review comments**, **Fix failing check**) ships **built into the binary**, so the actions always work. "Customize" copies one into the prompt library (for example `pr-fix-failing-check.md`); a library prompt with that id overrides the built-in. Deleting the copy reverts to the built-in wording; hiding an action from the menu is a deliberate config option (for example `[pulls] hide = ["fix-failing-check"]`). Upgrades improve the built-in wording for everyone who hasn't customized it. Any library prompt tagged `pr` also appears in the send menu and can use PR variables such as `{{pr.repo}}`, `{{pr.number}}`, `{{pr.title}}`, `{{pr.branch}}`, `{{pr.comments}}` (unresolved threads with file:line) and `{{pr.failed_log}}` (the failing job's log tail). The target is the PR's worktree pane when it has one, otherwise the running agent pane chosen as in roadmap item 8.
+
+    The same built-in-plus-override pattern should apply to any feature that ships prompt wording, so deleting a file never breaks a feature.
+
 ## Open questions
 
-10. Send to agent: the prompt templates for review comments and failing checks; whether they live in the prompt library.
 11. Hosts: GitHub only, or also GitLab / Forgejo (leaf's binary has Forgejo support).
