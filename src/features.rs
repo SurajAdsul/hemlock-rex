@@ -30,8 +30,8 @@ pub struct ActionSpec {
 
 pub const FEATURES: &[Feature] = &[
     crate::pulls::FEATURE,
-    crate::diff::FEATURE,
     crate::prompts::FEATURE,
+    crate::diff::FEATURE,
 ];
 
 impl Feature {

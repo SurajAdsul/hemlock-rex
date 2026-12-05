@@ -388,11 +388,12 @@ impl Builder {
         if lines == 0 {
             return;
         }
-        let from_new = |n: u32| source.and_then(|s| s.get(n as usize - 1));
-        let expandable = (0..lines).all(|i| from_new(new + i).is_some());
-        if expandable && folds.gaps.contains(&(path.to_owned(), gap)) {
-            for i in 0..lines {
-                let text = from_new(new + i).cloned().unwrap_or_default();
+        let first = new.saturating_sub(1) as usize;
+        let run = source.and_then(|s| s.get(first..first + lines as usize));
+        let expandable = run.is_some();
+        if let Some(run) = run.filter(|_| folds.gaps.contains(&(path.to_owned(), gap))) {
+            for (i, text) in (0..).zip(run) {
+                let text = text.clone();
                 self.code(Code {
                     file,
                     old: Some(Cell {
