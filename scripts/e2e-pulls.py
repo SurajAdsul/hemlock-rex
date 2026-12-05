@@ -136,6 +136,7 @@ def main():
         cached_launch(session, pane)
         placement(session, pane, busy)
         script_pane(session)
+        script_children(session)
         gh_missing(session)
         lua_action(session)
     finally:
@@ -345,6 +346,50 @@ def script_pane(session):
     check("…and place splits beside it instead", len(new) == 1, new)
     for block in new:
         close(session, block)
+
+
+RAW_AGENT = r"""
+import os, sys, tty
+log = sys.argv[1]
+os.write(1, b"\x1b]7501;state=idle:app=claude-code\x1b\\agent ready\r\n")
+tty.setraw(0)
+with open(log, "ab", buffering=0) as out:
+    while data := os.read(0, 65536):
+        out.write(data)
+"""
+
+
+def script_children(session):
+    """A shell a script runs reads keys the way a prompt does when its line
+    editor or a child in raw mode has the terminal: `read -e`, or an agent a
+    wrapper started without exec. Both are busy; the pane's own zsh isn't."""
+    answer = os.path.join(TMP, "answer-read-e")
+    agent = os.path.join(TMP, "raw_agent.py")
+    log = os.path.join(TMP, "raw_agent.log")
+    with open(agent, "w") as f:
+        f.write(RAW_AGENT)
+    cases = [
+        ("bash -c 'read -e', a script's line editor,",
+         f"bash -c 'read -e -p \"deploy to? \" x; echo \"$x\" > {answer}; sleep 600'\r", "deploy to?",
+         lambda: not os.path.exists(answer)),
+        ("an agent a wrapper runs without exec,",
+         f"sh -c '{sys.executable} {agent} {log}; true'\r", "agent ready",
+         lambda: not os.path.exists(log) or open(log, "rb").read() == b""),
+    ]
+    for name, command, ready, untouched in cases:
+        pane = zsh_pane(session)
+        write(session, pane, command)
+        shown = wait_for(session, pane, lambda s: ready in s, timeout=5)
+        before = labelled(session)
+        result = place(session, pane)
+        time.sleep(1.0)
+        new = [b for b in labelled(session) if b not in before]
+        check(f"{name} gets nothing typed into it",
+              result.returncode == 0 and untouched() and screen(session, pane) == shown,
+              (result.stderr, screen(session, pane)[-300:]))
+        check("…and place splits beside it instead", len(new) == 1, new)
+        for block in new:
+            close(session, block)
 
 
 def gh_missing(session):
