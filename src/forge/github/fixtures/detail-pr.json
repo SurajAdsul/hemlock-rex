@@ -1,0 +1,264 @@
+{
+  "data": {
+    "repository": {
+      "issueOrPullRequest": {
+        "__typename": "PullRequest",
+        "additions": 35,
+        "assignees": {
+          "nodes": []
+        },
+        "author": {
+          "login": "lazerg"
+        },
+        "baseRefName": "trunk",
+        "body": "Fixes #14946\n\n### Description\n\nWhen `--name` is a branch that already exists on the remote, the `createLinkedBranch` mutation returns `linkedBranch: null` with no errors, and `gh issue develop` fails with \"API returned empty branch name\". That message points at the API and doesn't help the user. Now, when `--name` was given and nothing comes back, the error says the branch may already exist in the target repo. The old message stays for the case without `--name`.\n\n### How did you test this change?\n\nNot tested by hand against github.com. I changed the existing test for this path to stub the response shape posted on the issue (`{\"data\":{\"createLinkedBranch\":{\"linkedBranch\":null}}}`). It failed with the old message before the change and passes after.\n\n### Key points\n\nI kept it to the error message and didn't add a lookup for the branch before the mutation. That would be one more API call on every run just to improve an error. I also wrote \"may already exist\" because the API doesn't say why it returned null.\n",
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "statusCheckRollup": {
+                  "state": "FAILURE"
+                }
+              }
+            }
+          ]
+        },
+        "createdAt": "2026-11-20T01:54:00Z",
+        "deletions": 2,
+        "files": {
+          "nodes": [
+            {
+              "additions": 3,
+              "changeType": "MODIFIED",
+              "deletions": 0,
+              "path": "pkg/cmd/issue/develop/develop.go"
+            },
+            {
+              "additions": 32,
+              "changeType": "MODIFIED",
+              "deletions": 2,
+              "path": "pkg/cmd/issue/develop/develop_test.go"
+            }
+          ]
+        },
+        "headRefName": "fix/issue-14946-existing-linked-branch",
+        "isDraft": false,
+        "labels": {
+          "nodes": [
+            {
+              "name": "external"
+            },
+            {
+              "name": "ready-for-review"
+            }
+          ]
+        },
+        "latestReviews": {
+          "nodes": [
+            {
+              "author": {
+                "login": "copilot-pull-request-reviewer"
+              },
+              "state": "COMMENTED"
+            }
+          ]
+        },
+        "mergeStateStatus": "BLOCKED",
+        "number": 15111,
+        "reviewDecision": "REVIEW_REQUIRED",
+        "reviewRequests": {
+          "nodes": [
+            {
+              "requestedReviewer": null
+            },
+            {
+              "requestedReviewer": {
+                "login": "sergiou87"
+              }
+            }
+          ]
+        },
+        "state": "OPEN",
+        "timelineItems": {
+          "nodes": [
+            {
+              "__typename": "PullRequestCommit",
+              "commit": {
+                "abbreviatedOid": "f743d78",
+                "author": {
+                  "name": "lazerg",
+                  "user": {
+                    "login": "lazerg"
+                  }
+                },
+                "committedDate": "2026-11-20T01:53:41Z",
+                "messageHeadline": "Mention existing branch when issue develop gets no linked branch"
+              }
+            },
+            {
+              "__typename": "ReviewRequestedEvent",
+              "actor": {
+                "login": "lazerg"
+              },
+              "createdAt": "2026-11-20T01:54:01Z",
+              "requestedReviewer": null
+            },
+            {
+              "__typename": "ReviewRequestedEvent",
+              "actor": {
+                "login": "lazerg"
+              },
+              "createdAt": "2026-11-20T01:54:01Z",
+              "requestedReviewer": {
+                "login": "sergiou87"
+              }
+            },
+            {
+              "__typename": "ReviewRequestedEvent",
+              "actor": {
+                "login": "lazerg"
+              },
+              "createdAt": "2026-11-20T01:54:02Z",
+              "requestedReviewer": {
+                "login": "copilot-pull-request-reviewer"
+              }
+            },
+            {
+              "__typename": "LabeledEvent",
+              "actor": {
+                "login": "github-actions"
+              },
+              "createdAt": "2026-11-20T01:54:11Z",
+              "label": {
+                "name": "external"
+              }
+            },
+            {
+              "__typename": "LabeledEvent",
+              "actor": {
+                "login": "github-actions"
+              },
+              "createdAt": "2026-11-20T01:54:11Z",
+              "label": {
+                "name": "needs-triage"
+              }
+            },
+            {
+              "__typename": "UnlabeledEvent",
+              "actor": {
+                "login": "github-actions"
+              },
+              "createdAt": "2026-11-20T01:54:14Z",
+              "label": {
+                "name": "needs-triage"
+              }
+            },
+            {
+              "__typename": "LabeledEvent",
+              "actor": {
+                "login": "github-actions"
+              },
+              "createdAt": "2026-11-20T01:54:14Z",
+              "label": {
+                "name": "ready-for-review"
+              }
+            },
+            {
+              "__typename": "IssueComment",
+              "author": {
+                "login": "github-actions"
+              },
+              "body": "Thanks for your pull request! While it doesn't meet all of our standard requirements, it appears to be a small, focused contribution and has been routed to the team for review.\n\n**Note:** We still encourage linking to an issue with the `help wanted` label when possible, as it helps us prioritize and track contributions.",
+              "createdAt": "2026-11-20T01:54:16Z",
+              "url": "https://github.com/cli/cli/pull/15111#issuecomment-7027911464"
+            },
+            {
+              "__typename": "PullRequestReview",
+              "author": {
+                "login": "copilot-pull-request-reviewer"
+              },
+              "body": "<!-- ccr-overview-v2 -->\n\n### 🟡 Changes recommended\n\nThe tests lack coverage confirming that a null linkedBranch response without --name preserves the original empty-branch-name error.\n\n<details open>\n<summary><strong>1 open issue</strong></summary>\n\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.png\" alt=\"Low severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Add test for empty-name fallback on null branch response](https://github.com/cli/cli/pull/15111#discussion_r4637568826) · New\n</details>\n\n<details>\n<summary><strong>What changed in this PR</strong></summary>\n\nImproves the `gh issue develop` error for an empty branch-creation result, addressing #14946 without adding an API lookup.\n\n**Changes:**\n- When a nonempty `--name` is supplied, reports that the branch may already exist in the target repository.\n- Preserves the original error when no name is supplied.\n- Updates the existing test to use a null `linkedBranch` response and assert the new diagnostic.\n\n| File | Description |\r\n| ---- | ----------- |\r\n| `pkg/​cmd/​issue/​develop/​develop.go` | Adds the name-specific error message. |\r\n| `pkg/​cmd/​issue/​develop/​develop_test.go` | Updates the response fixture and expected error. |\n</details>\n\n<sub>Review effort: Balanced</sub>",
+              "createdAt": "2026-11-20T01:57:03Z",
+              "state": "COMMENTED"
+            },
+            {
+              "__typename": "PullRequestCommit",
+              "commit": {
+                "abbreviatedOid": "0a4c026",
+                "author": {
+                  "name": "lazerg",
+                  "user": {
+                    "login": "lazerg"
+                  }
+                },
+                "committedDate": "2026-11-20T01:58:07Z",
+                "messageHeadline": "Cover issue develop null linked branch without name"
+              }
+            },
+            {
+              "__typename": "CrossReferencedEvent",
+              "actor": {
+                "login": "sayeemabdullah"
+              },
+              "createdAt": "2026-11-22T07:09:11Z",
+              "source": {
+                "number": 5,
+                "repository": {
+                  "nameWithOwner": "sayeemabdullah/herdr-PR-reviewer"
+                },
+                "title": "fix(security): run the reviewer in Claude Code safe mode"
+              }
+            },
+            {
+              "__typename": "CrossReferencedEvent",
+              "actor": {
+                "login": "ozkar99"
+              },
+              "createdAt": "2026-11-24T02:59:44Z",
+              "source": {
+                "number": 22,
+                "repository": {
+                  "nameWithOwner": "ozkar99/prr"
+                },
+                "title": "Open PRs faster: fetch less, ask GitHub in parallel, start the shell once"
+              }
+            },
+            {
+              "__typename": "CrossReferencedEvent",
+              "actor": {
+                "login": "ozkar99"
+              },
+              "createdAt": "2026-11-24T04:28:40Z",
+              "source": {
+                "number": 25,
+                "repository": {
+                  "nameWithOwner": "ozkar99/prr"
+                },
+                "title": "Reopening a PR is cheap: keep its copy and warm servers until it's approved"
+              }
+            },
+            {
+              "__typename": "CrossReferencedEvent",
+              "actor": {
+                "login": "yogesharc"
+              },
+              "createdAt": "2026-11-24T13:06:54Z",
+              "source": {
+                "number": 1514,
+                "repository": {
+                  "nameWithOwner": "monorepo-labs/dray"
+                },
+                "title": "Android: Pull requests and Issues pages, PR details and start, drop Bots only"
+              }
+            }
+          ]
+        },
+        "title": "Mention existing branch when issue develop gets no linked branch",
+        "url": "https://github.com/cli/cli/pull/15111"
+      },
+      "mergeCommitAllowed": true,
+      "rebaseMergeAllowed": true,
+      "squashMergeAllowed": true
+    }
+  }
+}

@@ -1,7 +1,10 @@
 //! Code hosts behind one interface, so the list, grouping and actions don't
 //! know which host they talk to. GitHub, through `gh`, is the only one.
 
+mod detail;
 pub mod github;
+
+pub use detail::*;
 
 use anyhow::bail;
 use serde::{Deserialize, Serialize};
@@ -230,6 +233,17 @@ impl std::error::Error for ForgeError {}
 pub trait Forge: Send + Sync {
     /// One call to the host, so a listing is one round trip.
     fn list(&self, scope: &Scope, state: ItemState) -> Result<Listing, ForgeError>;
+    /// A PR or an issue, whichever the number is.
+    fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError>;
+    /// Review threads, unresolved first.
+    fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>, ForgeError>;
+    /// The checks on the head commit, failing groups first.
+    fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError>;
+    /// A job's log as plain text, its tail kept when it's long.
+    fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String, ForgeError>;
+    /// The PR's changes as a unified diff.
+    fn patch(&self, pr: &ItemRef) -> Result<String, ForgeError>;
+    fn act(&self, item: &ItemRef, action: &Action) -> Result<(), ForgeError>;
 }
 
 #[cfg(test)]

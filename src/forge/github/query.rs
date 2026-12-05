@@ -71,3 +71,111 @@ pub fn queue() -> String {
         vars.join(", ")
     )
 }
+
+/// Who an assignment names: a person or a bot.
+const ASSIGNEE: &str = "... on User { login } ... on Bot { login } ... on Mannequin { login }";
+/// Who a review request names: an assignee or a team.
+const REVIEWER: &str =
+    "... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug }";
+
+/// A PR or an issue in full, with the repo's merge settings. Asks for the
+/// most recent 100 timeline events of the kinds the Timeline tab shows.
+pub fn detail() -> String {
+    let shared = "number title url body createdAt author { login }
+        labels(first: 20) { nodes { name } } assignees(first: 20) { nodes { login } }";
+    let issue_events =
+        "ISSUE_COMMENT, LABELED_EVENT, UNLABELED_EVENT, CLOSED_EVENT, REOPENED_EVENT,
+        ASSIGNED_EVENT, UNASSIGNED_EVENT, RENAMED_TITLE_EVENT, CROSS_REFERENCED_EVENT";
+    format!(
+        "query($owner: String!, $name: String!, $number: Int!) {{
+  repository(owner: $owner, name: $name) {{
+    squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
+    issueOrPullRequest(number: $number) {{
+      __typename
+      ... on Issue {{
+        {shared} state stateReason
+        timelineItems(last: 100, itemTypes: [{issue_events}]) {{ nodes {{ ...Event }} }}
+      }}
+      ... on PullRequest {{
+        {shared} state isDraft headRefName baseRefName additions deletions
+        mergeStateStatus reviewDecision
+        reviewRequests(first: 20) {{ nodes {{ requestedReviewer {{ {REVIEWER} }} }} }}
+        latestReviews(first: 20) {{ nodes {{ author {{ login }} state }} }}
+        files(first: 100) {{ nodes {{ path additions deletions changeType }} }}
+        commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state }} }} }} }}
+        timelineItems(last: 100, itemTypes: [{issue_events}, PULL_REQUEST_COMMIT,
+          PULL_REQUEST_REVIEW, REVIEW_REQUESTED_EVENT, MERGED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT,
+          READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {{ nodes {{ ...Event }} }}
+      }}
+    }}
+  }}
+}}
+fragment Event on Node {{
+  __typename
+  ... on PullRequestCommit {{ commit {{ abbreviatedOid messageHeadline committedDate
+    author {{ name user {{ login }} }} }} }}
+  ... on PullRequestReview {{ author {{ login }} state body createdAt }}
+  ... on IssueComment {{ author {{ login }} body createdAt url }}
+  ... on ReviewRequestedEvent {{ actor {{ login }} createdAt requestedReviewer {{ {REVIEWER} }} }}
+  ... on LabeledEvent {{ actor {{ login }} createdAt label {{ name }} }}
+  ... on UnlabeledEvent {{ actor {{ login }} createdAt label {{ name }} }}
+  ... on AssignedEvent {{ actor {{ login }} createdAt assignee {{ {ASSIGNEE} }} }}
+  ... on UnassignedEvent {{ actor {{ login }} createdAt assignee {{ {ASSIGNEE} }} }}
+  ... on ClosedEvent {{ actor {{ login }} createdAt stateReason }}
+  ... on ReopenedEvent {{ actor {{ login }} createdAt }}
+  ... on MergedEvent {{ actor {{ login }} createdAt mergeRefName commit {{ abbreviatedOid }} }}
+  ... on HeadRefForcePushedEvent {{ actor {{ login }} createdAt
+    beforeCommit {{ abbreviatedOid }} afterCommit {{ abbreviatedOid }} }}
+  ... on ReadyForReviewEvent {{ actor {{ login }} createdAt }}
+  ... on ConvertToDraftEvent {{ actor {{ login }} createdAt }}
+  ... on RenamedTitleEvent {{ actor {{ login }} createdAt previousTitle currentTitle }}
+  ... on CrossReferencedEvent {{ actor {{ login }} createdAt source {{
+    ... on Issue {{ number title repository {{ nameWithOwner }} }}
+    ... on PullRequest {{ number title repository {{ nameWithOwner }} }} }} }}
+}}"
+    )
+}
+
+/// A PR's review threads with their comments and diff hunks.
+pub const THREADS: &str = "
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100) {
+        nodes {
+          id isResolved isOutdated path line originalLine
+          comments(first: 50) { nodes { author { login } body createdAt url diffHunk } }
+        }
+      }
+    }
+  }
+}";
+
+/// The head commit's check suites, their jobs and steps, and its commit
+/// statuses.
+pub const CHECKS: &str = "
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      commits(last: 1) { nodes { commit {
+        checkSuites(first: 50) { nodes {
+          app { name }
+          workflowRun { databaseId workflow { name } }
+          checkRuns(first: 50) { nodes {
+            databaseId name status conclusion startedAt completedAt detailsUrl
+            steps(first: 100) { nodes { number name status conclusion startedAt completedAt } }
+          } }
+        } }
+        status { contexts { context state targetUrl createdAt } }
+      } } }
+    }
+  }
+}";
+
+/// A reply in a review thread.
+pub const REPLY: &str = "
+mutation($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) {
+    comment { url }
+  }
+}";

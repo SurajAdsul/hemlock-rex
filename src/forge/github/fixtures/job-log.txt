@@ -1,0 +1,273 @@
+﻿2026-12-04T19:41:09.2266835Z Current runner version: '2.338.2'
+2026-12-04T19:41:09.2287967Z ##[group]Runner Image Provisioner
+2026-12-04T19:41:09.2288566Z Hosted Compute Agent
+2026-12-04T19:41:09.2288923Z Version: 20261111.635
+2026-12-04T19:41:09.2289367Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-04T19:41:09.2289814Z Build Date: 2026-11-11T01:49:01Z
+2026-12-04T19:41:09.2290345Z Worker ID: {33fa603d-ed8e-4010-b76a-90a38de03647}
+2026-12-04T19:41:09.2290828Z Region: eastus2
+2026-12-04T19:41:09.2291189Z Cloud: Azure
+2026-12-04T19:41:09.2291571Z ##[endgroup]
+2026-12-04T19:41:09.2292400Z ##[group]Operating System
+2026-12-04T19:41:09.2292804Z Ubuntu
+2026-12-04T19:41:09.2293351Z 26.04.1
+2026-12-04T19:41:09.2293677Z LTS
+2026-12-04T19:41:09.2294040Z ##[endgroup]
+2026-12-04T19:41:09.2294382Z ##[group]Runner Image
+2026-12-04T19:41:09.2294775Z Image: ubuntu-26.04
+2026-12-04T19:41:09.2295210Z Version: 20261129.15.1
+2026-12-04T19:41:09.2295985Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-04T19:41:09.2296918Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-04T19:41:09.2297483Z ##[endgroup]
+2026-12-04T19:41:09.2298267Z ##[group]GITHUB_TOKEN Permissions
+2026-12-04T19:41:09.2299770Z Contents: read
+2026-12-04T19:41:09.2300145Z Metadata: read
+2026-12-04T19:41:09.2300492Z ##[endgroup]
+2026-12-04T19:41:09.2302089Z Secret source: None
+2026-12-04T19:41:09.2302641Z Cache mode: write
+2026-12-04T19:41:09.2303151Z Prepare workflow directory
+2026-12-04T19:41:09.2576375Z Prepare all required actions
+2026-12-04T19:41:09.2625119Z Getting action download info
+2026-12-04T19:41:09.4323526Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-12-04T19:41:09.5055345Z Download action repository 'actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e' (SHA:b7ad1dad31e06c5925ef5d2fc7ad053ef454303e)
+2026-12-04T19:41:09.7525548Z Complete job name: govulncheck
+2026-12-04T19:41:09.8079962Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-12-04T19:41:09.8080491Z with:
+2026-12-04T19:41:09.8080736Z   repository: cli/cli
+2026-12-04T19:41:09.8083050Z   token: ***
+2026-12-04T19:41:09.8083423Z   ssh-strict: true
+2026-12-04T19:41:09.8083675Z   ssh-user: git
+2026-12-04T19:41:09.8083933Z   persist-credentials: true
+2026-12-04T19:41:09.8084210Z   clean: true
+2026-12-04T19:41:09.8084467Z   sparse-checkout-cone-mode: true
+2026-12-04T19:41:09.8084763Z   fetch-depth: 1
+2026-12-04T19:41:09.8085009Z   fetch-tags: false
+2026-12-04T19:41:09.8085267Z   show-progress: true
+2026-12-04T19:41:09.8085524Z   lfs: false
+2026-12-04T19:41:09.8085766Z   submodules: false
+2026-12-04T19:41:09.8086024Z   set-safe-directory: true
+2026-12-04T19:41:09.8086320Z   allow-unsafe-pr-checkout: false
+2026-12-04T19:41:09.8086687Z ##[endgroup]
+2026-12-04T19:41:09.9915381Z Syncing repository: cli/cli
+2026-12-04T19:41:09.9916981Z ##[group]Getting Git version info
+2026-12-04T19:41:09.9917791Z Working directory is '/home/runner/work/cli/cli'
+2026-12-04T19:41:09.9919174Z [command]/usr/bin/git version
+2026-12-04T19:41:09.9919841Z git version 2.56.1
+2026-12-04T19:41:09.9931622Z ##[endgroup]
+2026-12-04T19:41:09.9939577Z Temporarily overriding HOME='/home/runner/work/_temp/42464cfc-06ea-40ff-9411-9a5bbbcfbd4c' before making global git config changes
+2026-12-04T19:41:09.9941864Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-04T19:41:09.9943460Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/cli/cli
+2026-12-04T19:41:09.9991909Z Deleting the contents of '/home/runner/work/cli/cli'
+2026-12-04T19:41:09.9994277Z ##[group]Determining repository object format
+2026-12-04T19:41:09.9995702Z ##[endgroup]
+2026-12-04T19:41:09.9996702Z ##[group]Initializing the repository
+2026-12-04T19:41:09.9997748Z [command]/usr/bin/git init /home/runner/work/cli/cli
+2026-12-04T19:41:10.0067832Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-04T19:41:10.0069605Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-04T19:41:10.0070888Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-04T19:41:10.0072033Z hint: call:
+2026-12-04T19:41:10.0072596Z hint:
+2026-12-04T19:41:10.0073472Z hint: 	git config --global init.defaultBranch <name>
+2026-12-04T19:41:10.0074392Z hint:
+2026-12-04T19:41:10.0075260Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-04T19:41:10.0077090Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-04T19:41:10.0078685Z hint:
+2026-12-04T19:41:10.0079369Z hint: 	git branch -m <name>
+2026-12-04T19:41:10.0080106Z hint:
+2026-12-04T19:41:10.0081149Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-04T19:41:10.0082706Z Initialized empty Git repository in /home/runner/work/cli/cli/.git/
+2026-12-04T19:41:10.0085494Z [command]/usr/bin/git remote add origin https://github.com/cli/cli
+2026-12-04T19:41:10.0129018Z ##[endgroup]
+2026-12-04T19:41:10.0130093Z ##[group]Disabling automatic garbage collection
+2026-12-04T19:41:10.0131042Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-04T19:41:10.0158853Z ##[endgroup]
+2026-12-04T19:41:10.0160410Z ##[group]Setting up auth
+2026-12-04T19:41:10.0161411Z Removing SSH command configuration
+2026-12-04T19:41:10.0162989Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-04T19:41:10.0189977Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-04T19:41:10.0504231Z Removing HTTP extra header
+2026-12-04T19:41:10.0508704Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-04T19:41:10.0536910Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-04T19:41:10.0749392Z Removing includeIf entries pointing to credentials config files
+2026-12-04T19:41:10.0752885Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-04T19:41:10.0780148Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-04T19:41:10.0995330Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-2ae471eb-3989-4ec5-9492-c4cc8de214e1.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-04T19:41:10.1027161Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/cli/cli/.git.path /home/runner/work/_temp/git-credentials-2ae471eb-3989-4ec5-9492-c4cc8de214e1.config
+2026-12-04T19:41:10.1054857Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/cli/cli/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-2ae471eb-3989-4ec5-9492-c4cc8de214e1.config
+2026-12-04T19:41:10.1082929Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-2ae471eb-3989-4ec5-9492-c4cc8de214e1.config
+2026-12-04T19:41:10.1109440Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-2ae471eb-3989-4ec5-9492-c4cc8de214e1.config
+2026-12-04T19:41:10.1171336Z ##[endgroup]
+2026-12-04T19:41:10.1172975Z ##[group]Fetching the repository
+2026-12-04T19:41:10.1177496Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +181e00e700ce0becc1c08f04a0d68b2a39939b8b:refs/remotes/pull/15111/merge
+2026-12-04T19:41:11.1480605Z From https://github.com/cli/cli
+2026-12-04T19:41:11.1482269Z  * [new ref]         181e00e700ce0becc1c08f04a0d68b2a39939b8b -> pull/15111/merge
+2026-12-04T19:41:11.1485170Z ##[endgroup]
+2026-12-04T19:41:11.1485722Z ##[group]Determining the checkout info
+2026-12-04T19:41:11.1486457Z ##[endgroup]
+2026-12-04T19:41:11.1489386Z [command]/usr/bin/git sparse-checkout disable
+2026-12-04T19:41:11.1533854Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-04T19:41:11.1560479Z ##[group]Checking out the ref
+2026-12-04T19:41:11.1562915Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/15111/merge
+2026-12-04T19:41:11.2734877Z Note: switching to 'refs/remotes/pull/15111/merge'.
+2026-12-04T19:41:11.2735467Z 
+2026-12-04T19:41:11.2736038Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-04T19:41:11.2736516Z changes and commit them, and you can discard any commits you make in this
+2026-12-04T19:41:11.2736947Z state without impacting any branches by switching back to a branch.
+2026-12-04T19:41:11.2737236Z 
+2026-12-04T19:41:11.2737443Z If you want to create a new branch to retain commits you create, you may
+2026-12-04T19:41:11.2737896Z do so (now or later) by using -c with the switch command. Example:
+2026-12-04T19:41:11.2738147Z 
+2026-12-04T19:41:11.2738309Z   git switch -c <new-branch-name>
+2026-12-04T19:41:11.2738461Z 
+2026-12-04T19:41:11.2738600Z Or undo this operation with:
+2026-12-04T19:41:11.2738732Z 
+2026-12-04T19:41:11.2738854Z   git switch -
+2026-12-04T19:41:11.2739084Z 
+2026-12-04T19:41:11.2739273Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-04T19:41:11.2739546Z 
+2026-12-04T19:41:11.2739803Z HEAD is now at 181e00e Merge 0a4c026604c7ea2d24c447e246900b0c004b5757 into f24a94ffcb8c344ed5db0e4fb9a4d1fffd42c256
+2026-12-04T19:41:11.2748121Z ##[endgroup]
+2026-12-04T19:41:11.2791815Z [command]/usr/bin/git log -1 --format=%H
+2026-12-04T19:41:11.2816020Z 181e00e700ce0becc1c08f04a0d68b2a39939b8b
+2026-12-04T19:41:11.3127541Z ##[group]Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+2026-12-04T19:41:11.3127851Z with:
+2026-12-04T19:41:11.3128041Z   go-version-file: go.mod
+2026-12-04T19:41:11.3128230Z   check-latest: false
+2026-12-04T19:41:11.3130081Z   token: ***
+2026-12-04T19:41:11.3130245Z   cache: true
+2026-12-04T19:41:11.3130405Z ##[endgroup]
+2026-12-04T19:41:11.3910694Z Setup go version spec 1.27.4
+2026-12-04T19:41:11.4380112Z Found in cache @ /opt/hostedtoolcache/go/1.27.4/x64
+2026-12-04T19:41:11.4381412Z Added go to the path
+2026-12-04T19:41:11.4384900Z Successfully set up Go version 1.27.4
+2026-12-04T19:41:13.0079523Z [command]/opt/hostedtoolcache/go/1.27.4/x64/bin/go env GOMODCACHE
+2026-12-04T19:41:13.0111325Z [command]/opt/hostedtoolcache/go/1.27.4/x64/bin/go env GOCACHE
+2026-12-04T19:41:13.0138485Z /home/runner/go/pkg/mod
+2026-12-04T19:41:13.0154830Z /home/runner/.cache/go-build
+2026-12-04T19:41:13.1073917Z Cache is not found
+2026-12-04T19:41:13.1095356Z go version go1.27.4 linux/amd64
+2026-12-04T19:41:13.1095506Z 
+2026-12-04T19:41:13.1095701Z ##[group]go env
+2026-12-04T19:41:13.9517336Z AR='ar'
+2026-12-04T19:41:13.9517584Z CC='gcc'
+2026-12-04T19:41:13.9517841Z CGO_CFLAGS='-O2 -g'
+2026-12-04T19:41:13.9518072Z CGO_CPPFLAGS=''
+2026-12-04T19:41:13.9518294Z CGO_CXXFLAGS='-O2 -g'
+2026-12-04T19:41:13.9518498Z CGO_ENABLED='1'
+2026-12-04T19:41:13.9518680Z CGO_FFLAGS='-O2 -g'
+2026-12-04T19:41:13.9518867Z CGO_LDFLAGS='-O2 -g'
+2026-12-04T19:41:13.9518993Z CXX='g++'
+2026-12-04T19:41:13.9519120Z GCCGO='gccgo'
+2026-12-04T19:41:13.9519238Z GO111MODULE=''
+2026-12-04T19:41:13.9519352Z GOAMD64='v1'
+2026-12-04T19:41:13.9519465Z GOARCH='amd64'
+2026-12-04T19:41:13.9519579Z GOAUTH='netrc'
+2026-12-04T19:41:13.9519709Z GOBIN='/home/runner/go/bin'
+2026-12-04T19:41:13.9519875Z GOCACHE='/home/runner/.cache/go-build'
+2026-12-04T19:41:13.9520030Z GOCACHEPROG=''
+2026-12-04T19:41:13.9520144Z GODEBUG=''
+2026-12-04T19:41:13.9520268Z GOENV='/home/runner/.config/go/env'
+2026-12-04T19:41:13.9520415Z GOEXE=''
+2026-12-04T19:41:13.9520534Z GOEXPERIMENT=''
+2026-12-04T19:41:13.9520663Z GOFIPS140='off'
+2026-12-04T19:41:13.9520879Z GOFLAGS=''
+2026-12-04T19:41:13.9521496Z GOGCCFLAGS='-fPIC -m64 -pthread -Wl,--no-gc-sections -fmessage-length=0 -ffile-prefix-map=/tmp/go-build2335927363=/tmp/go-build -gno-record-gcc-switches'
+2026-12-04T19:41:13.9522322Z GOHOSTARCH='amd64'
+2026-12-04T19:41:13.9522521Z GOHOSTOS='linux'
+2026-12-04T19:41:13.9522699Z GOINSECURE=''
+2026-12-04T19:41:13.9522909Z GOMOD='/home/runner/work/cli/cli/go.mod'
+2026-12-04T19:41:13.9523173Z GOMODCACHE='/home/runner/go/pkg/mod'
+2026-12-04T19:41:13.9523557Z GONOPROXY=''
+2026-12-04T19:41:13.9523737Z GONOSUMDB=''
+2026-12-04T19:41:13.9523912Z GOOS='linux'
+2026-12-04T19:41:13.9524083Z GOPACKAGESDRIVER=''
+2026-12-04T19:41:13.9524280Z GOPATH='/home/runner/go'
+2026-12-04T19:41:13.9524476Z GOPRIVATE=''
+2026-12-04T19:41:13.9524728Z GOPROXY='https://proxy.golang.org,direct'
+2026-12-04T19:41:13.9525019Z GOROOT='/opt/hostedtoolcache/go/1.27.4/x64'
+2026-12-04T19:41:13.9525288Z GOSUMDB='sum.golang.org'
+2026-12-04T19:41:13.9525496Z GOTELEMETRY='local'
+2026-12-04T19:41:13.9525726Z GOTELEMETRYDIR='/home/runner/.config/go/telemetry'
+2026-12-04T19:41:13.9525988Z GOTMPDIR=''
+2026-12-04T19:41:13.9526165Z GOTOOLCHAIN='local'
+2026-12-04T19:41:13.9526443Z GOTOOLDIR='/opt/hostedtoolcache/go/1.27.4/x64/pkg/tool/linux_amd64'
+2026-12-04T19:41:13.9526746Z GOVCS=''
+2026-12-04T19:41:13.9526916Z GOVERSION='go1.27.4'
+2026-12-04T19:41:13.9527100Z GOWORK=''
+2026-12-04T19:41:13.9527283Z PKG_CONFIG='pkg-config'
+2026-12-04T19:41:13.9527412Z 
+2026-12-04T19:41:13.9527854Z ##[endgroup]
+2026-12-04T19:41:13.9649767Z ##[group]Run govulncheck_version=$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' .github/govulncheck-version)
+2026-12-04T19:41:13.9650176Z [36;1mgovulncheck_version=$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' .github/govulncheck-version)[0m
+2026-12-04T19:41:13.9650492Z [36;1mgo run "golang.org/x/vuln/cmd/govulncheck@$govulncheck_version" ./...[0m
+2026-12-04T19:41:13.9682252Z shell: /usr/bin/bash -e {0}
+2026-12-04T19:41:13.9682405Z env:
+2026-12-04T19:41:13.9682524Z   GOTOOLCHAIN: local
+2026-12-04T19:41:13.9682655Z ##[endgroup]
+2026-12-04T19:41:14.1615450Z go: downloading golang.org/x/vuln v1.8.0
+2026-12-04T19:41:14.7522925Z go: downloading golang.org/x/telemetry v0.0.0-20260908163034-4bcc4b2ee518
+2026-12-04T19:41:15.5008155Z go: downloading golang.org/x/sync v0.23.0
+2026-12-04T19:41:16.2951155Z go: downloading golang.org/x/mod v0.41.0
+2026-12-04T19:41:16.3203894Z go: downloading golang.org/x/tools v0.50.0
+2026-12-04T19:41:48.7510835Z === Symbol Results ===
+2026-12-04T19:41:48.7511051Z 
+2026-12-04T19:41:48.7511279Z Vulnerability #1: GO-2026-6278
+2026-12-04T19:41:48.7511752Z     Gorilla WebSocket Uses Cryptographically Weak PRNG for WebSocket Mask Key in
+2026-12-04T19:41:48.7512036Z     github.com/gorilla/websocket
+2026-12-04T19:41:48.7512259Z   More info: https://pkg.go.dev/vuln/GO-2026-6278
+2026-12-04T19:41:48.7512464Z   Module: github.com/gorilla/websocket
+2026-12-04T19:41:48.7512668Z     Found in: github.com/gorilla/websocket@v1.5.3
+2026-12-04T19:41:48.7512947Z     Fixed in: github.com/gorilla/websocket@v1.5.4-0.20240701034025-d67f41855da4
+2026-12-04T19:41:48.7513314Z     Example traces found:
+2026-12-04T19:41:48.7531769Z ##[error]      #1: internal/codespaces/connection/connection.go:118:33: connection.CodespaceConnection.Close calls tunnels.Client.Close, which eventually calls websocket.Conn.Close
+2026-12-04T19:41:48.7538598Z ##[error]      #2: internal/codespaces/connection/tunnels_api_server_mock.go:455:39: connection.socketConn.Read calls websocket.Conn.NextReader
+2026-12-04T19:41:48.7539761Z ##[error]      #3: internal/codespaces/connection/tunnels_api_server_mock.go:481:29: connection.socketConn.Write calls websocket.Conn.NextWriter
+2026-12-04T19:41:48.7540870Z ##[error]      #4: internal/codespaces/connection/connection.go:100:41: connection.CodespaceConnection.Connect calls tunnels.Client.Connect, which eventually calls websocket.Dialer.Dial
+2026-12-04T19:41:48.7541880Z ##[error]      #5: internal/codespaces/connection/tunnels_api_server_mock.go:334:29: connection.makeConnection calls websocket.Upgrader.Upgrade
+2026-12-04T19:41:48.7542789Z ##[error]      #6: internal/codespaces/connection/tunnels_api_server_mock.go:465:33: connection.socketConn.Read calls websocket.flateReadWrapper.Read
+2026-12-04T19:41:48.7544360Z ##[error]      #7: internal/codespaces/connection/tunnels_api_server_mock.go:491:19: connection.socketConn.Write calls websocket.flateWriteWrapper.Close
+2026-12-04T19:41:48.7545316Z ##[error]      #8: internal/codespaces/connection/tunnels_api_server_mock.go:486:19: connection.socketConn.Write calls websocket.flateWriteWrapper.Write
+2026-12-04T19:41:48.7546228Z ##[error]      #9: internal/codespaces/connection/tunnels_api_server_mock.go:465:33: connection.socketConn.Read calls websocket.messageReader.Read
+2026-12-04T19:41:48.7547446Z ##[error]      #10: internal/codespaces/connection/tunnels_api_server_mock.go:491:19: connection.socketConn.Write calls websocket.messageWriter.Close
+2026-12-04T19:41:48.7548708Z ##[error]      #11: internal/codespaces/connection/tunnels_api_server_mock.go:486:19: connection.socketConn.Write calls websocket.messageWriter.Write
+2026-12-04T19:41:48.7549732Z ##[error]      #12: internal/docs/markdown.go:203:29: docs.GenMarkdownTreeCustom calls io.WriteString, which eventually calls websocket.truncWriter.Write
+2026-12-04T19:41:48.7550261Z 
+2026-12-04T19:41:48.7550363Z Your code is affected by 1 vulnerability from 1 module.
+2026-12-04T19:41:48.7550667Z This scan found no other vulnerabilities in packages you import or modules you
+2026-12-04T19:41:48.7551231Z require.
+2026-12-04T19:41:48.7551371Z Use '-show verbose' for more details.
+2026-12-04T19:41:48.9694172Z exit status 3
+2026-12-04T19:41:49.1025767Z ##[error]Process completed with exit code 1.
+2026-12-04T19:41:49.1125927Z Post job cleanup.
+2026-12-04T19:41:49.1733594Z [command]/usr/bin/git version
+2026-12-04T19:41:49.1768805Z git version 2.56.1
+2026-12-04T19:41:49.1790746Z Temporarily overriding HOME='/home/runner/work/_temp/3d2a75cc-2538-4b3d-9f44-2904f8394739' before making global git config changes
+2026-12-04T19:41:49.1791566Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-04T19:41:49.1795043Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/cli/cli
+2026-12-04T19:41:49.1824359Z Removing SSH command configuration
+2026-12-04T19:41:49.1828535Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-04T19:41:49.1858975Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-04T19:41:49.2091881Z Removing HTTP extra header
+2026-12-04T19:41:49.2096564Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-04T19:41:49.2127293Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-04T19:41:49.2349922Z Removing includeIf entries pointing to credentials config files
+2026-12-04T19:41:49.2355575Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-04T19:41:49.2378605Z includeif.gitdir:/home/runner/work/cli/cli/.git.path
+2026-12-04T19:41:49.2378944Z includeif.gitdir:/home/runner/work/cli/cli/.git/worktrees/*.path
+2026-12-04T19:41:49.2379300Z includeif.gitdir:/github/workspace/.git.path
+2026-12-04T19:41:49.2379711Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-04T19:41:49.2386389Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/cli/cli/.git.path
+2026-12-04T19:41:49.2407381Z /home/runner/work/_temp/git-credentials-2ae471eb-3989-4ec5-9492-c4cc8de214e1.config
+2026-12-04T19:41:49.2415764Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/cli/cli/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-2ae471eb\-3989\-4ec5\-9492\-c4cc8de214e1\.config
+2026-12-04T19:41:49.2445920Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/cli/cli/.git/worktrees/*.path
+2026-12-04T19:41:49.2466507Z /home/runner/work/_temp/git-credentials-2ae471eb-3989-4ec5-9492-c4cc8de214e1.config
+2026-12-04T19:41:49.2473813Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/cli/cli/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-2ae471eb\-3989\-4ec5\-9492\-c4cc8de214e1\.config
+2026-12-04T19:41:49.2501327Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-04T19:41:49.2520765Z /github/runner_temp/git-credentials-2ae471eb-3989-4ec5-9492-c4cc8de214e1.config
+2026-12-04T19:41:49.2526703Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-2ae471eb\-3989\-4ec5\-9492\-c4cc8de214e1\.config
+2026-12-04T19:41:49.2554667Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-04T19:41:49.2574186Z /github/runner_temp/git-credentials-2ae471eb-3989-4ec5-9492-c4cc8de214e1.config
+2026-12-04T19:41:49.2580351Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-2ae471eb\-3989\-4ec5\-9492\-c4cc8de214e1\.config
+2026-12-04T19:41:49.2609276Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-04T19:41:49.2831524Z Removing credentials config '/home/runner/work/_temp/git-credentials-2ae471eb-3989-4ec5-9492-c4cc8de214e1.config'
+2026-12-04T19:41:49.2966693Z Cleaning up orphan processes

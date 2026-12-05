@@ -35,14 +35,45 @@ impl Gh {
     /// variables go through stdin.
     pub fn graphql(&self, query: &str, variables: Value) -> Result<Value, ForgeError> {
         let body = json!({ "query": query, "variables": variables }).to_string();
-        let reply = self
-            .runner
-            .run(&["api", "graphql", "--input", "-"], body.as_bytes())
-            .map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => MISSING,
-                _ => ForgeError::Failed(format!("couldn't run gh: {e}")),
-            })?;
+        let reply = self.run(&["api", "graphql", "--input", "-"], body.as_bytes())?;
         data_of(reply)
+    }
+
+    /// One REST call, with `body` as JSON on stdin. An empty reply reads as
+    /// `null`.
+    pub fn rest(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, ForgeError> {
+        let reply = match body {
+            Some(body) => self.run(
+                &["api", "-X", method, path, "--input", "-"],
+                body.to_string().as_bytes(),
+            )?,
+            None => self.run(&["api", "-X", method, path], b"")?,
+        };
+        ok(&reply)?;
+        if reply.stdout.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&reply.stdout)
+            .map_err(|e| ForgeError::Failed(format!("gh printed something other than JSON: {e}")))
+    }
+
+    /// Runs a `gh` subcommand and returns what it printed.
+    pub fn text(&self, args: &[&str]) -> Result<String, ForgeError> {
+        let reply = self.run(args, b"")?;
+        ok(&reply)?;
+        Ok(String::from_utf8_lossy(&reply.stdout).into_owned())
+    }
+
+    fn run(&self, args: &[&str], stdin: &[u8]) -> Result<Reply, ForgeError> {
+        self.runner.run(args, stdin).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => MISSING,
+            _ => ForgeError::Failed(format!("couldn't run gh: {e}")),
+        })
     }
 
     /// Whether `gh` is installed and has a logged-in account. Asks GitHub,
@@ -73,37 +104,52 @@ const NOT_LOGGED_IN: ForgeError = ForgeError::NotLoggedIn {
 /// `gh` exits 4 when it has no account, 1 for other failures. GraphQL
 /// errors arrive with exit 1 and the error body on stdout.
 fn data_of(reply: Reply) -> Result<Value, ForgeError> {
-    if reply.code == Some(4) {
-        return Err(NOT_LOGGED_IN);
-    }
+    ok(&reply)?;
     let body: Option<Value> = serde_json::from_slice(&reply.stdout).ok();
-    if let Some(errors) = body
-        .as_ref()
-        .and_then(|b| b.get("errors"))
-        .and_then(Value::as_array)
-    {
-        let messages: Vec<&str> = errors
-            .iter()
-            .filter_map(|e| e.get("message").and_then(Value::as_str))
-            .collect();
-        return Err(ForgeError::Failed(format!(
-            "GitHub said: {}",
-            messages.join("; ")
-        )));
-    }
-    if reply.code != Some(0) {
-        if is_network(&reply.stderr) {
-            return Err(ForgeError::Network(first_line(&reply.stderr)));
-        }
-        return Err(ForgeError::Failed(format!(
-            "gh failed: {}",
-            first_line(&reply.stderr)
-        )));
-    }
     match body.and_then(|mut b| b.get_mut("data").map(Value::take)) {
         Some(data) if !data.is_null() => Ok(data),
         _ => Err(ForgeError::Failed("gh printed no data".to_owned())),
     }
+}
+
+/// The failure a reply reports, if any. GitHub's own words come first:
+/// GraphQL `errors[].message`, REST `errors` (strings or objects) or
+/// `message`, then gh's stderr.
+fn ok(reply: &Reply) -> Result<(), ForgeError> {
+    if reply.code == Some(4) {
+        return Err(NOT_LOGGED_IN);
+    }
+    let body: Option<Value> = serde_json::from_slice(&reply.stdout).ok();
+    let said = body.as_ref().and_then(github_said);
+    if let Some(said) = said
+        && (reply.code != Some(0) || body.as_ref().is_some_and(|b| b.get("errors").is_some()))
+    {
+        return Err(ForgeError::Failed(format!("GitHub said: {said}")));
+    }
+    if reply.code == Some(0) {
+        return Ok(());
+    }
+    if is_network(&reply.stderr) {
+        return Err(ForgeError::Network(first_line(&reply.stderr)));
+    }
+    Err(ForgeError::Failed(format!(
+        "gh failed: {}",
+        first_line(&reply.stderr)
+    )))
+}
+
+fn github_said(body: &Value) -> Option<String> {
+    let errors: Vec<&str> = body
+        .get("errors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.as_str().or_else(|| e.get("message")?.as_str()))
+        .collect();
+    if !errors.is_empty() {
+        return Some(errors.join("; "));
+    }
+    body.get("message")?.as_str().map(str::to_owned)
 }
 
 fn is_network(stderr: &str) -> bool {
@@ -154,12 +200,14 @@ pub mod fixture {
     use super::*;
     use std::sync::Mutex;
 
-    /// Replays one reply and keeps the request bodies it was sent.
+    /// Replays one reply and keeps the request bodies and arguments it was
+    /// sent.
     pub struct Replay {
         pub code: Option<i32>,
         pub stdout: Vec<u8>,
         pub stderr: String,
         pub sent: Mutex<Vec<Value>>,
+        pub args: Mutex<Vec<Vec<String>>>,
     }
 
     impl Replay {
@@ -173,6 +221,7 @@ pub mod fixture {
                 stdout: stdout.into(),
                 stderr: stderr.to_owned(),
                 sent: Mutex::new(Vec::new()),
+                args: Mutex::new(Vec::new()),
             }
         }
 
@@ -187,7 +236,11 @@ pub mod fixture {
     }
 
     impl Runner for std::sync::Arc<Replay> {
-        fn run(&self, _args: &[&str], stdin: &[u8]) -> std::io::Result<Reply> {
+        fn run(&self, args: &[&str], stdin: &[u8]) -> std::io::Result<Reply> {
+            self.args
+                .lock()
+                .unwrap()
+                .push(args.iter().map(|a| a.to_string()).collect());
             if let Ok(body) = serde_json::from_slice(stdin) {
                 self.sent.lock().unwrap().push(body);
             }

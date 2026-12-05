@@ -1,10 +1,14 @@
 //! GitHub, through the `gh` CLI: HemLock handles no tokens.
 
+mod detail;
 pub mod gh;
 mod parse;
 mod query;
 
-use super::{Forge, ForgeError, ItemState, Listing, RepoId, Scope};
+use super::{
+    Action, CheckGroup, CloseReason, Detail, Forge, ForgeError, ItemRef, ItemState, Listing,
+    MergeMethod, RepoId, Scope, Thread,
+};
 use gh::Gh;
 use serde_json::{Value, json};
 
@@ -39,7 +43,7 @@ impl Forge for GitHub {
             Scope::Repo(_) => parse::repo(&data),
             Scope::Queue => parse::queue(&data),
         };
-        let (prs, issues) = parsed.map_err(|e| ForgeError::Failed(format!("{e:#}")))?;
+        let (prs, issues) = parsed.map_err(failed)?;
         Ok(Listing {
             scope: scope.clone(),
             state,
@@ -48,6 +52,122 @@ impl Forge for GitHub {
             fetched: jiff::Timestamp::now(),
         })
     }
+
+    fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError> {
+        let data = self.gh.graphql(&query::detail(), item_vars(item))?;
+        detail::detail(&item.repo, item.number, &data).map_err(failed)
+    }
+
+    fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>, ForgeError> {
+        let data = self.gh.graphql(query::THREADS, item_vars(pr))?;
+        detail::threads(&data).map_err(failed)
+    }
+
+    fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError> {
+        let data = self.gh.graphql(query::CHECKS, item_vars(pr))?;
+        detail::checks(&data).map_err(failed)
+    }
+
+    /// The log holds terminal escapes, which gh refuses to print without
+    /// `--allow-escape-sequences`; `detail::log` strips them.
+    fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String, ForgeError> {
+        let path = format!("repos/{}/actions/jobs/{job}/logs", pr.repo);
+        let raw = self.gh.text(&["api", "--allow-escape-sequences", &path])?;
+        Ok(detail::log(raw.as_bytes()))
+    }
+
+    fn patch(&self, pr: &ItemRef) -> Result<String, ForgeError> {
+        let (repo, number) = (pr.repo.to_string(), pr.number.to_string());
+        self.gh
+            .text(&["pr", "diff", &number, "-R", &repo, "--color", "never"])
+    }
+
+    fn act(&self, item: &ItemRef, action: &Action) -> Result<(), ForgeError> {
+        let (repo, n) = (&item.repo, item.number);
+        match action {
+            Action::Approve { body } => self.review(item, "APPROVE", body.as_deref()),
+            Action::RequestChanges { body } => self.review(item, "REQUEST_CHANGES", Some(body)),
+            Action::Comment { body } => self.rest(
+                "POST",
+                &format!("repos/{repo}/issues/{n}/comments"),
+                json!({ "body": body }),
+            ),
+            Action::Reply { thread, body } => self
+                .gh
+                .graphql(query::REPLY, json!({ "thread": thread, "body": body }))
+                .map(drop),
+            Action::Merge(method) => self.rest(
+                "PUT",
+                &format!("repos/{repo}/pulls/{n}/merge"),
+                json!({ "merge_method": match method {
+                    MergeMethod::Squash => "squash",
+                    MergeMethod::Merge => "merge",
+                    MergeMethod::Rebase => "rebase",
+                } }),
+            ),
+            Action::SetDraft(draft) => {
+                let (n, repo) = (n.to_string(), repo.to_string());
+                let mut args = vec!["pr", "ready", &n, "-R", &repo];
+                if *draft {
+                    args.push("--undo");
+                }
+                self.gh.text(&args).map(drop)
+            }
+            Action::Close => self.rest(
+                "PATCH",
+                &format!("repos/{repo}/pulls/{n}"),
+                json!({ "state": "closed" }),
+            ),
+            Action::CloseIssue(reason) => self.rest(
+                "PATCH",
+                &format!("repos/{repo}/issues/{n}"),
+                json!({ "state": "closed", "state_reason": match reason {
+                    CloseReason::Completed => "completed",
+                    CloseReason::NotPlanned => "not_planned",
+                } }),
+            ),
+            Action::Reopen => self.rest(
+                "PATCH",
+                &format!("repos/{repo}/issues/{n}"),
+                json!({ "state": "open" }),
+            ),
+            Action::RerunFailed { run } => self.rest(
+                "POST",
+                &format!("repos/{repo}/actions/runs/{run}/rerun-failed-jobs"),
+                json!({}),
+            ),
+        }
+    }
+}
+
+impl GitHub {
+    fn rest(&self, method: &str, path: &str, body: Value) -> Result<(), ForgeError> {
+        self.gh.rest(method, path, Some(&body)).map(drop)
+    }
+
+    fn review(&self, pr: &ItemRef, event: &str, body: Option<&str>) -> Result<(), ForgeError> {
+        let mut review = json!({ "event": event });
+        if let Some(body) = body.filter(|b| !b.trim().is_empty()) {
+            review["body"] = json!(body);
+        }
+        self.rest(
+            "POST",
+            &format!("repos/{}/pulls/{}/reviews", pr.repo, pr.number),
+            review,
+        )
+    }
+}
+
+fn item_vars(item: &ItemRef) -> Value {
+    json!({
+        "owner": item.repo.owner(),
+        "name": item.repo.name(),
+        "number": item.number,
+    })
+}
+
+fn failed(err: anyhow::Error) -> ForgeError {
+    ForgeError::Failed(format!("{err:#}"))
 }
 
 /// Who the searches are about: GitHub reads `@me` as the logged-in account.
@@ -101,7 +221,10 @@ fn review_requested(repo: &RepoId, who: &str) -> String {
 mod tests {
     use super::gh::fixture::Replay;
     use super::*;
-    use crate::forge::{Ci, Involvement, IssueState, PrRow, PrState, Review};
+    use crate::forge::{
+        Ci, DetailKind, EventKind, Involvement, IssueState, MergeStatus, Outcome, PrRow, PrState,
+        Review, ReviewState, Reviewer, Size,
+    };
     use std::sync::Arc;
 
     fn list(fixture: &str, scope: Scope, state: ItemState) -> (Listing, Arc<Replay>) {
@@ -299,6 +422,437 @@ mod tests {
         );
         assert!(listing.issues.iter().any(|i| i.assigned_to_you));
         assert!(listing.issues.iter().any(|i| !i.assigned_to_you));
+    }
+
+    fn replay(reply: Replay) -> (GitHub, Arc<Replay>) {
+        let replay = Arc::new(reply);
+        (GitHub::with(Gh::with(Box::new(replay.clone()))), replay)
+    }
+
+    fn cli_item(number: u64) -> ItemRef {
+        ItemRef {
+            repo: cli(),
+            number,
+        }
+    }
+
+    #[test]
+    fn a_pr_detail_has_its_branches_reviewers_files_and_timeline() {
+        let (github, replay) = replay(Replay::file("detail-pr.json"));
+        let detail = github.detail(&cli_item(15111)).unwrap();
+        let vars = replay.sent.lock().unwrap()[0]["variables"].clone();
+        assert_eq!(
+            vars,
+            json!({"owner": "cli", "name": "cli", "number": 15111})
+        );
+        assert_eq!(
+            detail.title,
+            "Mention existing branch when issue develop gets no linked branch"
+        );
+        assert!(detail.body.starts_with("Fixes #14946"));
+        assert_eq!(detail.author, "lazerg");
+        assert_eq!(detail.labels, ["external", "ready-for-review"]);
+        let DetailKind::Pr(pr) = &detail.kind else {
+            panic!("a PR: {:?}", detail.kind)
+        };
+        assert_eq!(
+            (pr.head.as_str(), pr.base.as_str()),
+            ("fix/issue-14946-existing-linked-branch", "trunk")
+        );
+        assert_eq!(
+            (pr.state, pr.merge, pr.review, pr.ci),
+            (
+                PrState::Open,
+                MergeStatus::Blocked,
+                Review::Required,
+                Ci::Failing
+            )
+        );
+        assert_eq!(
+            pr.reviewers,
+            [
+                Reviewer {
+                    login: "copilot-pull-request-reviewer".into(),
+                    verdict: Some(ReviewState::Commented)
+                },
+                Reviewer {
+                    login: "sergiou87".into(),
+                    verdict: None
+                },
+            ]
+        );
+        assert_eq!(
+            pr.size,
+            Size {
+                added: 35,
+                removed: 2
+            }
+        );
+        assert_eq!(pr.files.len(), 2);
+        assert_eq!(pr.files[1].path, "pkg/cmd/issue/develop/develop_test.go");
+        assert_eq!(
+            pr.files[1].size,
+            Size {
+                added: 32,
+                removed: 2
+            }
+        );
+        assert_eq!(
+            pr.merge_methods,
+            [MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase]
+        );
+        let kinds: Vec<&EventKind> = detail.timeline.iter().map(|e| &e.kind).collect();
+        assert!(matches!(kinds[0], EventKind::Commit { sha, .. } if sha == "f743d78"));
+        assert!(kinds.contains(&&EventKind::ReviewRequested {
+            reviewer: "sergiou87".into()
+        }));
+        assert!(kinds.contains(&&EventKind::Labeled {
+            label: "needs-triage".into(),
+            added: false
+        }));
+        assert!(kinds.iter().any(
+            |k| matches!(k, EventKind::Comment { url, .. } if url.contains("#issuecomment-"))
+        ));
+        assert!(kinds.iter().any(|k| matches!(
+            k,
+            EventKind::Review {
+                state: ReviewState::Commented,
+                ..
+            }
+        )));
+        assert!(
+            kinds
+                .iter()
+                .any(|k| matches!(k, EventKind::Referenced { .. }))
+        );
+        assert!(
+            detail.timeline.windows(2).all(|w| w[0].at <= w[1].at),
+            "oldest first"
+        );
+    }
+
+    #[test]
+    fn an_issue_detail_reads_its_close_reason() {
+        let (github, _) = replay(Replay::file("detail-issue.json"));
+        let detail = github.detail(&cli_item(15163)).unwrap();
+        assert_eq!(detail.kind, DetailKind::Issue(IssueState::NotPlanned));
+        assert_eq!(detail.author, "ElliotDrel");
+        assert_eq!(detail.labels, ["enhancement", "gh-pr"]);
+        assert!(
+            detail
+                .timeline
+                .iter()
+                .any(|e| e.kind == EventKind::Closed { not_planned: true })
+        );
+        assert!(
+            detail
+                .timeline
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Comment { .. }))
+        );
+    }
+
+    #[test]
+    fn a_missing_item_says_which() {
+        let (github, _) = replay(Replay::ok(
+            r#"{"data":{"repository":{"squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":true,"issueOrPullRequest":null}}}"#,
+        ));
+        assert_eq!(
+            github.detail(&cli_item(999999)),
+            Err(ForgeError::Failed(
+                "cli/cli has no PR or issue #999999".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn threads_list_unresolved_first_with_their_place_and_hunk() {
+        let (github, _) = replay(Replay::file("threads.json"));
+        let threads = github.threads(&cli_item(15223)).unwrap();
+        assert_eq!(threads.len(), 5);
+        let resolved: Vec<bool> = threads.iter().map(|t| t.resolved).collect();
+        assert_eq!(resolved, [false, false, true, true, true]);
+        assert_eq!(
+            threads[0].place(),
+            "pkg/cmd/api/hint.go",
+            "outdated: no line"
+        );
+        assert!(threads[0].outdated);
+        assert_eq!(threads[1].place(), "skills/gh/SKILL.md:343");
+        assert!(threads[1].id.starts_with("PRRT_"));
+        assert_eq!(threads[1].comments[0].author, "iancanderson");
+        assert_eq!(threads[1].comments.len(), 2);
+        assert!(!threads[1].hunk.is_empty() && threads[1].hunk.len() <= 4);
+        assert!(
+            threads
+                .iter()
+                .all(|t| t.hunk.iter().all(|l| !l.starts_with("@@")))
+        );
+    }
+
+    #[test]
+    fn checks_group_jobs_by_workflow_run_failures_first() {
+        let (github, _) = replay(Replay::file("checks.json"));
+        let groups = github.checks(&cli_item(15111)).unwrap();
+        let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names[0], "Lint", "the failing group first: {names:?}");
+        assert!(names.contains(&"GitHub Advanced Security"), "{names:?}");
+        let lint = &groups[0];
+        assert!(lint.run.is_some());
+        assert_eq!(lint.jobs[0].name, "govulncheck");
+        assert_eq!(lint.jobs[0].outcome, Outcome::Failed);
+        assert_eq!(lint.jobs[1].outcome, Outcome::Passed);
+        let failed = lint.jobs[0]
+            .steps
+            .iter()
+            .find(|s| s.outcome == Outcome::Failed)
+            .unwrap();
+        assert_eq!(failed.name, "Check Go vulnerabilities");
+        assert!(lint.jobs[0].duration().unwrap().as_secs() > 0);
+        assert!(lint.jobs[0].url.as_deref().unwrap().contains("/job/"));
+        let advanced = groups
+            .iter()
+            .find(|g| g.name == "GitHub Advanced Security")
+            .unwrap();
+        assert_eq!(advanced.run, None, "not an Actions run");
+    }
+
+    #[test]
+    fn a_job_log_is_plain_text_without_timestamps_or_escapes() {
+        let raw = Replay::file("job-log.txt");
+        let text = super::detail::log(&raw.stdout);
+        assert!(
+            text.starts_with("Current runner version"),
+            "{}",
+            &text[..80]
+        );
+        assert!(!text.contains('\x1b'));
+        assert!(!text.contains("2026-12-04T19:41"));
+        assert!(text.lines().any(|l| l.starts_with("##[error]")));
+        let (github, replay) = replay(raw);
+        let log = github.job_log(&cli_item(15111), 145313631391).unwrap();
+        assert_eq!(log, text);
+        assert_eq!(
+            replay.args.lock().unwrap()[0],
+            [
+                "api",
+                "--allow-escape-sequences",
+                "repos/cli/cli/actions/jobs/145313631391/logs"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_log_keeps_its_tail() {
+        let raw: String = (0..5000).map(|i| format!("line {i}\n")).collect();
+        let text = super::detail::log(raw.as_bytes());
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "… 2000 earlier lines not shown");
+        assert_eq!(lines.last(), Some(&"line 4999"));
+    }
+
+    /// What each action sends: `gh` arguments, and the JSON on stdin.
+    #[test]
+    fn every_action_sends_one_request() {
+        let pr = ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number: 7,
+        };
+        let cases: Vec<(Action, Vec<&str>, Value)> = vec![
+            (
+                Action::Approve { body: None },
+                vec![
+                    "api",
+                    "-X",
+                    "POST",
+                    "repos/o/r/pulls/7/reviews",
+                    "--input",
+                    "-",
+                ],
+                json!({"event": "APPROVE"}),
+            ),
+            (
+                Action::Approve {
+                    body: Some("lgtm".into()),
+                },
+                vec![
+                    "api",
+                    "-X",
+                    "POST",
+                    "repos/o/r/pulls/7/reviews",
+                    "--input",
+                    "-",
+                ],
+                json!({"event": "APPROVE", "body": "lgtm"}),
+            ),
+            (
+                Action::RequestChanges {
+                    body: "fix it".into(),
+                },
+                vec![
+                    "api",
+                    "-X",
+                    "POST",
+                    "repos/o/r/pulls/7/reviews",
+                    "--input",
+                    "-",
+                ],
+                json!({"event": "REQUEST_CHANGES", "body": "fix it"}),
+            ),
+            (
+                Action::Comment { body: "hi".into() },
+                vec![
+                    "api",
+                    "-X",
+                    "POST",
+                    "repos/o/r/issues/7/comments",
+                    "--input",
+                    "-",
+                ],
+                json!({"body": "hi"}),
+            ),
+            (
+                Action::Merge(MergeMethod::Rebase),
+                vec![
+                    "api",
+                    "-X",
+                    "PUT",
+                    "repos/o/r/pulls/7/merge",
+                    "--input",
+                    "-",
+                ],
+                json!({"merge_method": "rebase"}),
+            ),
+            (
+                Action::Close,
+                vec!["api", "-X", "PATCH", "repos/o/r/pulls/7", "--input", "-"],
+                json!({"state": "closed"}),
+            ),
+            (
+                Action::CloseIssue(CloseReason::NotPlanned),
+                vec!["api", "-X", "PATCH", "repos/o/r/issues/7", "--input", "-"],
+                json!({"state": "closed", "state_reason": "not_planned"}),
+            ),
+            (
+                Action::CloseIssue(CloseReason::Completed),
+                vec!["api", "-X", "PATCH", "repos/o/r/issues/7", "--input", "-"],
+                json!({"state": "closed", "state_reason": "completed"}),
+            ),
+            (
+                Action::Reopen,
+                vec!["api", "-X", "PATCH", "repos/o/r/issues/7", "--input", "-"],
+                json!({"state": "open"}),
+            ),
+            (
+                Action::RerunFailed { run: 42 },
+                vec![
+                    "api",
+                    "-X",
+                    "POST",
+                    "repos/o/r/actions/runs/42/rerun-failed-jobs",
+                    "--input",
+                    "-",
+                ],
+                json!({}),
+            ),
+        ];
+        for (action, args, body) in cases {
+            let (github, replay) = replay(Replay::ok("{}"));
+            github.act(&pr, &action).unwrap();
+            assert_eq!(replay.args.lock().unwrap()[0], args, "{action:?}");
+            assert_eq!(replay.sent.lock().unwrap()[0], body, "{action:?}");
+        }
+        for (draft, args) in [
+            (true, vec!["pr", "ready", "7", "-R", "o/r", "--undo"]),
+            (false, vec!["pr", "ready", "7", "-R", "o/r"]),
+        ] {
+            let (github, replay) = replay(Replay::ok(""));
+            github.act(&pr, &Action::SetDraft(draft)).unwrap();
+            assert_eq!(replay.args.lock().unwrap()[0], args);
+        }
+        let (github, replay) = replay(Replay::ok(
+            r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"url":"u"}}}}"#,
+        ));
+        github
+            .act(
+                &pr,
+                &Action::Reply {
+                    thread: "PRRT_1".into(),
+                    body: "done".into(),
+                },
+            )
+            .unwrap();
+        let sent = &replay.sent.lock().unwrap()[0];
+        assert!(
+            sent["query"]
+                .as_str()
+                .unwrap()
+                .contains("addPullRequestReviewThreadReply")
+        );
+        assert_eq!(
+            sent["variables"],
+            json!({"thread": "PRRT_1", "body": "done"})
+        );
+    }
+
+    /// Recorded from the sandbox repo: approving your own PR.
+    #[test]
+    fn a_refused_action_reports_githubs_reason() {
+        let (github, _) = replay(Replay::exit(
+            Some(1),
+            r#"{"message":"Unprocessable Entity","errors":["Review Can not approve your own pull request"],"documentation_url":"https://docs.github.com/rest/pulls/reviews#create-a-review-for-a-pull-request","status":"422"}"#,
+            "gh: Unprocessable Entity (HTTP 422)",
+        ));
+        let pr = cli_item(2);
+        assert_eq!(
+            github.act(&pr, &Action::Approve { body: None }),
+            Err(ForgeError::Failed(
+                "GitHub said: Review Can not approve your own pull request".into()
+            ))
+        );
+        let (github, _) = replay(Replay::exit(
+            Some(1),
+            r#"{"message":"Pull Request is not mergeable","documentation_url":"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"405"}"#,
+            "gh: Pull Request is not mergeable (HTTP 405)",
+        ));
+        assert_eq!(
+            github.act(&pr, &Action::Merge(MergeMethod::Squash)),
+            Err(ForgeError::Failed(
+                "GitHub said: Pull Request is not mergeable".into()
+            ))
+        );
+    }
+
+    /// Re-records the Detail fixtures from public cli/cli items: a PR with
+    /// a failing check, a PR with resolved and outdated threads, and an
+    /// issue closed as not planned.
+    /// `cargo test record_detail_fixtures -- --ignored`
+    #[test]
+    #[ignore = "calls GitHub through gh"]
+    fn record_detail_fixtures() {
+        let dir = format!("{}/src/forge/github/fixtures", env!("CARGO_MANIFEST_DIR"));
+        let gh = Gh::new();
+        let item = |n: u64| ItemRef {
+            repo: cli(),
+            number: n,
+        };
+        let graphql = |name: &str, document: &str, n: u64| {
+            let data = gh.graphql(document, item_vars(&item(n))).unwrap();
+            let text = serde_json::to_string_pretty(&json!({ "data": data })).unwrap();
+            std::fs::write(format!("{dir}/{name}"), text + "\n").unwrap();
+        };
+        graphql("detail-pr.json", &query::detail(), 15111);
+        graphql("detail-issue.json", &query::detail(), 15163);
+        graphql("threads.json", query::THREADS, 15223);
+        graphql("checks.json", query::CHECKS, 15111);
+        let log = gh
+            .text(&[
+                "api",
+                "--allow-escape-sequences",
+                "repos/cli/cli/actions/jobs/145313631391/logs",
+            ])
+            .unwrap();
+        std::fs::write(format!("{dir}/job-log.txt"), log).unwrap();
     }
 
     /// Re-records the fixtures from public cli/cli data, with the same
