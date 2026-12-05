@@ -22,6 +22,7 @@ use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Stylize};
 use ratatui::text::Line;
+use ratatui::widgets::{Paragraph, Wrap};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -398,13 +399,6 @@ impl App {
         let Some(top) = self.stack.last() else {
             return;
         };
-        let [body, status, footer] = Layout::vertical([
-            Constraint::Fill(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .areas(frame.area());
-        top.draw(frame, body, now);
         let status_line = match &self.message {
             Some(Message {
                 text, warn: true, ..
@@ -412,7 +406,19 @@ impl App {
             Some(Message { text, .. }) => Line::from(format!(" {text}")).fg(Color::Cyan),
             None => top.status(now),
         };
-        frame.render_widget(status_line, status);
+        let width = usize::from(frame.area().width.max(1));
+        let rows = status_line.width().div_ceil(width).clamp(1, 3) as u16;
+        let [body, status, footer] = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(rows),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
+        top.draw(frame, body, now);
+        frame.render_widget(
+            Paragraph::new(status_line).wrap(Wrap { trim: false }),
+            status,
+        );
         frame.render_widget(top.keys(), footer);
     }
 }

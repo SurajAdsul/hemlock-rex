@@ -368,8 +368,9 @@ impl Detail {
         vec![]
     }
 
-    /// The key's action, unless the item hasn't loaded, another action is
-    /// running, or the key doesn't apply to this kind of item.
+    /// The key's action, unless the item is loading (so an action never
+    /// works from the state before the last one), another action is running,
+    /// or the key doesn't apply to this kind of item.
     fn action_key(&mut self, c: char) -> Vec<Effect> {
         if let Some(busy) = &self.busy {
             return say(format!(
@@ -378,7 +379,7 @@ impl Detail {
                 self.number()
             ));
         }
-        let Some(detail) = &self.detail.value else {
+        let Some(detail) = self.detail.value.as_ref().filter(|_| !self.detail.loading) else {
             return say("Still loading…".to_owned());
         };
         let n = self.number();

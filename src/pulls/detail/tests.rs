@@ -284,6 +284,14 @@ fn draft_close_and_rerun_confirm_first() {
         action: Action::SetDraft(true),
         result: Ok(()),
     });
+    assert!(
+        matches!(press(&mut d, "x").as_slice(), [Effect::Say(s)] if s == "Still loading…"),
+        "no action works from the state before the last one"
+    );
+    d.done(&Done::Detail {
+        item: item(15111),
+        result: github("detail-pr.json").detail(&item(15111)),
+    });
 
     press(&mut d, "x");
     assert_eq!(acts(&press(&mut d, "\r")), [Action::Close]);
@@ -291,6 +299,10 @@ fn draft_close_and_rerun_confirm_first() {
         item: item(15111),
         action: Action::Close,
         result: Ok(()),
+    });
+    d.done(&Done::Detail {
+        item: item(15111),
+        result: github("detail-pr.json").detail(&item(15111)),
     });
 
     press(&mut d, "4");
@@ -389,6 +401,10 @@ fn issues_close_as_completed_or_not_planned_and_have_no_pr_actions() {
         item: item(15163),
         action: Action::CloseIssue(CloseReason::NotPlanned),
         result: Ok(()),
+    });
+    d.done(&Done::Detail {
+        item: item(15163),
+        result: github("detail-issue.json").detail(&item(15163)),
     });
     assert!(
         matches!(press(&mut d, "m").as_slice(), [Effect::Say(s)] if s.contains("Issues can be"))

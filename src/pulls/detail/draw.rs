@@ -373,17 +373,15 @@ fn summary_lines(d: &Detail, width: usize) -> Vec<Line<'static>> {
             .iter()
             .flat_map(|g| g.jobs.iter().map(move |j| (g, j)))
             .filter(|(_, j)| j.outcome == Outcome::Failed)
-            .map(|(g, j)| {
+            .enumerate()
+            .map(|(i, (g, j))| {
                 field(
-                    "",
+                    if i == 0 { "Failing" } else { "" },
                     vec![Span::raw(format!("✗ {} / {}", g.name, j.name)).fg(Color::Red)],
                 )
             })
             .collect();
-        if !failing.is_empty() {
-            lines.push(Line::default());
-            lines.extend(failing);
-        }
+        lines.extend(failing);
     }
     let unresolved = d
         .threads
