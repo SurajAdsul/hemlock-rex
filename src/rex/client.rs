@@ -10,11 +10,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-const MAC_REX: &str =
-    "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex";
+const MAC_REX: &str = "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex";
 
 pub struct Rex {
     bin: PathBuf,
@@ -45,10 +44,6 @@ impl Rex {
             .find(|p| crate::paths::is_executable(p))
             .map(|bin| Rex { bin })
             .context("couldn't find the rex CLI on PATH, in REX_BIN_DIR, or in Rex's app folder")
-    }
-
-    pub fn bin(&self) -> &Path {
-        &self.bin
     }
 
     /// Calls one server method. Arguments go through stdin, so prompt text

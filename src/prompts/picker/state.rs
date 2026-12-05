@@ -1,0 +1,450 @@
+//! The picker as a pure state machine: a screen and an event in, the next
+//! screen and one effect for the event loop to carry out.
+
+use crate::prompts::model::{Prompt, PromptId};
+use crate::prompts::paste::{Encoded, Target, encode};
+use crate::prompts::rank::rank;
+use crate::prompts::store::Library;
+use crate::prompts::template::{Bindings, Builtins, render, user_vars};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Screen {
+    Browse {
+        query: String,
+        selected: usize,
+    },
+    /// Asks for the prompt's own variables, one field each.
+    Fill {
+        prompt: PromptId,
+        fields: Vec<(String, String)>,
+        focus: usize,
+        submit: bool,
+    },
+    /// The pane would run raw multi-line text line by line; ask first.
+    Confirm {
+        prompt: PromptId,
+        keys: String,
+    },
+}
+
+/// Keys, already translated from the terminal's encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    Char(char),
+    Backspace,
+    Up,
+    Down,
+    Tab,
+    BackTab,
+    Enter,
+    /// Paste and press Enter: shift+enter, alt+enter or ctrl+s.
+    SubmitEnter,
+    Esc,
+    Edit,
+    New,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    OpenEditor(PromptId),
+    NewPrompt,
+    Deliver { prompt: PromptId, keys: String },
+    Quit,
+}
+
+/// What the picker reads but never changes.
+pub struct Context<'a> {
+    pub lib: &'a Library,
+    pub target: &'a Target,
+    pub builtins: &'a Builtins,
+    pub now: i64,
+}
+
+impl Screen {
+    pub fn browse() -> Screen {
+        Screen::Browse {
+            query: String::new(),
+            selected: 0,
+        }
+    }
+}
+
+/// The prompts the browse list shows for `query`, best first.
+pub fn visible<'a>(query: &str, cx: &Context<'a>) -> Vec<&'a Prompt> {
+    rank(cx.lib, query, &cx.target.app, cx.now)
+}
+
+pub fn update(screen: Screen, ev: Event, cx: &Context) -> (Screen, Effect) {
+    match screen {
+        Screen::Browse { query, selected } => browse(query, selected, ev, cx),
+        Screen::Fill {
+            prompt,
+            fields,
+            focus,
+            submit,
+        } => fill(prompt, fields, focus, submit, ev, cx),
+        Screen::Confirm { prompt, keys } => match ev {
+            Event::Enter | Event::SubmitEnter | Event::Char('y') => {
+                (Screen::browse(), Effect::Deliver { prompt, keys })
+            }
+            Event::Esc | Event::Char('n') => (Screen::browse(), Effect::None),
+            _ => (Screen::Confirm { prompt, keys }, Effect::None),
+        },
+    }
+}
+
+fn browse(mut query: String, selected: usize, ev: Event, cx: &Context) -> (Screen, Effect) {
+    let shown = visible(&query, cx);
+    let current = shown
+        .get(selected.min(shown.len().saturating_sub(1)))
+        .copied();
+    let stay = |query, selected| (Screen::Browse { query, selected }, Effect::None);
+    match ev {
+        Event::Char(c @ '1'..='9') if query.is_empty() => {
+            let slot = c.to_digit(10).and_then(|d| u8::try_from(d).ok());
+            match cx.lib.prompts.iter().find(|p| p.pinned == slot) {
+                Some(prompt) => choose(prompt, prompt.submit, cx),
+                None => stay(query, selected),
+            }
+        }
+        Event::Char(c) => {
+            query.push(c);
+            stay(query, 0)
+        }
+        Event::Backspace => {
+            query.pop();
+            stay(query, 0)
+        }
+        Event::Up | Event::BackTab => stay(query, selected.saturating_sub(1)),
+        Event::Down | Event::Tab => stay(query, (selected + 1).min(shown.len().saturating_sub(1))),
+        Event::Enter => match current {
+            Some(prompt) => choose(prompt, prompt.submit, cx),
+            None => stay(query, selected),
+        },
+        Event::SubmitEnter => match current {
+            Some(prompt) => choose(prompt, true, cx),
+            None => stay(query, selected),
+        },
+        Event::Edit => match current {
+            Some(prompt) => (
+                Screen::Browse { query, selected },
+                Effect::OpenEditor(prompt.id.clone()),
+            ),
+            None => stay(query, selected),
+        },
+        Event::New => (Screen::Browse { query, selected }, Effect::NewPrompt),
+        Event::Esc => (Screen::Browse { query, selected }, Effect::Quit),
+    }
+}
+
+fn fill(
+    prompt_id: PromptId,
+    mut fields: Vec<(String, String)>,
+    focus: usize,
+    submit: bool,
+    ev: Event,
+    cx: &Context,
+) -> (Screen, Effect) {
+    let Some(prompt) = cx.lib.get(&prompt_id) else {
+        return (Screen::browse(), Effect::None);
+    };
+    let last = fields.len().saturating_sub(1);
+    let mut focus = focus.min(last);
+    match ev {
+        Event::Char(c) => fields[focus].1.push(c),
+        Event::Backspace => {
+            fields[focus].1.pop();
+        }
+        Event::Tab | Event::Down => focus = if focus == last { 0 } else { focus + 1 },
+        Event::BackTab | Event::Up => focus = if focus == 0 { last } else { focus - 1 },
+        Event::Enter if focus < last => focus += 1,
+        Event::Enter => return finish(prompt, &fields, submit, cx),
+        Event::SubmitEnter => return finish(prompt, &fields, true, cx),
+        Event::Esc => return (Screen::browse(), Effect::None),
+        Event::Edit | Event::New => {}
+    }
+    (
+        Screen::Fill {
+            prompt: prompt_id,
+            fields,
+            focus,
+            submit,
+        },
+        Effect::None,
+    )
+}
+
+/// Picking a prompt: its form if it has variables, else straight to paste.
+pub fn choose(prompt: &Prompt, submit: bool, cx: &Context) -> (Screen, Effect) {
+    let names = user_vars(&prompt.body);
+    if names.is_empty() {
+        return finish(prompt, &[], submit, cx);
+    }
+    let fields = names
+        .into_iter()
+        .map(|n| (n.to_owned(), String::new()))
+        .collect();
+    (
+        Screen::Fill {
+            prompt: prompt.id.clone(),
+            fields,
+            focus: 0,
+            submit,
+        },
+        Effect::None,
+    )
+}
+
+fn finish(
+    prompt: &Prompt,
+    user: &[(String, String)],
+    submit: bool,
+    cx: &Context,
+) -> (Screen, Effect) {
+    let text = render(
+        &prompt.body,
+        &Bindings {
+            builtins: cx.builtins,
+            user,
+        },
+    );
+    match encode(&text, cx.target.mode(), submit) {
+        Encoded::Ready(keys) => (
+            Screen::browse(),
+            Effect::Deliver {
+                prompt: prompt.id.clone(),
+                keys,
+            },
+        ),
+        Encoded::NeedsConfirm(keys) => (
+            Screen::Confirm {
+                prompt: prompt.id.clone(),
+                keys,
+            },
+            Effect::None,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prompts::model::App;
+    use crate::prompts::store::{Usage, parse_prompt};
+    use crate::prompts::template::Builtin;
+
+    fn library() -> Library {
+        let prompt = |id: &str, text: &str| parse_prompt(id.parse().unwrap(), text).unwrap();
+        Library {
+            prompts: vec![
+                prompt(
+                    "review",
+                    "---\ntitle: Review\npinned: 1\napps: [claude]\n---\nReview {{branch}}.",
+                ),
+                prompt(
+                    "fix",
+                    "---\ntitle: Fix test\n---\nFix {{test}} in {{file}}.\nThen run {{test}}.",
+                ),
+                prompt("ls", "---\ntitle: List files\nsubmit: true\n---\nls -la"),
+            ],
+            usage: Usage::default(),
+        }
+    }
+
+    fn target(bracketed: bool) -> Target {
+        Target {
+            session: "session:s".parse().unwrap(),
+            block: "block:b".parse().unwrap(),
+            app: App::Claude,
+            cwd: None,
+            bracketed,
+        }
+    }
+
+    struct Picker {
+        lib: Library,
+        target: Target,
+        builtins: Builtins,
+        screen: Screen,
+    }
+
+    impl Picker {
+        fn new(bracketed: bool) -> Picker {
+            Picker {
+                lib: library(),
+                target: target(bracketed),
+                builtins: [(Builtin::Branch, "main".to_owned())].into_iter().collect(),
+                screen: Screen::browse(),
+            }
+        }
+
+        /// Feeds events in order and returns the last effect.
+        fn press(&mut self, events: &[Event]) -> Effect {
+            let mut effect = Effect::None;
+            for ev in events {
+                let cx = Context {
+                    lib: &self.lib,
+                    target: &self.target,
+                    builtins: &self.builtins,
+                    now: 0,
+                };
+                (self.screen, effect) = update(self.screen.clone(), *ev, &cx);
+            }
+            effect
+        }
+
+        fn typing(&mut self, text: &str) -> Effect {
+            self.press(&text.chars().map(Event::Char).collect::<Vec<_>>())
+        }
+    }
+
+    fn delivered(prompt: &str, keys: &str) -> Effect {
+        Effect::Deliver {
+            prompt: prompt.parse().unwrap(),
+            keys: keys.to_owned(),
+        }
+    }
+
+    #[test]
+    fn enter_pastes_the_top_prompt_with_builtins_filled() {
+        let mut p = Picker::new(true);
+        assert_eq!(
+            p.press(&[Event::Enter]),
+            delivered("review", "\x1b[200~Review main.\x1b[201~")
+        );
+    }
+
+    #[test]
+    fn shift_enter_also_presses_enter_in_the_pane() {
+        let mut p = Picker::new(true);
+        assert_eq!(
+            p.press(&[Event::SubmitEnter]),
+            delivered("review", "\x1b[200~Review main.\x1b[201~\r")
+        );
+    }
+
+    #[test]
+    fn a_prompt_marked_submit_presses_enter_on_plain_enter() {
+        let mut p = Picker::new(true);
+        p.typing("list");
+        assert_eq!(
+            p.press(&[Event::Enter]),
+            delivered("ls", "\x1b[200~ls -la\x1b[201~\r")
+        );
+    }
+
+    #[test]
+    fn a_digit_pastes_its_pinned_prompt_but_types_once_searching() {
+        let mut p = Picker::new(true);
+        assert!(matches!(p.typing("1"), Effect::Deliver { .. }));
+
+        let mut p = Picker::new(true);
+        p.typing("fix");
+        assert_eq!(p.typing("1"), Effect::None);
+        assert_eq!(
+            p.screen,
+            Screen::Browse {
+                query: "fix1".into(),
+                selected: 0
+            }
+        );
+    }
+
+    #[test]
+    fn user_variables_are_asked_for_once_each_then_pasted() {
+        let mut p = Picker::new(true);
+        p.typing("fix test");
+        assert_eq!(p.press(&[Event::Enter]), Effect::None);
+        let Screen::Fill { fields, .. } = &p.screen else {
+            panic!("expected the form, got {:?}", p.screen)
+        };
+        let names: Vec<_> = fields.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["test", "file"]);
+
+        p.typing("parse_ok");
+        p.press(&[Event::Enter]);
+        p.typing("lib.rs");
+        assert_eq!(
+            p.press(&[Event::Enter]),
+            delivered(
+                "fix",
+                "\x1b[200~Fix parse_ok in lib.rs.\nThen run parse_ok.\x1b[201~"
+            )
+        );
+    }
+
+    #[test]
+    fn esc_backs_out_of_the_form_then_quits() {
+        let mut p = Picker::new(true);
+        p.typing("fix test");
+        p.press(&[Event::Enter]);
+        assert_eq!(p.press(&[Event::Esc]), Effect::None);
+        assert_eq!(p.screen, Screen::browse());
+        assert_eq!(p.press(&[Event::Esc]), Effect::Quit);
+    }
+
+    #[test]
+    fn raw_multi_line_text_waits_for_confirmation() {
+        let mut p = Picker::new(false);
+        p.typing("fix test");
+        p.press(&[Event::Enter]);
+        p.typing("t");
+        p.press(&[Event::Enter]);
+        p.typing("f");
+        assert_eq!(
+            p.press(&[Event::Enter]),
+            Effect::None,
+            "nothing is sent before confirming"
+        );
+        assert!(matches!(p.screen, Screen::Confirm { .. }));
+        assert_eq!(
+            p.press(&[Event::Char('y')]),
+            delivered("fix", "Fix t in f.\rThen run t.")
+        );
+
+        let mut p = Picker::new(false);
+        p.typing("fix test");
+        p.press(&[Event::Enter, Event::Enter, Event::Enter]);
+        assert_eq!(p.press(&[Event::Esc]), Effect::None);
+        assert_eq!(p.screen, Screen::browse());
+    }
+
+    #[test]
+    fn arrows_move_the_selection_within_the_list() {
+        let mut p = Picker::new(true);
+        p.press(&[Event::Down, Event::Down, Event::Down, Event::Down]);
+        assert_eq!(
+            p.screen,
+            Screen::Browse {
+                query: String::new(),
+                selected: 2
+            }
+        );
+        p.press(&[Event::Up, Event::Up, Event::Up]);
+        assert_eq!(
+            p.screen,
+            Screen::Browse {
+                query: String::new(),
+                selected: 0
+            }
+        );
+    }
+
+    #[test]
+    fn edit_and_new_ask_the_loop_to_open_the_editor() {
+        let mut p = Picker::new(true);
+        assert_eq!(
+            p.press(&[Event::Edit]),
+            Effect::OpenEditor("review".parse().unwrap())
+        );
+        assert_eq!(p.press(&[Event::New]), Effect::NewPrompt);
+    }
+
+    #[test]
+    fn nothing_matches_so_enter_does_nothing() {
+        let mut p = Picker::new(true);
+        p.typing("zzzz");
+        assert_eq!(p.press(&[Event::Enter]), Effect::None);
+    }
+}

@@ -1,0 +1,224 @@
+//! Drawing the picker. Reads the screen; decides nothing.
+
+use super::state::{Context, Screen, visible};
+use crate::prompts::model::Prompt;
+use crate::prompts::template::{Segment, Var};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
+
+pub fn draw(frame: &mut Frame, screen: &Screen, cx: &Context, warning: Option<&str>) {
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+    frame.render_widget(header_line(cx), header);
+    match screen {
+        Screen::Browse { query, selected } => browse(frame, body, query, *selected, cx),
+        Screen::Fill {
+            prompt,
+            fields,
+            focus,
+            ..
+        } => {
+            if let Some(prompt) = cx.lib.get(prompt) {
+                fill(frame, body, prompt, fields, *focus, cx);
+            }
+        }
+        Screen::Confirm { keys, .. } => confirm(frame, body, keys),
+    }
+    let help = match (warning, screen) {
+        (Some(w), _) => Line::from(w.to_owned()).fg(Color::Yellow),
+        (None, Screen::Browse { .. }) => {
+            hint("enter paste · ⇧enter/^s paste+submit · 1-9 pinned · ^e edit · ^n new · esc quit")
+        }
+        (None, Screen::Fill { .. }) => {
+            hint("tab next field · enter next/paste · ⇧enter/^s paste+submit · esc back")
+        }
+        (None, Screen::Confirm { .. }) => hint("y/enter paste anyway · n/esc back"),
+    };
+    frame.render_widget(help, footer);
+}
+
+fn hint(text: &str) -> Line<'static> {
+    Line::from(text.to_owned()).fg(Color::DarkGray)
+}
+
+fn header_line(cx: &Context) -> Line<'static> {
+    let cwd = cx
+        .target
+        .cwd
+        .as_ref()
+        .map(|c| tilde(&c.display().to_string()))
+        .unwrap_or_default();
+    Line::from(vec![
+        Span::styled(
+            " HemLock prompts ",
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("→ {} ", cx.target.app.label()),
+            Style::new().fg(Color::Cyan),
+        ),
+        Span::styled(cwd, Style::new().fg(Color::DarkGray)),
+    ])
+}
+
+fn tilde(path: &str) -> String {
+    match std::env::home_dir().map(|h| h.display().to_string()) {
+        Some(home) if path.starts_with(&home) => format!("~{}", &path[home.len()..]),
+        _ => path.to_owned(),
+    }
+}
+
+fn browse(frame: &mut Frame, area: Rect, query: &str, selected: usize, cx: &Context) {
+    let [search, rest] = Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).areas(area);
+    frame.render_widget(
+        Paragraph::new(format!("> {query}")).block(Block::bordered()),
+        search,
+    );
+    frame.set_cursor_position((search.x + 3 + query.chars().count() as u16, search.y + 1));
+
+    let shown = visible(query, cx);
+    let [list_area, preview_area] =
+        Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(rest);
+    let items: Vec<ListItem> = shown
+        .iter()
+        .map(|p| {
+            let slot = p.pinned.map_or("  ".to_owned(), |n| format!("{n} "));
+            ListItem::new(Line::from(vec![
+                Span::raw(slot).fg(Color::DarkGray),
+                Span::raw(p.title.clone()),
+            ]))
+        })
+        .collect();
+    let empty = items.is_empty();
+    let list = List::new(items)
+        .block(Block::bordered())
+        .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+    let mut state = ListState::default()
+        .with_selected((!empty).then_some(selected.min(shown.len().saturating_sub(1))));
+    frame.render_stateful_widget(list, list_area, &mut state);
+
+    let preview = match state.selected().and_then(|i| shown.get(i)) {
+        Some(prompt) => preview_text(prompt, &[], cx),
+        None if cx.lib.prompts.is_empty() => Text::from("No prompts yet. Press ^n to write one."),
+        None => Text::from("Nothing matches."),
+    };
+    frame.render_widget(
+        Paragraph::new(preview)
+            .wrap(Wrap { trim: false })
+            .block(Block::bordered()),
+        preview_area,
+    );
+}
+
+fn fill(
+    frame: &mut Frame,
+    area: Rect,
+    prompt: &Prompt,
+    fields: &[(String, String)],
+    focus: usize,
+    cx: &Context,
+) {
+    let [form, preview] = Layout::vertical([
+        Constraint::Length(fields.len() as u16 + 2),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+    let width = fields
+        .iter()
+        .map(|(n, _)| n.chars().count())
+        .max()
+        .unwrap_or(0);
+    let lines: Vec<Line> = fields
+        .iter()
+        .enumerate()
+        .map(|(i, (name, value))| {
+            let style = if i == focus {
+                Style::new().fg(Color::Yellow)
+            } else {
+                Style::new()
+            };
+            Line::from(vec![
+                Span::styled(format!("{name:>width$}: "), style),
+                Span::raw(value.clone()),
+            ])
+        })
+        .collect();
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(prompt.title.clone())),
+        form,
+    );
+    let value = &fields[focus].1;
+    frame.set_cursor_position((
+        form.x + 1 + width as u16 + 2 + value.chars().count() as u16,
+        form.y + 1 + focus as u16,
+    ));
+    frame.render_widget(
+        Paragraph::new(preview_text(prompt, fields, cx))
+            .wrap(Wrap { trim: false })
+            .block(Block::bordered()),
+        preview,
+    );
+}
+
+fn confirm(frame: &mut Frame, area: Rect, keys: &str) {
+    let lines = keys.matches('\r').count() + 1;
+    let text = Text::from(vec![
+        Line::from("This pane isn't in bracketed-paste mode.").bold(),
+        Line::from(""),
+        Line::from(format!(
+            "Its program would take each of the {lines} lines as typed, and a shell runs each one as it lands."
+        )),
+        Line::from("Paste anyway?"),
+    ]);
+    frame.render_widget(
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .block(Block::bordered()),
+        area,
+    );
+}
+
+/// The prompt's body with builtins shown as their values and user variables
+/// as typed so far, each highlighted.
+fn preview_text(prompt: &Prompt, fields: &[(String, String)], cx: &Context) -> Text<'static> {
+    let mut lines = vec![Line::default()];
+    let mut push = |text: &str, style: Style| {
+        for (i, part) in text.split('\n').enumerate() {
+            if i > 0 {
+                lines.push(Line::default());
+            }
+            if !part.is_empty() {
+                lines
+                    .last_mut()
+                    .expect("starts with a line")
+                    .push_span(Span::styled(part.to_owned(), style));
+            }
+        }
+    };
+    for segment in prompt.body.segments() {
+        match segment {
+            Segment::Text(text) => push(text, Style::new()),
+            Segment::Var(Var::Builtin(b)) => push(
+                cx.builtins.get(b).map_or("", String::as_str),
+                Style::new().fg(Color::Cyan),
+            ),
+            Segment::Var(Var::User(name)) => match fields.iter().find(|(n, _)| n == name) {
+                Some((_, value)) if !value.is_empty() => {
+                    push(value, Style::new().fg(Color::Yellow))
+                }
+                _ => push(
+                    &format!("{{{{{name}}}}}"),
+                    Style::new().fg(Color::Yellow).add_modifier(Modifier::DIM),
+                ),
+            },
+        }
+    }
+    Text::from(lines)
+}

@@ -62,7 +62,7 @@ impl Library {
             let loaded = stem
                 .parse::<PromptId>()
                 .map_err(anyhow::Error::msg)
-                .and_then(|id| Ok(parse_prompt(id, &fs::read_to_string(&path)?)?));
+                .and_then(|id| parse_prompt(id, &fs::read_to_string(&path)?));
             match loaded {
                 Ok(prompt) => prompts.push(prompt),
                 Err(e) => warnings.push(format!("skipped {}: {e:#}", path.display())),
@@ -104,7 +104,10 @@ pub fn parse_prompt(id: PromptId, text: &str) -> Result<Prompt> {
         bail!("pinned must be 1 to 9, not {slot}");
     }
     Ok(Prompt {
-        title: front.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| id.to_string()),
+        title: front
+            .title
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| id.to_string()),
         id,
         tags: front.tags,
         apps: front.apps.iter().map(|a| App::named(a)).collect(),
@@ -135,10 +138,16 @@ pub fn record_use(dirs: &Dirs, id: &PromptId, now: i64) -> Result<()> {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    let entry = usage.0.entry(id.to_string()).or_insert(Use { count: 0, last_used: now });
+    let entry = usage.0.entry(id.to_string()).or_insert(Use {
+        count: 0,
+        last_used: now,
+    });
     entry.count += 1;
     entry.last_used = now;
-    write_atomic(&dirs.usage_file, serde_json::to_string_pretty(&usage)?.as_bytes())
+    write_atomic(
+        &dirs.usage_file,
+        serde_json::to_string_pretty(&usage)?.as_bytes(),
+    )
 }
 
 const NEW_PROMPT: &str = "---
@@ -279,16 +288,24 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(lib.prompts.len(), 3);
         let uses_location = lib.prompts.iter().any(|p| {
-            p.body.builtins().any(|b| b == Builtin::Cwd) && p.body.builtins().any(|b| b == Builtin::Branch)
+            p.body.builtins().any(|b| b == Builtin::Cwd)
+                && p.body.builtins().any(|b| b == Builtin::Branch)
         });
         assert!(uses_location, "a seed uses the cwd and branch builtins");
-        assert!(lib.prompts.iter().any(|p| !user_vars(&p.body).is_empty()), "a seed has a user variable");
+        assert!(
+            lib.prompts.iter().any(|p| !user_vars(&p.body).is_empty()),
+            "a seed has a user variable"
+        );
 
         remove(&dirs, &id("recent-commits")).unwrap();
         fs::write(dirs.prompts.join("broken.md"), "---\npinned: 0\n---\nx").unwrap();
         let (lib, warnings) = Library::load(&dirs).unwrap();
         assert_eq!(lib.prompts.len(), 2, "removed prompts aren't re-seeded");
-        assert_eq!(warnings.len(), 1, "the broken file is reported: {warnings:?}");
+        assert_eq!(
+            warnings.len(),
+            1,
+            "the broken file is reported: {warnings:?}"
+        );
     }
 
     #[test]

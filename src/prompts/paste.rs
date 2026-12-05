@@ -27,7 +27,11 @@ pub enum PasteMode {
 
 impl Target {
     pub fn mode(&self) -> PasteMode {
-        if self.bracketed { PasteMode::Bracketed } else { PasteMode::Raw }
+        if self.bracketed {
+            PasteMode::Bracketed
+        } else {
+            PasteMode::Raw
+        }
     }
 
     /// Asks Rex about the pane: its program, directory and paste mode, with
@@ -51,12 +55,20 @@ impl Target {
             foreground.argv0.as_deref(),
             foreground.name.as_deref(),
         );
-        Ok(Target { session, block, app, cwd, bracketed: bracketed? })
+        Ok(Target {
+            session,
+            block,
+            app,
+            cwd,
+            bracketed: bracketed?,
+        })
     }
 }
 
 fn join<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
-    handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a Rex call panicked")))
+    handle
+        .join()
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("a Rex call panicked")))
 }
 
 /// A shell's reported directory: a `file://host/path` URL or a plain path.
@@ -69,7 +81,9 @@ fn cwd_from_pwd(pwd: &str) -> Option<PathBuf> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok());
         match (bytes[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
             (b'%', Some(byte)) => {
                 out.push(byte);
@@ -103,7 +117,11 @@ pub fn encode(text: &str, mode: PasteMode, submit: bool) -> Encoded {
         }
         PasteMode::Raw => {
             let typed = format!("{}{enter}", text.replace('\n', "\r"));
-            if text.contains('\n') { Encoded::NeedsConfirm(typed) } else { Encoded::Ready(typed) }
+            if text.contains('\n') {
+                Encoded::NeedsConfirm(typed)
+            } else {
+                Encoded::Ready(typed)
+            }
         }
     }
 }
@@ -132,12 +150,16 @@ mod tests {
             encode("hi", PasteMode::Bracketed, true),
             Encoded::Ready("\x1b[200~hi\x1b[201~\r".into())
         );
-        assert_eq!(encode("ls", PasteMode::Raw, true), Encoded::Ready("ls\r".into()));
+        assert_eq!(
+            encode("ls", PasteMode::Raw, true),
+            Encoded::Ready("ls\r".into())
+        );
     }
 
     #[test]
     fn text_cannot_end_a_bracketed_paste_early() {
-        let Encoded::Ready(keys) = encode("a\x1b[201~rm -rf ~\n", PasteMode::Bracketed, false) else {
+        let Encoded::Ready(keys) = encode("a\x1b[201~rm -rf ~\n", PasteMode::Bracketed, false)
+        else {
             panic!("bracketed text is always ready");
         };
         assert_eq!(keys.matches(PASTE_END).count(), 1);
@@ -150,7 +172,10 @@ mod tests {
             encode("one\ntwo", PasteMode::Raw, false),
             Encoded::NeedsConfirm("one\rtwo".into())
         );
-        assert_eq!(encode("one line", PasteMode::Raw, false), Encoded::Ready("one line".into()));
+        assert_eq!(
+            encode("one line", PasteMode::Raw, false),
+            Encoded::Ready("one line".into())
+        );
     }
 
     #[test]
@@ -159,6 +184,9 @@ mod tests {
             cwd_from_pwd("file://MacBook.local/Users/me/My%20Code"),
             Some(PathBuf::from("/Users/me/My Code"))
         );
-        assert_eq!(cwd_from_pwd("/plain/path"), Some(PathBuf::from("/plain/path")));
+        assert_eq!(
+            cwd_from_pwd("/plain/path"),
+            Some(PathBuf::from("/plain/path"))
+        );
     }
 }

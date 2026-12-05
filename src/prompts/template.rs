@@ -60,8 +60,10 @@ impl Template {
             let var = after.find("}}").and_then(|close| {
                 let name = after[..close].trim();
                 let valid = !name.is_empty()
-                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-                valid.then(|| (name, close))
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                valid.then_some((name, close))
             });
             match var {
                 Some((name, close)) => {
@@ -123,7 +125,10 @@ pub fn render(t: &Template, b: &Bindings) -> String {
                 out.push_str(b.builtins.get(builtin).map_or("", String::as_str))
             }
             Segment::Var(Var::User(name)) => out.push_str(
-                b.user.iter().find(|(n, _)| n == name).map_or("", |(_, v)| v.as_str()),
+                b.user
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map_or("", |(_, v)| v.as_str()),
             ),
         }
     }
@@ -136,9 +141,17 @@ mod tests {
 
     fn render_with(source: &str, builtins: &[(Builtin, &str)], user: &[(&str, &str)]) -> String {
         let builtins: Builtins = builtins.iter().map(|(b, v)| (*b, v.to_string())).collect();
-        let user: Vec<(String, String)> =
-            user.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
-        render(&Template::parse(source), &Bindings { builtins: &builtins, user: &user })
+        let user: Vec<(String, String)> = user
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect();
+        render(
+            &Template::parse(source),
+            &Bindings {
+                builtins: &builtins,
+                user: &user,
+            },
+        )
     }
 
     #[test]
@@ -146,7 +159,11 @@ mod tests {
         assert_eq!(
             render_with(
                 "Review {{branch}} in {{ cwd }} on {{date}}: {{focus}}",
-                &[(Builtin::Branch, "main"), (Builtin::Cwd, "/src"), (Builtin::Date, "2026-12-05")],
+                &[
+                    (Builtin::Branch, "main"),
+                    (Builtin::Cwd, "/src"),
+                    (Builtin::Date, "2026-12-05")
+                ],
                 &[("focus", "the parser")],
             ),
             "Review main in /src on 2026-12-05: the parser"
@@ -179,6 +196,9 @@ mod tests {
     #[test]
     fn reports_which_builtins_it_needs() {
         let t = Template::parse("{{date}} {{x}} {{cwd}}");
-        assert_eq!(t.builtins().collect::<Vec<_>>(), [Builtin::Date, Builtin::Cwd]);
+        assert_eq!(
+            t.builtins().collect::<Vec<_>>(),
+            [Builtin::Date, Builtin::Cwd]
+        );
     }
 }

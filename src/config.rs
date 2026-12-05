@@ -112,7 +112,11 @@ pub fn plan(features: &[Feature], config: &Config) -> Result<Plan> {
                 },
             })
             .collect();
-        planned.push(PlannedFeature { id: feature.id, title: feature.title, actions });
+        planned.push(PlannedFeature {
+            id: feature.id,
+            title: feature.title,
+            actions,
+        });
     }
     Ok(Plan { features: planned })
 }
@@ -127,13 +131,23 @@ mod tests {
         title: "Demo",
         lua: "",
         actions: &[
-            ActionSpec { name: "open", default_key: Some("cmd+'") },
-            ActionSpec { name: "paste", default_key: None },
+            ActionSpec {
+                name: "open",
+                default_key: Some("cmd+'"),
+            },
+            ActionSpec {
+                name: "paste",
+                default_key: None,
+            },
         ],
     };
 
     fn keys_of(plan: &Plan) -> Vec<(String, Option<String>)> {
-        plan.features[0].actions.iter().map(|a| (a.action.clone(), a.key.clone())).collect()
+        plan.features[0]
+            .actions
+            .iter()
+            .map(|a| (a.action.clone(), a.key.clone()))
+            .collect()
     }
 
     #[test]
@@ -150,10 +164,9 @@ mod tests {
 
     #[test]
     fn config_rebinds_unbinds_and_disables() {
-        let config = Config::parse(
-            "[features.demo]\nkeys = { open = \"\", paste = \"cmd+shift+v\" }\n",
-        )
-        .unwrap();
+        let config =
+            Config::parse("[features.demo]\nkeys = { open = \"\", paste = \"cmd+shift+v\" }\n")
+                .unwrap();
         let plan = plan(&[DEMO], &config).unwrap();
         assert_eq!(
             keys_of(&plan),

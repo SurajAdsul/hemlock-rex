@@ -56,7 +56,11 @@ pub fn rex_init_lua() -> Result<PathBuf> {
     ))
 }
 
-fn resolve_rex_init_lua(rex_config: Option<OsString>, xdg: Option<OsString>, home: &Path) -> PathBuf {
+fn resolve_rex_init_lua(
+    rex_config: Option<OsString>,
+    xdg: Option<OsString>,
+    home: &Path,
+) -> PathBuf {
     if let Some(path) = non_empty(rex_config) {
         return PathBuf::from(path);
     }
@@ -83,7 +87,10 @@ pub fn invoked_binary() -> Result<PathBuf> {
 
 fn absolute_lexically(cwd: &Path, path: &Path) -> PathBuf {
     let joined = cwd.join(path);
-    joined.components().filter(|c| *c != Component::CurDir).collect()
+    joined
+        .components()
+        .filter(|c| *c != Component::CurDir)
+        .collect()
 }
 
 /// The first executable called `name` on `PATH`, not canonicalized.
@@ -104,7 +111,9 @@ pub fn is_executable(path: &Path) -> bool {
 /// A symlink at `path` is followed, so a dotfiles link stays a link.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    let dir = path.parent().context("a file path has a parent directory")?;
+    let dir = path
+        .parent()
+        .context("a file path has a parent directory")?;
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let name = path.file_name().context("a file path has a name")?;
     let mut tmp_name = OsString::from(".");
@@ -162,7 +171,12 @@ mod tests {
 
         write_atomic(&link, b"new").unwrap();
 
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(fs::read_to_string(&real).unwrap(), "new");
     }
 }

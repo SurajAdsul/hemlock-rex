@@ -36,7 +36,11 @@ pub fn run(cmd: Cmd) -> Result<()> {
             let init = rex_init_lua()?;
             let bin = invoked_binary()?;
             let dir = install::install(&init, &bin)?;
-            println!("Installed HemLock into {} (plugin in {}).", init.display(), dir.display());
+            println!(
+                "Installed HemLock into {} (plugin in {}).",
+                init.display(),
+                dir.display()
+            );
             reload(no_reload)
         }
         Cmd::Uninstall { no_reload } => {
@@ -54,7 +58,11 @@ pub fn run(cmd: Cmd) -> Result<()> {
                 for feature in &plan.features {
                     println!("{} ({})", feature.title, feature.id);
                     for action in &feature.actions {
-                        println!("  {:<28} {}", action.action, action.key.as_deref().unwrap_or("-"));
+                        println!(
+                            "  {:<28} {}",
+                            action.action,
+                            action.key.as_deref().unwrap_or("-")
+                        );
                     }
                 }
             }

@@ -16,7 +16,10 @@ const LOADER: &str = include_str!("../../lua/init.lua");
 
 /// `<dir of init.lua>/plugins/hemlock`.
 pub fn plugin_dir(init_lua: &Path) -> PathBuf {
-    init_lua.parent().unwrap_or(Path::new(".")).join("plugins/hemlock")
+    init_lua
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("plugins/hemlock")
 }
 
 /// Writes the plugin files and splices the managed block into `init_lua`.
@@ -41,7 +44,8 @@ pub fn install(init_lua: &Path, bin: &Path) -> Result<PathBuf> {
 
     let config = read_or_empty(init_lua)?;
     let block = managed_block(&dir, bin);
-    let spliced = splice(&config, &block).with_context(|| format!("updating {}", init_lua.display()))?;
+    let spliced =
+        splice(&config, &block).with_context(|| format!("updating {}", init_lua.display()))?;
     if spliced != config {
         write_atomic(init_lua, spliced.as_bytes())?;
     }
@@ -103,12 +107,19 @@ fn lua_string(s: &str) -> String {
 /// Where the managed block sits, as a range of line indices, if it's there.
 fn find_block(lines: &[&str]) -> Result<Option<(usize, usize)>> {
     let marks = |marker: &str| -> Vec<usize> {
-        lines.iter().enumerate().filter(|(_, l)| l.trim() == marker).map(|(i, _)| i).collect()
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.trim() == marker)
+            .map(|(i, _)| i)
+            .collect()
     };
     match (marks(BEGIN).as_slice(), marks(END).as_slice()) {
         ([], []) => Ok(None),
         ([begin], [end]) if begin < end => Ok(Some((*begin, *end))),
-        _ => bail!("its `{BEGIN}` block is broken (a marker is missing or repeated); fix it by hand"),
+        _ => {
+            bail!("its `{BEGIN}` block is broken (a marker is missing or repeated); fix it by hand")
+        }
     }
 }
 
@@ -116,9 +127,12 @@ fn find_block(lines: &[&str]) -> Result<Option<(usize, usize)>> {
 pub fn splice(config: &str, block: &str) -> Result<String> {
     let lines: Vec<&str> = config.split_inclusive('\n').collect();
     match find_block(&lines)? {
-        Some((begin, end)) => {
-            Ok([lines[..begin].concat(), block.to_owned(), lines[end + 1..].concat()].concat())
-        }
+        Some((begin, end)) => Ok([
+            lines[..begin].concat(),
+            block.to_owned(),
+            lines[end + 1..].concat(),
+        ]
+        .concat()),
         None if config.is_empty() => Ok(block.to_owned()),
         None => {
             let newline = if config.ends_with('\n') { "" } else { "\n" };
@@ -178,7 +192,10 @@ mod tests {
     #[test]
     fn a_block_in_the_middle_keeps_its_neighbours() {
         let config = format!("a\n{}b\n", block("/bin/a"));
-        assert_eq!(splice(&config, &block("/bin/b")).unwrap(), format!("a\n{}b\n", block("/bin/b")));
+        assert_eq!(
+            splice(&config, &block("/bin/b")).unwrap(),
+            format!("a\n{}b\n", block("/bin/b"))
+        );
         assert_eq!(strip(&config).unwrap(), "a\nb\n");
     }
 
@@ -191,7 +208,10 @@ mod tests {
 
     #[test]
     fn paths_are_quoted_for_lua() {
-        let b = managed_block(Path::new("/Users/a \"b\"/plugins/hemlock"), Path::new("/x\\y"));
+        let b = managed_block(
+            Path::new("/Users/a \"b\"/plugins/hemlock"),
+            Path::new("/x\\y"),
+        );
         assert!(b.contains(r#"dofile("/Users/a \"b\"/plugins/hemlock/init.lua")"#));
         assert!(b.contains(r#"bin = "/x\\y""#));
     }
@@ -211,8 +231,10 @@ mod tests {
 
         let config = fs::read_to_string(&init).unwrap();
         assert_eq!(config.matches(BEGIN).count(), 1);
-        let mut files: Vec<_> =
-            fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let mut files: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
         files.sort();
         assert_eq!(files, ["init.lua", "prompts.lua"]);
 

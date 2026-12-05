@@ -17,11 +17,14 @@ impl FromStr for PromptId {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let valid = !s.is_empty()
-            && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+            && s.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
         if valid {
             Ok(PromptId(s.to_owned()))
         } else {
-            Err(format!("{s:?} isn't a prompt id: use lowercase letters, digits, - and _"))
+            Err(format!(
+                "{s:?} isn't a prompt id: use lowercase letters, digits, - and _"
+            ))
         }
     }
 }
@@ -55,7 +58,9 @@ pub enum App {
     Other(String),
 }
 
-const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh"];
+const SHELLS: &[&str] = &[
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh",
+];
 
 impl App {
     /// From a name in frontmatter, or a process's label.
@@ -100,20 +105,36 @@ mod tests {
     fn prompt_ids_are_safe_file_stems() {
         assert!("fix-test_2".parse::<PromptId>().is_ok());
         for bad in ["", "../x", "a/b", "Caps", "has space", "x.md"] {
-            assert!(bad.parse::<PromptId>().is_err(), "{bad:?} should be refused");
+            assert!(
+                bad.parse::<PromptId>().is_err(),
+                "{bad:?} should be refused"
+            );
         }
     }
 
     #[test]
     fn recognises_apps_the_way_rex_reports_them() {
         // Claude Code: argv0 "claude", executable named after its version.
-        assert_eq!(App::from_process(None, Some("claude"), Some("2.1.337")), App::Claude);
-        assert_eq!(App::from_process(None, Some("-zsh"), Some("zsh")), App::Shell);
         assert_eq!(
-            App::from_process(Some("/opt/lib/codex/bin/codex.js"), Some("node"), Some("node")),
+            App::from_process(None, Some("claude"), Some("2.1.337")),
+            App::Claude
+        );
+        assert_eq!(
+            App::from_process(None, Some("-zsh"), Some("zsh")),
+            App::Shell
+        );
+        assert_eq!(
+            App::from_process(
+                Some("/opt/lib/codex/bin/codex.js"),
+                Some("node"),
+                Some("node")
+            ),
             App::Codex
         );
-        assert_eq!(App::from_process(None, Some("vim"), None), App::Other("vim".into()));
+        assert_eq!(
+            App::from_process(None, Some("vim"), None),
+            App::Other("vim".into())
+        );
         assert_eq!(App::named("Claude"), App::Claude);
     }
 }

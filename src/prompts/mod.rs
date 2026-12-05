@@ -2,17 +2,24 @@
 
 pub mod model;
 pub mod paste;
+pub mod picker;
 pub mod rank;
 pub mod store;
 pub mod template;
 pub mod vars;
 
 use crate::features::{ActionSpec, Feature};
-use crate::paths::Dirs;
+use crate::paths::{Dirs, invoked_binary};
+use crate::rex::client::Rex;
+use crate::rex::ids::{BlockId, SessionId};
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use model::PromptId;
+use paste::Target;
+use picker::state::{Context as PickerContext, Effect, choose};
 use serde::Serialize;
+use serde_json::json;
+use std::io::BufRead;
 use std::path::Path;
 use store::Library;
 
@@ -21,13 +28,38 @@ pub const FEATURE: Feature = Feature {
     title: "Prompts",
     lua: include_str!("../../lua/prompts.lua"),
     actions: &[
-        ActionSpec { name: "open", default_key: Some("cmd+'") },
-        ActionSpec { name: "paste", default_key: None },
+        ActionSpec {
+            name: "open",
+            default_key: Some("cmd+'"),
+        },
+        ActionSpec {
+            name: "paste",
+            default_key: None,
+        },
     ],
 };
 
 #[derive(Subcommand)]
 pub enum Cmd {
+    /// Run the picker popup for a pane (Rex's ⌘' action runs this).
+    Pick {
+        #[arg(long)]
+        session: SessionId,
+        /// The pane to paste into.
+        #[arg(long)]
+        target: BlockId,
+        /// Open straight on this prompt's form.
+        #[arg(long)]
+        prompt: Option<PromptId>,
+    },
+    /// Paste a prompt into a pane; one with variables opens the picker's form.
+    Paste {
+        id: PromptId,
+        #[arg(long)]
+        session: SessionId,
+        #[arg(long)]
+        target: BlockId,
+    },
     /// List the prompts in the library.
     List {
         #[arg(long)]
@@ -46,6 +78,27 @@ pub enum Cmd {
 pub fn run(cmd: Cmd) -> Result<()> {
     let dirs = Dirs::from_env()?;
     match cmd {
+        Cmd::Pick {
+            session,
+            target,
+            prompt,
+        } => {
+            let result = Rex::locate().and_then(|rex| {
+                let target = Target::probe(&rex, session, target)?;
+                picker::run::pick(target, rex, prompt)
+            });
+            if let Err(err) = &result {
+                // The popup closes when this exits; keep the reason on screen.
+                eprintln!("hemlock: {err:#}\n\nPress enter to close.");
+                let _ = std::io::stdin().lock().read_line(&mut String::new());
+            }
+            result
+        }
+        Cmd::Paste {
+            id,
+            session,
+            target,
+        } => paste(&dirs, id, session, target),
         Cmd::List { json } => list(&dirs, json),
         Cmd::New { id } => open_in_editor(&store::create(&dirs, id)?),
         Cmd::Edit { id } => {
@@ -61,6 +114,52 @@ pub fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Pastes without the picker when nothing needs asking; otherwise opens
+/// the picker on that prompt's form or confirmation.
+fn paste(dirs: &Dirs, id: PromptId, session: SessionId, block: BlockId) -> Result<()> {
+    let rex = Rex::locate()?;
+    let target = Target::probe(&rex, session, block)?;
+    let (lib, _) = Library::load(dirs)?;
+    let prompt = lib
+        .get(&id)
+        .with_context(|| format!("there's no prompt {id}"))?;
+    let builtins = vars::resolve(prompt.body.builtins(), target.cwd.as_deref());
+    let cx = PickerContext {
+        lib: &lib,
+        target: &target,
+        builtins: &builtins,
+        now: now(),
+    };
+    if let (_, Effect::Deliver { prompt, keys }) = choose(prompt, prompt.submit, &cx) {
+        paste::deliver(&rex, &target, &keys)?;
+        return store::record_use(dirs, &prompt, now());
+    }
+    let bin = invoked_binary()?.to_string_lossy().into_owned();
+    let command = [
+        bin.as_str(),
+        "prompts",
+        "pick",
+        "--session",
+        target.session.as_str(),
+        "--target",
+        target.block.as_str(),
+        "--prompt",
+        id.as_str(),
+    ];
+    rex.new_layer(
+        &target.session,
+        json!({
+            "bounds": picker::POPUP_BOUNDS,
+            "focus": true,
+            "layout": { "block": {
+                "flavor": "com.superlogical.terminal.shell",
+                "label": picker::POPUP_LABEL,
+                "options": { "shell": "none", "command": command },
+            }},
+        }),
+    )
 }
 
 #[derive(Serialize)]

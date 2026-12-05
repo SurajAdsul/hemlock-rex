@@ -34,12 +34,19 @@ fn clipboard() -> Option<String> {
     let readers: &[&[&str]] = if cfg!(target_os = "macos") {
         &[&["pbpaste"]]
     } else {
-        &[&["wl-paste", "--no-newline"], &["xclip", "-selection", "clipboard", "-o"], &["xsel", "--clipboard", "--output"]]
+        &[
+            &["wl-paste", "--no-newline"],
+            &["xclip", "-selection", "clipboard", "-o"],
+            &["xsel", "--clipboard", "--output"],
+        ]
     };
     readers.iter().find_map(|argv| {
         let out = Command::new(argv[0]).args(&argv[1..]).output().ok()?;
-        out.status.success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']).to_owned())
+        out.status.success().then(|| {
+            String::from_utf8_lossy(&out.stdout)
+                .trim_end_matches(['\r', '\n'])
+                .to_owned()
+        })
     })
 }
 
@@ -65,13 +72,23 @@ mod tests {
             .unwrap();
         assert!(init.status.success());
 
-        let values = resolve([Builtin::Cwd, Builtin::Branch, Builtin::Date], Some(repo.path()));
+        let values = resolve(
+            [Builtin::Cwd, Builtin::Branch, Builtin::Date],
+            Some(repo.path()),
+        );
 
         assert_eq!(values[&Builtin::Cwd], repo.path().display().to_string());
         assert_eq!(values[&Builtin::Branch], "feat/popup");
         let date = values[&Builtin::Date].as_bytes();
-        assert!(date.len() == 10 && date[4] == b'-' && date[7] == b'-', "{:?}", values[&Builtin::Date]);
-        assert!(!values.contains_key(&Builtin::Clipboard), "only what was asked for");
+        assert!(
+            date.len() == 10 && date[4] == b'-' && date[7] == b'-',
+            "{:?}",
+            values[&Builtin::Date]
+        );
+        assert!(
+            !values.contains_key(&Builtin::Clipboard),
+            "only what was asked for"
+        );
     }
 
     #[test]
