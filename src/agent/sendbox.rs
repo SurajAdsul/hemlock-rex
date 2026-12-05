@@ -311,6 +311,11 @@ impl Screen for SendBox {
         Vec::new()
     }
 
+    /// ⇧⌘A with the box already open keeps it as it is.
+    fn ask(&mut self) -> Option<Vec<Effect>> {
+        Some(Vec::new())
+    }
+
     fn poll(&mut self) -> Vec<Effect> {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {

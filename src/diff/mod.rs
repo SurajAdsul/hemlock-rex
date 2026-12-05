@@ -9,6 +9,7 @@ pub mod patch;
 pub mod render;
 pub mod screen;
 pub mod source;
+pub mod syntax;
 pub mod theme;
 pub mod watch;
 pub mod words;
@@ -125,6 +126,7 @@ pub enum Done {
 
 pub fn load(spec: &Spec, cwd: &Path) -> Result<Loaded> {
     let patch = source::load(spec, cwd)?;
+    syntax::warm(&patch.diff);
     let contents = blobs::load(&patch);
     Ok(Loaded { patch, contents })
 }

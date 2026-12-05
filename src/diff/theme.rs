@@ -77,6 +77,12 @@ impl Theme {
         }
     }
 
+    /// Whether line tints were worked out; without them changed lines are
+    /// told apart by their text colour.
+    pub fn has_tints(&self) -> bool {
+        self.tints.is_some()
+    }
+
     /// The colour of a changed line's marker and number.
     pub fn accent(kind: Kind) -> Color {
         match kind {

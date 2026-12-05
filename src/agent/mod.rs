@@ -30,10 +30,16 @@ pub const FEATURE: Feature = Feature {
     id: "agents",
     title: "Agents",
     lua: include_str!("../../lua/agent.lua"),
-    actions: &[ActionSpec {
-        name: "choose",
-        default_key: None,
-    }],
+    actions: &[
+        ActionSpec {
+            name: "choose",
+            default_key: None,
+        },
+        ActionSpec {
+            name: "ask",
+            default_key: Some("shift+cmd+a"),
+        },
+    ],
     checks: &[],
     menu: Some(MenuEntry {
         title: "Agents",
@@ -389,17 +395,19 @@ fn read_input(file: Option<&std::path::Path>) -> Result<String> {
 /// The text in a fence longer than any backtick run inside it, under a
 /// header saying what it is and where it came from.
 pub fn fenced(title: &str, origin: &Origin, body: &str) -> String {
-    let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let fence = "`".repeat((longest + 1).max(3));
     let mut header = format!("{title} (in {}", origin.cwd.display());
     if let Some(branch) = origin.repo.as_ref().and_then(|r| r.branch.as_deref()) {
         header.push_str(&format!(", on branch {branch}"));
     }
     header.push_str("):");
-    format!(
-        "{header}\n\n{fence}\n{}\n{fence}",
-        body.trim_end_matches('\n')
-    )
+    format!("{header}\n\n{}", fence(body))
+}
+
+/// `body` in a code fence longer than any run of backticks inside it.
+pub fn fence(body: &str) -> String {
+    let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat((longest + 1).max(3));
+    format!("{fence}\n{}\n{fence}", body.trim_end_matches('\n'))
 }
 
 #[cfg(test)]

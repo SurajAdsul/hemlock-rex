@@ -33,6 +33,11 @@ pub trait Screen {
     fn poll(&mut self) -> Vec<Effect> {
         Vec::new()
     }
+    /// A control request to ask an agent about what's selected (⇧⌘A);
+    /// `None` when this screen has nothing to ask about.
+    fn ask(&mut self) -> Option<Vec<Effect>> {
+        None
+    }
 }
 
 pub enum Effect {
@@ -44,10 +49,6 @@ pub enum Effect {
     },
     /// A message in the status bar for a few seconds.
     Say(String),
-    #[expect(
-        dead_code,
-        reason = "the Detail screen (phase 3) is pushed over the list"
-    )]
     Push(Box<dyn Screen>),
     /// Replaces the whole stack, as a control request does.
     Replace(Box<dyn Screen>),
@@ -139,6 +140,16 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
         app.say(format!("no control socket: {err:#}"));
     }
     let mut terminal = ratatui::try_init()?;
+    // The kitty keyboard protocol, where the terminal has it, tells
+    // ctrl+enter (ask) and shift+enter from enter.
+    let enhanced = ratatui::crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false)
+        && ratatui::crossterm::execute!(
+            std::io::stdout(),
+            event::PushKeyboardEnhancementFlags(
+                event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+            )
+        )
+        .is_ok();
     // Keys come through the channel too, so a finished job paints at once
     // instead of waiting out a poll for input.
     let input_tx = app.tx.clone();
@@ -156,6 +167,9 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
             Ok(())
         }
     });
+    if enhanced {
+        let _ = ratatui::crossterm::execute!(std::io::stdout(), event::PopKeyboardEnhancementFlags);
+    }
     ratatui::restore();
     drop(server);
     outcome
@@ -206,14 +220,24 @@ impl App {
                 .flat_map(|screen| screen.done(&done))
                 .collect(),
             Msg::Control(Incoming { request, reply }) => {
-                let Request::Open(args) = request;
-                match (self.env.open)(&args) {
-                    Ok(opened) => {
+                let answer = match request {
+                    Request::Open(args) => (self.env.open)(&args).map_err(|err| format!("{err:#}")),
+                    Request::Ask => {
+                        self.stack
+                            .last_mut()
+                            .and_then(|top| top.ask())
+                            .ok_or_else(|| {
+                                "this view has nothing to ask about; open hl diff".to_owned()
+                            })
+                    }
+                };
+                match answer {
+                    Ok(effects) => {
                         let _ = reply.send(Ok(()));
-                        opened
+                        effects
                     }
                     Err(err) => {
-                        let _ = reply.send(Err(format!("{err:#}")));
+                        let _ = reply.send(Err(err));
                         Vec::new()
                     }
                 }

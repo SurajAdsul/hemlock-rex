@@ -1,11 +1,17 @@
 -- HemLock agents: "HemLock: Choose Agent" opens `hl agents` in a popup, to
 -- pick the agent CLI that receives sends and asks. Run again to close it.
+-- ⇧⌘A tells the HemLock viewer in this tab (the focused pane, else
+-- another pane in the tab) to ask an agent about its line or selection.
 
 local M = {}
 
 local SHELL = "com.superlogical.terminal.shell"
 local LABEL = "hemlock:agents"
 local BOUNDS = { 0.25, 0.2, 0.5, 0.5 }
+
+local function trim(text)
+  return (tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
 
 local function find_popup(session_id)
   local listed = rex.session.list_blocks{ session_id = session_id }
@@ -43,6 +49,28 @@ function M.setup(opts)
           layout = { block = { flavor = SHELL, label = LABEL, options = { command = { bin, "agents" } } } },
         }
         if err ~= nil then error("HemLock: couldn't open the agent picker: " .. tostring(err), 0) end
+      end,
+    },
+    ask = {
+      title = "HemLock: Ask Agent About Selection",
+      description = "Ask an agent about the line or selection in this tab's hl diff.",
+      keywords = "hemlock agent ask question selection line diff claude codex",
+      run = function(ctx)
+        if ctx.server ~= nil then
+          error("HemLock agents work in local sessions only (for now).", 0)
+        end
+        if ctx.session_id == nil or ctx.block_id == nil then
+          error("HemLock: open hl diff first, then ⇧⌘A asks about its line or selection.", 0)
+        end
+        local result, err = rex.exec(
+          { bin, "rex", "tell", ctx.block_id, "ask", "--session", ctx.session_id },
+          { timeout = 5 }
+        )
+        if result == nil then error("HemLock: couldn't run " .. tostring(bin) .. " (" .. tostring(err) .. ")", 0) end
+        if not result.ok then
+          local why = trim(result.stderr):gsub("^[Ee]rror:%s*", "")
+          error("HemLock: " .. (why ~= "" and why or "the viewer didn't answer"), 0)
+        end
       end,
     },
   }
