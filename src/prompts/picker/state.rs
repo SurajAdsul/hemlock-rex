@@ -369,7 +369,7 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prompts::model::App;
+    use crate::agent::clis::App;
     use crate::prompts::store::{Usage, parse_prompt};
     use crate::prompts::template::Builtin;
 
@@ -395,7 +395,7 @@ mod tests {
         Target {
             session: "session:s".parse().unwrap(),
             block: "block:b".parse().unwrap(),
-            app: App::Claude,
+            app: App::named("claude"),
             cwd: None,
             bracketed,
         }

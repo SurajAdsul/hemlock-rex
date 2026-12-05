@@ -1,3 +1,4 @@
+mod agent;
 mod clipboard;
 mod config;
 mod features;

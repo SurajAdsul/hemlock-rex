@@ -47,12 +47,8 @@ fn decide(placement: Placement, pane: Pane) -> Place {
     }
 }
 
-const SHELLS: &[&str] = &[
-    "zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish",
-];
-
 fn is_shell(process: &Process) -> bool {
-    SHELLS.contains(&process.name.as_str())
+    crate::agent::clis::is_shell(&process.name)
 }
 
 fn is_hemlock(process: &Process) -> bool {

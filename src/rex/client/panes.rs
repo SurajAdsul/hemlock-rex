@@ -77,32 +77,41 @@ pub struct ProgramStatus {
     pub msg: Option<String>,
 }
 
+/// The states Rex keeps for a program (OSC 7501).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProgramState {
     Idle,
     Working,
     Done,
-    Waiting,
-    Input,
-    Question,
-    Blocked,
+    /// Waiting on you, whatever for: never paste into it.
+    Blocked(Wait),
     Error,
     Other(String),
 }
 
+/// What a blocked program waits for, from the record's `kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    Permission,
+    Question,
+    Auth,
+    Unknown,
+}
+
 impl ProgramState {
-    /// Rex 1.0.1 reports a question as `blocked` with kind `question`.
     fn parse(state: &str, kind: Option<&str>) -> ProgramState {
-        match (state, kind) {
-            ("blocked", Some("question")) | ("question", _) => ProgramState::Question,
-            ("blocked", _) => ProgramState::Blocked,
-            ("idle", _) => ProgramState::Idle,
-            ("working", _) => ProgramState::Working,
-            ("done", _) => ProgramState::Done,
-            ("waiting", _) => ProgramState::Waiting,
-            ("input", _) => ProgramState::Input,
-            ("error", _) => ProgramState::Error,
-            (other, _) => ProgramState::Other(other.to_owned()),
+        match state {
+            "idle" => ProgramState::Idle,
+            "working" => ProgramState::Working,
+            "done" => ProgramState::Done,
+            "error" => ProgramState::Error,
+            "blocked" => ProgramState::Blocked(match kind {
+                Some("permission") => Wait::Permission,
+                Some("question") => Wait::Question,
+                Some("auth") => Wait::Auth,
+                _ => Wait::Unknown,
+            }),
+            other => ProgramState::Other(other.to_owned()),
         }
     }
 }
@@ -345,11 +354,11 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_question_reads_as_a_question() {
+    fn a_blocked_record_carries_what_it_waits_for() {
         let status = program_status_from(fixture("program_status.blocked"))
             .unwrap()
             .unwrap();
-        assert_eq!(status.state, ProgramState::Question);
+        assert_eq!(status.state, ProgramState::Blocked(Wait::Question));
         assert_eq!(status.app.as_deref(), Some("probe"));
     }
 
@@ -359,17 +368,24 @@ mod tests {
     }
 
     #[test]
-    fn every_state_rex_or_an_agent_reports_has_a_variant() {
+    fn every_state_rex_keeps_has_a_variant() {
         let cases = [
             ("idle", None, ProgramState::Idle),
             ("working", None, ProgramState::Working),
             ("done", None, ProgramState::Done),
-            ("waiting", None, ProgramState::Waiting),
-            ("input", None, ProgramState::Input),
-            ("question", None, ProgramState::Question),
-            ("blocked", Some("permission"), ProgramState::Blocked),
-            ("blocked", None, ProgramState::Blocked),
             ("error", None, ProgramState::Error),
+            (
+                "blocked",
+                Some("permission"),
+                ProgramState::Blocked(Wait::Permission),
+            ),
+            (
+                "blocked",
+                Some("question"),
+                ProgramState::Blocked(Wait::Question),
+            ),
+            ("blocked", Some("auth"), ProgramState::Blocked(Wait::Auth)),
+            ("blocked", None, ProgramState::Blocked(Wait::Unknown)),
             ("paused", None, ProgramState::Other("paused".into())),
         ];
         for (state, kind, want) in cases {

@@ -1,8 +1,9 @@
 //! The prompt library on disk: one Markdown file per prompt, with YAML
 //! frontmatter, and a usage file kept apart so prompt files stay clean.
 
-use super::model::{App, Prompt, PromptId};
+use super::model::{Prompt, PromptId};
 use super::template::Template;
+use crate::agent::clis::App;
 use crate::paths::{Dirs, write_atomic};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -373,7 +374,7 @@ mod tests {
         .unwrap();
         assert_eq!(p.title, "Fix it");
         assert_eq!(p.tags, ["a", "b"]);
-        assert_eq!(p.apps, [App::Claude, App::Shell]);
+        assert_eq!(p.apps, [App::named("claude"), App::Shell]);
         assert!(p.submit);
         assert_eq!(p.pinned, Some(3));
         assert_eq!(user_vars(&p.body), ["thing"]);

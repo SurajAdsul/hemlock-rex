@@ -1,9 +1,10 @@
 //! Ordering the library for the picker: what matches the search, then what
 //! suits the program in the pane, then what you use often and lately.
 
-use super::model::{App, Prompt};
+use super::model::Prompt;
 use super::store::{Library, Use};
 use super::template::Segment;
+use crate::agent::clis::App;
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::cmp::Reverse;
@@ -162,7 +163,7 @@ mod tests {
             &[],
         );
         assert_eq!(
-            ids(rank(&lib, "", &App::Claude, NOW)),
+            ids(rank(&lib, "", &App::named("claude"), NOW)),
             ["for-claude", "for-shell"]
         );
         assert_eq!(

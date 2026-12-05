@@ -2,8 +2,8 @@
 
 use super::client::Rex;
 use super::ids::{BlockId, SessionId};
+use crate::agent::clis::App;
 use crate::clipboard;
-use crate::prompts::model::App;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
