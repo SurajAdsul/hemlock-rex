@@ -242,9 +242,12 @@ impl SendBox {
             Stage::Gathering => Line::from(" finding agent panes…").fg(Color::DarkGray),
             Stage::Sending => Line::from(" sending…").fg(Color::DarkGray),
             Stage::Failed(err) => Line::from(format!(" {err}")).fg(Color::Red),
-            Stage::Done(outcome @ (Outcome::Waiting(..) | Outcome::Copied(_))) => {
-                warn(outcome.line())
-            }
+            Stage::Done(
+                outcome @ (Outcome::Waiting(..)
+                | Outcome::Gone(_)
+                | Outcome::Unsent(..)
+                | Outcome::Copied(_)),
+            ) => warn(outcome.line()),
             Stage::Done(outcome) => Line::from(format!(" {}", outcome.line())).fg(Color::Green),
             Stage::Ready => match self.choices.get(self.selected) {
                 None => Line::default(),

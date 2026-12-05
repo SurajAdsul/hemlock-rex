@@ -114,6 +114,11 @@ impl Target {
         };
         format!("{} in {} is {what}", self.name, self.whereabouts)
     }
+
+    /// `claude in tab 2 is no longer running`.
+    pub fn gone_line(&self) -> String {
+        format!("{} in {} is no longer running", self.name, self.whereabouts)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -3,7 +3,8 @@
 
 A fake agent is a small Python program that reports a status to Rex with OSC
 7501 (app=claude-code or app=codex; idle, or blocked with kind=permission,
-read from a state file it watches) and logs every byte it reads on stdin. No
+read from a state file it watches; "exit" quits it) and logs every byte it
+reads on stdin. No
 real agent runs: the `claude` that `hl` starts is a fake on a temp PATH.
 
 Session 1 (hemlock-e2e-agents): tab 1 holds the origin pane in repo A and a
@@ -42,10 +43,11 @@ PASTE_START, PASTE_END = b"\x1b[200~", b"\x1b[201~"
 failures = []
 
 FAKE_AGENT_SOURCE = r'''
-import os, select, sys, tty
+import os, select, sys, termios, tty
 app, state_file, log = sys.argv[1:4]
 os.write(1, f"fake {app} ready\r\n".encode())
 os.write(1, b"\x1b[?2004h")
+saved = termios.tcgetattr(0)
 tty.setraw(0)
 last = None
 with open(log, "ab", buffering=0) as out:
@@ -54,6 +56,10 @@ with open(log, "ab", buffering=0) as out:
             state = open(state_file).read().strip() or "idle"
         except OSError:
             state = "idle"
+        if state == "exit":
+            termios.tcsetattr(0, termios.TCSAFLUSH, saved)
+            os.write(1, b"\x1b[?2004l")
+            break
         if state != last:
             os.write(1, f"\x1b]7501;state={state}:app={app}\x1b\\".encode())
             last = state
@@ -197,6 +203,8 @@ def main():
         send_box(session, origin, a, b, a2)
         blocked(session, origin, a, b, a2)
         pinning(session, origin, a, b)
+        inert_paste(origin, a, a2)
+        agent_quits(session, origin, a, b)
         outside_rex(a, b)
         lua_action(session, origin)
         sessions.append(start_beside(a, b))
@@ -310,6 +318,57 @@ def pinning(session, origin, a, b):
           and (a.read(), b.read()) == before, (waiting.returncode, waiting.stderr))
     b.set("idle")
     b.wait_reported(session, "idle")
+
+
+def inert_paste(origin, *agents):
+    """Text with a nested paste-end marker and a C1 CSI arrives as plain text."""
+    before = [len(agent.read()) for agent in agents]
+    nested = "a\x1b[20\x1b[201~1~ b\u009b201~ c\rd"
+    out = hl(["send", "--yes", "--title", "t"], origin, stdin=nested + "\n")
+
+    def arrived():
+        new = b"".join(agent.read()[n:] for agent, n in zip(agents, before))
+        return new.endswith(PASTE_END + b"\r") and new
+    got = wait_for(arrived)
+    check("a nested paste-end marker arrives inert, inside one bracketed paste",
+          out.returncode == 0 and bool(got) and got.count(PASTE_END) == 1 and got.count(b"\x1b") == 2
+          and b"a[20[201~1~ b201~ c\nd" in got and b"\xc2\x9b" not in got, (out.stdout, out.stderr, got))
+
+
+def agent_quits(session, origin, a, b):
+    """A pane whose agent quits is back at a shell prompt, which would run
+    whatever is pasted: a pin to it is refused, and so is a send to it."""
+    x = Agent("x", "claude-code", REPO["A"])
+    x.block = split_right(session, origin, zsh_layout("x", REPO["A"]))
+    wait_for(lambda: screen(session, x.block).rstrip().endswith("e2e%"), 5)
+    pwned = os.path.join(TMP, "pwned")
+    command = f"touch {pwned}"
+    shown = screen(session, x.block)
+    shell = hl(["ask", "--title", "t", "--question", command], origin, stdin="p\n",
+               extra={"HEMLOCK_AGENT_PANE": x.block})
+    time.sleep(0.3)
+    check("a pin naming a plain shell pane is an error, with nothing typed into it",
+          shell.returncode == 1 and "runs no agent" in shell.stderr and screen(session, x.block) == shown
+          and not os.path.exists(pwned), (shell.returncode, shell.stderr, screen(session, x.block)[-300:]))
+
+    write(session, x.block, f"{sys.executable} {FAKE_AGENT} claude-code {x.state} {x.log}\r")
+    check("…the agent started in that shell reports its status", x.wait_reported(session, "idle"))
+    write(session, origin, f"printf 'z' | HEMLOCK_AGENT_PANE={x.block} hl ask --title quit.rs\r")
+    opened = wait_for(lambda: "(pinned)" in screen(session, origin), 10)
+    x.set("exit")
+    back = wait_for(lambda: screen(session, x.block).rstrip().endswith("e2e%"), 5)
+    for c in command:
+        write(session, origin, c)
+    write(session, origin, "\r")
+    said = wait_for(lambda: (s := screen(session, origin)) and "no longer running, so nothing was sent" in s and s, 5)
+    time.sleep(0.5)
+    check("an agent that quits while the box is open gets nothing, and its shell runs nothing",
+          bool(opened and back and said) and x.read() == b"" and not os.path.exists(pwned)
+          and command not in screen(session, x.block),
+          (screen(session, origin)[-300:], screen(session, x.block)[-300:], x.read()))
+    check("…and no other agent received it", command.encode() not in a.read() + b.read())
+    write(session, origin, "\x1b")
+    wait_for(lambda: screen(session, origin).rstrip().endswith("e2e%"), 5)
 
 
 def outside_rex(a, b):

@@ -359,7 +359,7 @@ fn deliver_once(
     };
     println!("{}", outcome.line());
     Ok(match outcome {
-        Outcome::Waiting(..) => ExitCode::FAILURE,
+        Outcome::Waiting(..) | Outcome::Gone(_) | Outcome::Unsent(..) => ExitCode::FAILURE,
         _ => ExitCode::SUCCESS,
     })
 }

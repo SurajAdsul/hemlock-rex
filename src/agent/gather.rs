@@ -194,52 +194,53 @@ fn session_candidates(
 }
 
 /// The agent running in a pane.
-struct Detected {
-    cli: &'static Cli,
+pub(super) struct Detected {
+    pub cli: &'static Cli,
     /// The agent process's directory.
-    cwd: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
     /// `None` when the CLI reports none, or the last one is stale.
-    status: Option<ProgramStatus>,
+    pub status: Option<ProgramStatus>,
 }
 
-/// Rex's own `app` comes first; for a CLI that doesn't report one, the
-/// foreground process and its parents up to the shell.
-fn detect(status: Option<ProgramStatus>, processes: &Processes) -> Option<Detected> {
-    let chain: Vec<_> = processes
-        .foreground
-        .iter()
-        .chain(processes.ancestors.iter())
-        .collect();
-    let status = status.filter(|s| {
-        s.owner
-            .is_none_or(|pid| chain.iter().any(|p| p.pid == Some(pid)))
+/// The agent running in one pane now, from fresh probes; `None` when the
+/// pane runs none.
+pub(super) fn agent_in(
+    rex: &Rex,
+    session: &SessionId,
+    block: &BlockId,
+) -> Result<Option<Detected>> {
+    let (status, processes) = std::thread::scope(|s| {
+        let status = s.spawn(|| rex.program_status(session, block));
+        let processes = s.spawn(|| rex.process(session, block));
+        (join(status), join(processes))
     });
-    if let Some(status) = status
+    Ok(detect(status?, &processes?))
+}
+
+/// The foreground process is the agent: the one that reported Rex's status
+/// (Rex's own `app`), or one that is an agent CLI by its name. Rex keeps a
+/// status after its program exits, and an agent can hand the terminal to an
+/// editor or a shell; either way a paste would land in something else, so
+/// an agent anywhere but the foreground doesn't count.
+fn detect(status: Option<ProgramStatus>, processes: &Processes) -> Option<Detected> {
+    let fg = processes.foreground.as_ref()?;
+    if let Some(status) = status.filter(|s| s.owner.is_some() && s.owner == fg.pid)
         && let Some(cli) = status.app.as_deref().and_then(clis::by_app)
     {
-        let owner = chain
-            .iter()
-            .find(|p| status.owner.is_some() && p.pid == status.owner)
-            .or(chain.first());
         return Some(Detected {
             cli,
-            cwd: owner.and_then(|p| p.cwd.clone()),
+            cwd: fg.cwd.clone(),
             status: Some(status),
         });
     }
-    chain
-        .iter()
-        .take_while(|p| !clis::is_shell(&p.name))
-        .find_map(|p| {
-            match App::from_process(p.script.as_deref(), p.argv0.as_deref(), Some(&p.name)) {
-                App::Agent(cli) => Some(Detected {
-                    cli,
-                    cwd: p.cwd.clone(),
-                    status: None,
-                }),
-                _ => None,
-            }
-        })
+    match App::from_process(fg.script.as_deref(), fg.argv0.as_deref(), Some(&fg.name)) {
+        App::Agent(cli) => Some(Detected {
+            cli,
+            cwd: fg.cwd.clone(),
+            status: None,
+        }),
+        _ => None,
+    }
 }
 
 /// Each directory's repo, found with one `git` run per directory, in
@@ -430,11 +431,8 @@ mod tests {
     #[test]
     fn detects_an_agent_by_its_reported_app_while_it_runs() {
         let running = Processes {
-            foreground: Some(process(20, "cargo", "cargo", "/w/web/sub")),
-            ancestors: vec![
-                process(10, "2.1.337", "claude", "/w/web"),
-                process(5, "zsh", "-zsh", "/w"),
-            ],
+            foreground: Some(process(10, "2.1.337", "claude", "/w/web")),
+            ancestors: vec![process(5, "zsh", "-zsh", "/w")],
             ..Processes::default()
         };
         assert_eq!(
@@ -453,16 +451,29 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_that_handed_the_terminal_to_another_program_is_not_detected() {
+        for (pid, name) in [(20, "vim"), (21, "bash")] {
+            let editing = Processes {
+                foreground: Some(process(pid, name, name, "/w/web")),
+                ancestors: vec![
+                    process(10, "2.1.337", "claude", "/w/web"),
+                    process(5, "zsh", "-zsh", "/w"),
+                ],
+                ..Processes::default()
+            };
+            assert_eq!(detected(Some(status("claude-code", 10)), &editing), None);
+            assert_eq!(detected(None, &editing), None);
+        }
+    }
+
+    #[test]
     fn a_cli_that_reports_nothing_is_found_by_its_process() {
         let aider = Processes {
-            foreground: Some(process(30, "git", "git", "/w/api")),
-            ancestors: vec![
-                Process {
-                    script: Some("/opt/bin/aider".into()),
-                    ..process(20, "Python", "python3", "/w/api")
-                },
-                process(5, "zsh", "-zsh", "/w"),
-            ],
+            foreground: Some(Process {
+                script: Some("/opt/bin/aider".into()),
+                ..process(20, "Python", "python3", "/w/api")
+            }),
+            ancestors: vec![process(5, "zsh", "-zsh", "/w")],
             ..Processes::default()
         };
         assert_eq!(
