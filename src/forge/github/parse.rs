@@ -16,6 +16,12 @@ struct Nodes<T> {
     nodes: Vec<T>,
 }
 
+impl<T> Default for Nodes<T> {
+    fn default() -> Nodes<T> {
+        Nodes { nodes: Vec::new() }
+    }
+}
+
 #[derive(Deserialize)]
 struct Login {
     login: String,
@@ -42,11 +48,18 @@ struct RawPr {
     deletions: u32,
     author: Option<Login>,
     repository: Repository,
+    /// The rest are missing from a quick listing.
+    #[serde(default)]
     mergeable: String,
+    #[serde(default)]
     review_decision: Option<String>,
+    #[serde(default)]
     viewer_latest_review: Option<State>,
+    #[serde(default)]
     assignees: Nodes<Login>,
+    #[serde(default)]
     review_threads: Nodes<Thread>,
+    #[serde(default)]
     commits: Nodes<CommitNode>,
 }
 
@@ -220,9 +233,9 @@ fn newest_first<T>(rows: &mut [T], updated: impl Fn(&T) -> jiff::Timestamp) {
     rows.sort_by_key(|r| std::cmp::Reverse(updated(r)));
 }
 
-/// The repo view: the repo's PRs and issues, plus open PRs whose review is
-/// requested from the viewer, which may be older than the first page.
-pub fn repo(data: &Value) -> Result<(Vec<PrRow>, Vec<IssueRow>)> {
+/// The repo view's PRs, plus open PRs whose review is requested from the
+/// viewer, which may be older than the first page.
+pub fn repo_prs(data: &Value) -> Result<Vec<PrRow>> {
     let viewer = viewer(data)?;
     let mut prs: Vec<PrRow> = nodes::<RawPr>(data, "/repository/pullRequests/nodes")?
         .into_iter()
@@ -247,17 +260,22 @@ pub fn repo(data: &Value) -> Result<(Vec<PrRow>, Vec<IssueRow>)> {
             }),
     );
     newest_first(&mut prs, |p| p.updated);
+    Ok(prs)
+}
+
+pub fn repo_issues(data: &Value) -> Result<Vec<IssueRow>> {
+    let viewer = viewer(data)?;
     let mut issues: Vec<IssueRow> = nodes::<RawIssue>(data, "/repository/issues/nodes")?
         .into_iter()
         .map(|i| i.into_row(&viewer))
         .collect::<Result<_>>()?;
     newest_first(&mut issues, |i| i.updated);
-    Ok((prs, issues))
+    Ok(issues)
 }
 
-/// The queue view: one search per kind of involvement, merged so each PR
-/// appears once with every search it matched.
-pub fn queue(data: &Value) -> Result<(Vec<PrRow>, Vec<IssueRow>)> {
+/// The queue view's PRs: one search per kind of involvement, merged so each
+/// PR appears once with every search it matched.
+pub fn queue_prs(data: &Value) -> Result<Vec<PrRow>> {
     let viewer = viewer(data)?;
     let mut prs: BTreeMap<ItemRef, PrRow> = BTreeMap::new();
     for alias in QUEUE_PRS {
@@ -273,6 +291,13 @@ pub fn queue(data: &Value) -> Result<(Vec<PrRow>, Vec<IssueRow>)> {
             }
         }
     }
+    let mut prs: Vec<PrRow> = prs.into_values().collect();
+    newest_first(&mut prs, |p| p.updated);
+    Ok(prs)
+}
+
+pub fn queue_issues(data: &Value) -> Result<Vec<IssueRow>> {
+    let viewer = viewer(data)?;
     let mut issues: BTreeMap<ItemRef, IssueRow> = BTreeMap::new();
     for alias in QUEUE_ISSUES {
         for raw in nodes::<RawIssue>(data, &format!("/{alias}/nodes"))? {
@@ -281,9 +306,7 @@ pub fn queue(data: &Value) -> Result<(Vec<PrRow>, Vec<IssueRow>)> {
             entry.assigned_to_you |= alias == "issuesAssigned";
         }
     }
-    let mut prs: Vec<PrRow> = prs.into_values().collect();
     let mut issues: Vec<IssueRow> = issues.into_values().collect();
-    newest_first(&mut prs, |p| p.updated);
     newest_first(&mut issues, |i| i.updated);
-    Ok((prs, issues))
+    Ok(issues)
 }

@@ -1,8 +1,9 @@
-//! GraphQL documents. Each listing is one document, so one round trip.
+//! GraphQL documents. Each listing of PRs or issues is one document, so
+//! one round trip.
 
 /// The fields a PR row needs. `reviewDecision` is the slow one: about a
 /// second per 50 PRs on cli/cli (measured 2026-12-05).
-const PR: &str = "
+pub const PR: &str = "
 fragment Pr on PullRequest {
   number title url updatedAt state isDraft headRefName baseRefName additions deletions
   author { login } repository { nameWithOwner }
@@ -10,6 +11,13 @@ fragment Pr on PullRequest {
   assignees(first: 10) { nodes { login } }
   reviewThreads(first: 100) { nodes { isResolved } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+}";
+
+/// The fields one line of a PR row needs, without the slow ones.
+pub const PR_QUICK: &str = "
+fragment Pr on PullRequest {
+  number title url updatedAt state isDraft headRefName baseRefName additions deletions
+  author { login } repository { nameWithOwner }
 }";
 
 const ISSUE: &str = "
@@ -20,25 +28,36 @@ fragment Issue on Issue {
   comments { totalCount }
 }";
 
-/// A repo's PRs and issues, newest activity first, and the open PRs whose
-/// review is requested from the viewer or a team of theirs.
-pub fn repo() -> String {
+/// A repo's PRs, newest activity first, and the open PRs whose review is
+/// requested from the viewer or a team of theirs.
+pub fn repo_prs(fragment: &str) -> String {
     format!(
-        "query($owner: String!, $name: String!, $prStates: [PullRequestState!]!,
-       $issueStates: [IssueState!]!, $first: Int!, $open: Boolean!, $reviewRequested: String!) {{
+        "query($owner: String!, $name: String!, $states: [PullRequestState!]!, $first: Int!,
+       $open: Boolean!, $reviewRequested: String!) {{
   viewer {{ login }}
   repository(owner: $owner, name: $name) {{
-    pullRequests(states: $prStates, first: $first, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
+    pullRequests(states: $states, first: $first, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
       nodes {{ ...Pr }}
-    }}
-    issues(states: $issueStates, first: $first, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
-      nodes {{ ...Issue assignees(first: 10) {{ nodes {{ login }} }} }}
     }}
   }}
   reviewRequested: search(type: ISSUE, first: $first, query: $reviewRequested) @include(if: $open) {{
     nodes {{ ...Pr }}
   }}
-}}{PR}{ISSUE}"
+}}{fragment}"
+    )
+}
+
+/// A repo's issues, newest activity first.
+pub fn repo_issues() -> String {
+    format!(
+        "query($owner: String!, $name: String!, $states: [IssueState!]!, $first: Int!) {{
+  viewer {{ login }}
+  repository(owner: $owner, name: $name) {{
+    issues(states: $states, first: $first, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
+      nodes {{ ...Issue assignees(first: 10) {{ nodes {{ login }} }} }}
+    }}
+  }}
+}}{ISSUE}"
     )
 }
 
@@ -47,29 +66,28 @@ pub fn repo() -> String {
 pub const QUEUE_PRS: [&str; 4] = ["authored", "reviewRequested", "reviewed", "assigned"];
 pub const QUEUE_ISSUES: [&str; 3] = ["issuesAssigned", "issuesAuthored", "issuesMentioned"];
 
-/// The viewer's PRs and issues across repos, one aliased search each.
-pub fn queue() -> String {
-    let search = |alias: &str, fragment: &str| {
-        format!(
-            "  {alias}: search(type: ISSUE, first: $first, query: ${alias}) {{ nodes {{ ...{fragment} }} }}\n"
-        )
-    };
-    let vars: Vec<String> = QUEUE_PRS
-        .iter()
-        .chain(&QUEUE_ISSUES)
-        .map(|alias| format!("${alias}: String!"))
-        .collect();
+/// The viewer's PRs or issues across repos, one aliased search each.
+pub fn queue(aliases: &[&str], fragment: &str) -> String {
+    let vars: Vec<String> = aliases.iter().map(|a| format!("${a}: String!")).collect();
     let mut body = String::new();
-    for alias in QUEUE_PRS {
-        body.push_str(&search(alias, "Pr"));
-    }
-    for alias in QUEUE_ISSUES {
-        body.push_str(&search(alias, "Issue"));
+    let name = if fragment == ISSUE { "Issue" } else { "Pr" };
+    for alias in aliases {
+        body.push_str(&format!(
+            "  {alias}: search(type: ISSUE, first: $first, query: ${alias}) {{ nodes {{ ...{name} }} }}\n"
+        ));
     }
     format!(
-        "query($first: Int!, {}) {{\n  viewer {{ login }}\n{body}}}{PR}{ISSUE}",
+        "query($first: Int!, {}) {{\n  viewer {{ login }}\n{body}}}{fragment}",
         vars.join(", ")
     )
+}
+
+pub fn queue_prs(fragment: &str) -> String {
+    queue(&QUEUE_PRS, fragment)
+}
+
+pub fn queue_issues() -> String {
+    queue(&QUEUE_ISSUES, ISSUE)
 }
 
 /// Who an assignment names: a person or a bot.

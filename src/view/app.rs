@@ -7,7 +7,8 @@
 
 use super::control::{self, Incoming, Request};
 use crate::forge::{
-    Action, CheckGroup, Detail, Forge, ForgeError, ItemRef, ItemState, Listing, Scope, Thread,
+    Action, CheckGroup, Depth, Detail, Forge, ForgeError, ItemRef, ItemState, Kind, Listing, Scope,
+    Thread,
 };
 use crate::paths::Dirs;
 use crate::pulls::cache;
@@ -80,6 +81,7 @@ pub enum Job {
     List {
         scope: Scope,
         state: ItemState,
+        kind: Kind,
     },
     Detail(ItemRef),
     Threads(ItemRef),
@@ -99,8 +101,10 @@ pub enum Done {
     Listing {
         scope: Scope,
         state: ItemState,
-        /// From the cache, with the fresh listing still to come.
-        cached: bool,
+        kind: Kind,
+        /// From the cache or a quick first call, with the full listing
+        /// still to come.
+        provisional: bool,
         result: Result<Listing, ForgeError>,
     },
     Detail {
@@ -130,11 +134,12 @@ pub enum Done {
 /// Does a job's work on the host. A listing's cache is `App::start`'s.
 fn work(forge: &dyn Forge, job: Job) -> Done {
     match job {
-        Job::List { scope, state } => Done::Listing {
-            result: forge.list(&scope, state),
+        Job::List { scope, state, kind } => Done::Listing {
+            result: forge.list(&scope, state, kind, Depth::Full),
             scope,
             state,
-            cached: false,
+            kind,
+            provisional: false,
         },
         Job::Detail(item) => Done::Detail {
             result: forge.detail(&item),
@@ -320,20 +325,40 @@ impl App {
     }
 
     /// Starts a background job. A cached listing is read here, before the
-    /// next frame, so it paints at once.
+    /// next frame, so it paints at once. With no cache, a PR listing also
+    /// makes a quick call, whose rows paint while the full one runs.
     fn start(&mut self, job: Job) -> Vec<Effect> {
         let mut effects = Vec::new();
-        if let Job::List { scope, state } = &job
-            && let Some(listing) = cache::load(&self.env.dirs.cache, scope, *state)
-        {
-            let done = Done::Listing {
-                scope: scope.clone(),
-                state: *state,
-                cached: true,
-                result: Ok(listing),
-            };
-            for screen in &mut self.stack {
-                effects.extend(screen.done(&done));
+        if let Job::List { scope, state, kind } = &job {
+            match cache::load(&self.env.dirs.cache, scope, *state, *kind) {
+                Some(listing) => {
+                    let done = Done::Listing {
+                        scope: scope.clone(),
+                        state: *state,
+                        kind: *kind,
+                        provisional: true,
+                        result: Ok(listing),
+                    };
+                    for screen in &mut self.stack {
+                        effects.extend(screen.done(&done));
+                    }
+                }
+                None if *kind == Kind::Prs => {
+                    let (forge, tx) = (self.env.forge.clone(), self.tx.clone());
+                    let (scope, state, kind) = (scope.clone(), *state, *kind);
+                    std::thread::spawn(move || {
+                        if let Ok(listing) = forge.list(&scope, state, kind, Depth::Quick) {
+                            let _ = tx.send(Msg::Done(Box::new(Done::Listing {
+                                scope,
+                                state,
+                                kind,
+                                provisional: true,
+                                result: Ok(listing),
+                            })));
+                        }
+                    });
+                }
+                None => {}
             }
         }
         let forge = self.env.forge.clone();

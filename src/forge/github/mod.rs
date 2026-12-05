@@ -9,8 +9,8 @@ mod parse;
 mod query;
 
 use super::{
-    Action, CheckGroup, CloseReason, Detail, Forge, ForgeError, ItemRef, ItemState, Listing,
-    MergeMethod, RepoId, Scope, Thread,
+    Action, CheckGroup, CloseReason, Depth, Detail, Forge, ForgeError, ItemRef, ItemState, Kind,
+    Listing, MergeMethod, RepoId, Rows, Scope, Thread,
 };
 use gh::Gh;
 use serde_json::{Value, json};
@@ -39,20 +39,27 @@ impl GitHub {
 }
 
 impl Forge for GitHub {
-    fn list(&self, scope: &Scope, state: ItemState) -> Result<Listing, ForgeError> {
-        let (document, variables) = request(scope, state, ME, FIRST);
+    fn list(
+        &self,
+        scope: &Scope,
+        state: ItemState,
+        kind: Kind,
+        depth: Depth,
+    ) -> Result<Listing, ForgeError> {
+        let (document, variables) = request(scope, state, kind, depth, ME, FIRST);
         let data = self.gh.graphql(&document, variables)?;
-        let parsed = match scope {
-            Scope::Repo(_) => parse::repo(&data),
-            Scope::Queue => parse::queue(&data),
+        let rows = match (scope, kind) {
+            (Scope::Repo(_), Kind::Prs) => parse::repo_prs(&data).map(Rows::Prs),
+            (Scope::Repo(_), Kind::Issues) => parse::repo_issues(&data).map(Rows::Issues),
+            (Scope::Queue, Kind::Prs) => parse::queue_prs(&data).map(Rows::Prs),
+            (Scope::Queue, Kind::Issues) => parse::queue_issues(&data).map(Rows::Issues),
         };
-        let (prs, issues) = parsed.map_err(failed)?;
         Ok(Listing {
             scope: scope.clone(),
             state,
-            prs,
-            issues,
+            rows: rows.map_err(failed)?,
             fetched: jiff::Timestamp::now(),
+            quick: depth == Depth::Quick && kind == Kind::Prs,
         })
     }
 
@@ -178,40 +185,64 @@ const ME: &str = "@me";
 
 /// The document and variables for one listing. `who` is `@me` except when
 /// recording fixtures from public accounts.
-fn request(scope: &Scope, state: ItemState, who: &str, first: u32) -> (String, Value) {
+/// Issue rows are quick to list, so `depth` only changes PR listings.
+fn request(
+    scope: &Scope,
+    state: ItemState,
+    kind: Kind,
+    depth: Depth,
+    who: &str,
+    first: u32,
+) -> (String, Value) {
+    let pr = match depth {
+        Depth::Full => query::PR,
+        Depth::Quick => query::PR_QUICK,
+    };
     let open = state == ItemState::Open;
     let is = if open { "is:open" } else { "is:closed" };
-    match scope {
-        Scope::Repo(repo) => (
-            query::repo(),
+    match (scope, kind) {
+        (Scope::Repo(repo), Kind::Prs) => (
+            query::repo_prs(pr),
             json!({
                 "owner": repo.owner(),
                 "name": repo.name(),
-                "prStates": if open { json!(["OPEN"]) } else { json!(["CLOSED", "MERGED"]) },
-                "issueStates": if open { "OPEN" } else { "CLOSED" },
+                "states": if open { json!(["OPEN"]) } else { json!(["CLOSED", "MERGED"]) },
                 "first": first,
                 "open": open,
                 "reviewRequested": review_requested(repo, who),
             }),
         ),
-        Scope::Queue => {
-            let prs = ["author", "review-requested", "reviewed-by", "assignee"];
-            let issues = ["assignee", "author", "mentions"];
+        (Scope::Repo(repo), Kind::Issues) => (
+            query::repo_issues(),
+            json!({
+                "owner": repo.owner(),
+                "name": repo.name(),
+                "states": if open { "OPEN" } else { "CLOSED" },
+                "first": first,
+            }),
+        ),
+        (Scope::Queue, kind) => {
+            let (document, aliases, qualifiers, what) = match kind {
+                Kind::Prs => (
+                    query::queue_prs(pr),
+                    &query::QUEUE_PRS[..],
+                    &["author", "review-requested", "reviewed-by", "assignee"][..],
+                    "is:pr",
+                ),
+                Kind::Issues => (
+                    query::queue_issues(),
+                    &query::QUEUE_ISSUES[..],
+                    &["assignee", "author", "mentions"][..],
+                    "is:issue",
+                ),
+            };
             let mut variables = json!({ "first": first });
-            let searches = query::QUEUE_PRS
-                .iter()
-                .zip(prs.map(|q| ("is:pr", q)))
-                .chain(
-                    query::QUEUE_ISSUES
-                        .iter()
-                        .zip(issues.map(|q| ("is:issue", q))),
-                );
-            for (alias, (kind, qualifier)) in searches {
-                variables[alias] = json!(format!(
-                    "{kind} {is} archived:false sort:updated-desc {qualifier}:{who}"
+            for (alias, qualifier) in aliases.iter().zip(qualifiers) {
+                variables[*alias] = json!(format!(
+                    "{what} {is} archived:false sort:updated-desc {qualifier}:{who}"
                 ));
             }
-            (query::queue(), variables)
+            (document, variables)
         }
     }
 }
@@ -230,17 +261,43 @@ mod tests {
     };
     use std::sync::Arc;
 
-    fn list(fixture: &str, scope: Scope, state: ItemState) -> (Listing, Arc<Replay>) {
-        let replay = Arc::new(Replay::file(fixture));
-        let github = GitHub::with(Gh::with(Box::new(replay.clone())));
-        (github.list(&scope, state).unwrap(), replay)
+    /// Both listings of a scope and state, read from one recorded reply
+    /// that holds them both, with the request each sent.
+    struct Listed {
+        prs: Vec<PrRow>,
+        issues: Vec<crate::forge::IssueRow>,
+        prs_sent: Value,
+        issues_sent: Value,
+    }
+
+    fn list(fixture: &str, scope: Scope, state: ItemState) -> Listed {
+        let run = |kind| {
+            let replay = Arc::new(Replay::file(fixture));
+            let github = GitHub::with(Gh::with(Box::new(replay.clone())));
+            let listing = github.list(&scope, state, kind, Depth::Full).unwrap();
+            assert_eq!(listing.kind(), kind);
+            let sent = replay.sent.lock().unwrap()[0].clone();
+            (listing.rows, sent)
+        };
+        let (Rows::Prs(prs), prs_sent) = run(Kind::Prs) else {
+            unreachable!()
+        };
+        let (Rows::Issues(issues), issues_sent) = run(Kind::Issues) else {
+            unreachable!()
+        };
+        Listed {
+            prs,
+            issues,
+            prs_sent,
+            issues_sent,
+        }
     }
 
     fn cli() -> RepoId {
         "cli/cli".parse().unwrap()
     }
 
-    fn pr(listing: &Listing, number: u64) -> &PrRow {
+    fn pr(listing: &Listed, number: u64) -> &PrRow {
         listing
             .prs
             .iter()
@@ -250,8 +307,8 @@ mod tests {
 
     #[test]
     fn the_repo_view_asks_for_one_repo_and_the_viewers_review_requests() {
-        let (_, replay) = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
-        let sent = &replay.sent.lock().unwrap()[0];
+        let listed = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
+        let sent = &listed.prs_sent;
         assert!(
             sent["query"]
                 .as_str()
@@ -263,7 +320,14 @@ mod tests {
             (vars["owner"].as_str(), vars["name"].as_str()),
             (Some("cli"), Some("cli"))
         );
-        assert_eq!(vars["prStates"], json!(["OPEN"]));
+        assert_eq!(vars["states"], json!(["OPEN"]));
+        assert!(
+            !listed.issues_sent["query"]
+                .as_str()
+                .unwrap()
+                .contains("pullRequests"),
+            "issues are a call of their own"
+        );
         assert_eq!(vars["open"], json!(true));
         assert_eq!(
             vars["reviewRequested"],
@@ -272,8 +336,39 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_pr_listing_skips_the_slow_fields() {
+        let reply = r#"{"data":{"viewer":{"login":"me"},"repository":{"pullRequests":{"nodes":[
+            {"number":1,"title":"t","url":"u","updatedAt":"2026-12-01T00:00:00Z","state":"OPEN",
+             "isDraft":false,"headRefName":"h","baseRefName":"b","additions":1,"deletions":2,
+             "author":{"login":"me"},"repository":{"nameWithOwner":"cli/cli"}}]}}}}"#;
+        let (github, replay) = replay(Replay::ok(reply));
+        let listing = github
+            .list(
+                &Scope::Repo(cli()),
+                ItemState::Open,
+                Kind::Prs,
+                Depth::Quick,
+            )
+            .unwrap();
+        let query = replay.sent.lock().unwrap()[0]["query"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(!query.contains("reviewDecision") && !query.contains("statusCheckRollup"));
+        assert!(listing.quick);
+        let Rows::Prs(prs) = listing.rows else {
+            panic!("PRs")
+        };
+        assert_eq!(
+            (prs[0].ci, prs[0].review, prs[0].unresolved),
+            (Ci::None, Review::None, 0)
+        );
+        assert!(prs[0].you.authored);
+    }
+
+    #[test]
     fn reads_the_repo_views_open_prs_with_ci_review_threads_and_size() {
-        let (listing, _) = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
+        let listing = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
         assert!(
             listing
                 .prs
@@ -313,7 +408,7 @@ mod tests {
 
     #[test]
     fn marks_rows_from_the_review_request_search_and_adds_older_ones() {
-        let (listing, _) = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
+        let listing = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
         assert!(
             pr(&listing, 15251).you.review_requested,
             "listed and requested"
@@ -328,16 +423,17 @@ mod tests {
 
     #[test]
     fn the_viewers_own_prs_read_as_authored() {
-        let (listing, _) = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
+        let listing = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
         assert!(pr(&listing, 15248).you.authored);
         assert!(!pr(&listing, 15251).you.authored);
     }
 
     #[test]
     fn the_closed_repo_view_has_merged_and_closed_prs_and_skips_the_search() {
-        let (listing, replay) = list("repo-closed.json", Scope::Repo(cli()), ItemState::Closed);
-        let vars = replay.sent.lock().unwrap()[0]["variables"].clone();
-        assert_eq!(vars["prStates"], json!(["CLOSED", "MERGED"]));
+        let listing = list("repo-closed.json", Scope::Repo(cli()), ItemState::Closed);
+        let vars = listing.prs_sent["variables"].clone();
+        assert_eq!(vars["states"], json!(["CLOSED", "MERGED"]));
+        assert_eq!(listing.issues_sent["variables"]["states"], "CLOSED");
         assert_eq!(vars["open"], json!(false));
         assert!(listing.prs.iter().any(|p| p.state == PrState::Merged));
         assert!(listing.prs.iter().any(|p| p.state == PrState::Closed));
@@ -359,8 +455,7 @@ mod tests {
 
     #[test]
     fn the_queue_runs_one_search_per_kind_of_involvement() {
-        let (_, replay) = list("queue-open.json", Scope::Queue, ItemState::Open);
-        let vars = replay.sent.lock().unwrap()[0]["variables"].clone();
+        let listed = list("queue-open.json", Scope::Queue, ItemState::Open);
         let want = [
             (
                 "authored",
@@ -392,10 +487,15 @@ mod tests {
             ),
         ];
         for (alias, query) in want {
-            assert_eq!(vars[alias], query, "{alias}");
+            let sent = if alias.starts_with("issues") {
+                &listed.issues_sent
+            } else {
+                &listed.prs_sent
+            };
+            assert_eq!(sent["variables"][alias], query, "{alias}");
         }
-        let (_, closed) = list("queue-open.json", Scope::Queue, ItemState::Closed);
-        let vars = closed.sent.lock().unwrap()[0]["variables"].clone();
+        let closed = list("queue-open.json", Scope::Queue, ItemState::Closed);
+        let vars = closed.prs_sent["variables"].clone();
         assert_eq!(
             vars["authored"],
             "is:pr is:closed archived:false sort:updated-desc author:@me"
@@ -404,7 +504,7 @@ mod tests {
 
     #[test]
     fn the_queue_lists_each_pr_once_with_every_search_it_matched() {
-        let (listing, _) = list("queue-open.json", Scope::Queue, ItemState::Open);
+        let listing = list("queue-open.json", Scope::Queue, ItemState::Open);
         let keys: std::collections::HashSet<_> = listing.prs.iter().map(|p| &p.item).collect();
         assert_eq!(keys.len(), listing.prs.len(), "deduplicated");
         let none = Involvement::default();
@@ -870,7 +970,7 @@ mod tests {
     }
 
     /// Re-records the fixtures from public cli/cli data, with the same
-    /// documents `list` sends; searches name public accounts in place of
+    /// documents `list` sends, both kinds' replies in one file; searches name public accounts in place of
     /// `@me`, and the viewer's login is replaced.
     /// `cargo test record_fixtures -- --ignored`
     #[test]
@@ -880,15 +980,27 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let gh = Gh::new();
         let record = |name: &str, scope: Scope, state: ItemState, who: &str, first: u32| {
-            let (document, mut variables) = request(&scope, state, who, first);
-            if let Scope::Queue = scope {
-                for value in variables.as_object_mut().unwrap().values_mut() {
-                    if let Some(q) = value.as_str() {
-                        *value = json!(format!("{q} repo:cli/cli"));
+            let mut data = json!({});
+            for kind in [Kind::Prs, Kind::Issues] {
+                let (document, mut variables) =
+                    request(&scope, state, kind, Depth::Full, who, first);
+                if let Scope::Queue = scope {
+                    for value in variables.as_object_mut().unwrap().values_mut() {
+                        if let Some(q) = value.as_str() {
+                            *value = json!(format!("{q} repo:cli/cli"));
+                        }
+                    }
+                }
+                let reply = gh.graphql(&document, variables).unwrap();
+                for (key, value) in reply.as_object().unwrap() {
+                    match (data.get_mut(key), value) {
+                        (Some(Value::Object(have)), Value::Object(more)) => {
+                            have.extend(more.clone());
+                        }
+                        _ => data[key] = value.clone(),
                     }
                 }
             }
-            let mut data = gh.graphql(&document, variables).unwrap();
             data["viewer"]["login"] = json!("hemlock-viewer");
             let text = serde_json::to_string_pretty(&json!({ "data": data })).unwrap();
             let text = text.replace(&format!("\"{who}\""), "\"hemlock-viewer\"");

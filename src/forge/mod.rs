@@ -187,14 +187,56 @@ pub enum IssueState {
     NotPlanned,
 }
 
-/// One fetch: the PRs and issues of a scope in one state.
+/// PRs or issues: each is listed by its own call, so the PRs paint without
+/// waiting for the issues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Kind {
+    Prs,
+    Issues,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Rows {
+    Prs(Vec<PrRow>),
+    Issues(Vec<IssueRow>),
+}
+
+/// One fetch: the PRs or the issues of a scope in one state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listing {
     pub scope: Scope,
     pub state: ItemState,
-    pub prs: Vec<PrRow>,
-    pub issues: Vec<IssueRow>,
+    pub rows: Rows,
     pub fetched: jiff::Timestamp,
+    /// From a [`Depth::Quick`] call: no CI, reviews, threads or conflicts.
+    #[serde(default)]
+    pub quick: bool,
+}
+
+/// How much of each row a listing asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Depth {
+    /// Everything a row shows.
+    Full,
+    /// What one line needs: about a third of a full PR listing's time, so
+    /// the first rows paint before the full listing arrives.
+    Quick,
+}
+
+impl Listing {
+    pub fn kind(&self) -> Kind {
+        match self.rows {
+            Rows::Prs(_) => Kind::Prs,
+            Rows::Issues(_) => Kind::Issues,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match &self.rows {
+            Rows::Prs(prs) => prs.len(),
+            Rows::Issues(issues) => issues.len(),
+        }
+    }
 }
 
 /// Why a host call failed, sorted by what the person can do about it.
@@ -239,7 +281,13 @@ impl std::error::Error for ForgeError {}
 )]
 pub trait Forge: Send + Sync {
     /// One call to the host, so a listing is one round trip.
-    fn list(&self, scope: &Scope, state: ItemState) -> Result<Listing, ForgeError>;
+    fn list(
+        &self,
+        scope: &Scope,
+        state: ItemState,
+        kind: Kind,
+        depth: Depth,
+    ) -> Result<Listing, ForgeError>;
     /// A PR or an issue, whichever the number is.
     fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError>;
     /// Review threads, unresolved first.
