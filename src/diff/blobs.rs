@@ -160,12 +160,20 @@ fn cat_file(dir: &Path, ids: &[&str]) -> Result<HashMap<String, Option<Vec<u8>>>
             continue;
         };
         let size: u64 = size.parse().context("cat-file's object size")?;
-        let mut body = vec![0; usize::try_from(size)?];
-        out.read_exact(&mut body)?;
+        let body = if *kind == "blob" && size <= MAX_BLOB_BYTES {
+            let mut body = vec![0; usize::try_from(size)?];
+            out.read_exact(&mut body)?;
+            Some(body)
+        } else {
+            let skipped = std::io::copy(&mut (&mut out).take(size), &mut std::io::sink())?;
+            if skipped < size {
+                bail!("git cat-file stopped early");
+            }
+            None
+        };
         let mut newline = [0; 1];
         out.read_exact(&mut newline)?;
-        let keep = *kind == "blob" && size <= MAX_BLOB_BYTES;
-        found.insert((*id).to_owned(), keep.then_some(body));
+        found.insert((*id).to_owned(), body);
     }
     let _ = writer.join();
     let _ = child.wait();
@@ -243,5 +251,26 @@ mod tests {
         let missing =
             cat_file(&repo.path(), &["0123456789abcdef0123456789abcdef01234567"]).unwrap();
         assert_eq!(missing.values().next(), Some(&None));
+    }
+
+    #[test]
+    fn a_blob_over_the_cap_is_skipped_and_the_next_still_reads() {
+        let repo = TempRepo::new();
+        let big = "x".repeat(MAX_BLOB_BYTES as usize + 1);
+        repo.write("big.txt", &big);
+        repo.write("small.txt", "small\n");
+        let id = |path: &str| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(["hash-object", "-w", path])
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let (big, small) = (id("big.txt"), id("small.txt"));
+        let blobs = cat_file(&repo.path(), &[&big, &small]).unwrap();
+        assert_eq!(blobs[&big], None);
+        assert_eq!(blobs[&small].as_deref(), Some(&b"small\n"[..]));
     }
 }
