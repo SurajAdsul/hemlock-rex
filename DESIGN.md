@@ -209,4 +209,17 @@ Remote sessions (the popup would run on the remote host, where the library doesn
 
 ## Accepted deviations
 
-(none yet)
+Accepted 2026-12-05 by Claude (parent review of the scaffold, branch `scaffold`):
+
+1. The managed block passes `dir` as well as `bin` to `setup()`; a `dofile`d file can't find its own directory.
+2. `hemlock_prompts_paste` runs the binary detached; when a prompt needs the form or a confirmation, Rust opens the popup itself, so the popup label and bounds live in both `lua/prompts.lua` and `src/prompts/picker/mod.rs`.
+3. Extra files: `src/paths.rs` (env-derived paths, `HEMLOCK_HOME`, PATH lookup, atomic writes), `src/prompts/rank.rs`, `scripts/` (install check, e2e).
+4. `HEMLOCK_HOME`, when set, holds `config.toml`, `prompts/` and `state/usage.json`; otherwise XDG paths.
+5. Picker: `update` takes a `Context { lib, target, builtins, now }`; paste payloads are `String` (Rex `write` takes a JSON string); `Confirm`/`Deliver` carry the `PromptId` for usage; `Effect` gained `NewPrompt`, `OpenEditor` takes a `PromptId`.
+6. No `LayerId` newtype (unused).
+7. config.toml: an empty string unbinds a key; a key for an unknown action is an error; an unknown feature is skipped.
+8. `encode` strips `ESC[201~` from prompt text so a prompt can't end the bracketed paste early.
+9. Digits 1–9 paste pins only while the search box is empty.
+10. `rex.log` is a no-op during config load, so a failed plan is silent. Unresolved: a visible "HemLock: setup problem" action would contradict "register nothing"; `hemlock rex doctor` (not yet built) is the intended way to surface it.
+
+Open questions settled: `{{clipboard}}` reads the system clipboard (`pbpaste`; wl-paste/xclip/xsel on Linux) because Rex's `clipboard_read` only sees OSC 52 copies. One `rex api call` is ~10 ms; a full `prompts paste` is 0.05–0.07 s, so no socket client is needed.
