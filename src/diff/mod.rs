@@ -107,8 +107,12 @@ pub enum Job {
         /// Echoed in the answer, so a stale load is told apart.
         generation: u64,
     },
-    /// Report file changes in the worktree holding `cwd`.
-    Watch { cwd: PathBuf },
+    /// Report file changes in the worktree holding `cwd`, until the
+    /// screen's `Watcher` is dropped.
+    Watch {
+        cwd: PathBuf,
+        owner: watch::WatcherRef,
+    },
     /// Post comment `id` of the review `key` to the PR.
     Post {
         item: ItemRef,
@@ -180,11 +184,11 @@ pub fn start(job: Job, forge: Arc<dyn Forge>, send: impl Fn(Done) -> bool + Send
                 send(Done::Posted { key, id, result });
             });
         }
-        Job::Watch { cwd } => {
+        Job::Watch { cwd, owner } => {
             let send = Arc::new(send);
             let notify = send.clone();
             let changed = cwd.clone();
-            let watched = watch::watch(&cwd, move || {
+            let watched = watch::watch(&cwd, &owner, move || {
                 notify(Done::Changed {
                     cwd: changed.clone(),
                 })
@@ -476,6 +480,50 @@ mod tests {
             "esc clears a selection first"
         );
         assert!(matches!(screen.key(key(KeyCode::Esc))[..], [Effect::Pop]));
+    }
+
+    #[test]
+    fn a_live_diff_stops_watching_once_its_screen_is_gone() {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        use std::time::Duration;
+        let repo = TempRepo::new();
+        repo.write("a.txt", "x\n");
+        repo.commit("init");
+        let spec = Spec {
+            source: Source::Uncommitted,
+            paths: Vec::new(),
+        };
+        let (screen, effects) = screen::DiffScreen::new(
+            spec,
+            repo.path(),
+            repo.path().join("state"),
+            Mode::Split,
+            theme::Theme::default(),
+        );
+        let watch = effects
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Fetch(app::Job::Diff(job @ Job::Watch { .. })) => Some(job),
+                _ => None,
+            })
+            .expect("a live diff watches");
+        // The watcher's thread holds `alive` until it ends.
+        let (alive, ended) = channel::<()>();
+        let forge = Arc::new(crate::forge::fake::Fake::default());
+        start(watch, forge, move |_| {
+            let _ = &alive;
+            true
+        });
+        assert_eq!(
+            ended.recv_timeout(Duration::from_millis(300)),
+            Err(RecvTimeoutError::Timeout),
+            "watching while the screen is open"
+        );
+        drop(screen);
+        assert_eq!(
+            ended.recv_timeout(Duration::from_secs(5)),
+            Err(RecvTimeoutError::Disconnected)
+        );
     }
 
     #[test]

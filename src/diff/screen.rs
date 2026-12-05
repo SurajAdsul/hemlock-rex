@@ -68,6 +68,8 @@ pub struct DiffScreen {
     back: bool,
     /// The file to show first, once the diff loads.
     start_file: Option<String>,
+    /// Watches a working-tree diff's files until the screen goes.
+    watcher: super::watch::Watcher,
 }
 
 enum Overlay {
@@ -152,10 +154,14 @@ impl DiffScreen {
             posts: Default::default(),
             back: false,
             start_file: None,
+            watcher: Default::default(),
         };
         let mut effects = screen.reload();
         if live {
-            effects.push(Effect::Fetch(Job::Diff(DiffJob::Watch { cwd })));
+            effects.push(Effect::Fetch(Job::Diff(DiffJob::Watch {
+                cwd,
+                owner: screen.watcher.handle(),
+            })));
         }
         (screen, effects)
     }
