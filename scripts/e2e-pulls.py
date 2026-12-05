@@ -47,6 +47,7 @@ def setup():
             f.write(f"#!/bin/sh\n{body}\n")
         os.chmod(path, 0o755)
     os.symlink(BIN, os.path.join(HLBIN, "hl"))
+    os.symlink(BIN, os.path.join(HLBIN, "hemlock"))
     subprocess.run(["git", "-C", REPO, "init", "-q", "-b", "e2e"], check=True)
     subprocess.run(["git", "-C", REPO, "remote", "add", "origin", "https://github.com/cli/cli"], check=True)
 
@@ -134,6 +135,7 @@ def main():
         repo_view(session, pane)
         cached_launch(session, pane)
         placement(session, pane, busy)
+        script_pane(session)
         gh_missing(session)
         lua_action(session)
     finally:
@@ -254,8 +256,8 @@ def placement(session, idle, busy):
     result = place(session, idle)
     shown = wait_for(session, idle, listed)
     fg = rex("block.method", {"session_id": session, "block_id": idle, "method": "process", "args": {}})
-    check("place types hl pr into an idle shell, by its short name",
-          result.returncode == 0 and fg["foreground"]["argv0"] == "hl", (result.stderr, fg["foreground"]))
+    check("place types hemlock pr into an idle shell, not hl, when hemlock on PATH is this binary",
+          result.returncode == 0 and fg["foreground"]["argv0"] == "hemlock", (result.stderr, fg["foreground"]))
     check("…which then shows the list", "cli/cli" in shown and listed(shown), shown[:400])
     check("…and opens no new pane", len(blocks(session)) == before)
 
@@ -271,6 +273,7 @@ def placement(session, idle, busy):
           (result.stderr, shown[:400], fg["foreground"]["name"]))
     socket = os.path.join(os.path.realpath("/tmp"), f"hemlock-{os.geteuid()}", idle + ".sock")
     check("the viewer listens on its control socket", os.path.exists(socket), socket)
+    split_beside_viewer(session, idle)
     quit_viewer(session, idle)
     check("the socket is removed when the viewer quits", not os.path.exists(socket))
 
@@ -287,6 +290,61 @@ def placement(session, idle, busy):
         focused = [w["focused_block_id"] for w in view["windows"]]
         check("…focused", split[0]["block_id"] in focused, focused)
         write(session, split[0]["block_id"], "\x03")
+
+
+def labelled(session):
+    return [b["block_id"] for b in blocks(session) if b.get("label") == "hemlock:pulls"]
+
+
+def close(session, block):
+    write(session, block, "\x03")
+    deadline = time.time() + 5
+    while block in labelled(session) and time.time() < deadline:
+        time.sleep(0.05)
+
+
+def split_beside_viewer(session, viewer):
+    """With open = "split", place leaves a running viewer alone."""
+    for c in "zzzq":
+        write(session, viewer, c)
+    shown = wait_for(session, viewer, lambda s: "Nothing matches" in s, timeout=3)
+    config = os.path.join(HOME, "config.toml")
+    with open(config, "w") as f:
+        f.write('[pulls]\nopen = "split"\n')
+    before = blocks(session)
+    result = place(session, viewer)
+    time.sleep(1.0)
+    new = [b["block_id"] for b in blocks(session) if b not in before]
+    check('with open = "split" and a viewer in the pane, place opens exactly one new pane',
+          result.returncode == 0 and len(new) == 1, (result.stderr, new))
+    check("…and leaves the viewer's screen unchanged", screen(session, viewer) == shown,
+          screen(session, viewer)[:400])
+    os.remove(config)
+    for block in new:
+        close(session, block)
+    write(session, viewer, "\x1b")
+
+
+def script_pane(session):
+    """A shell running a script that waits on `read -p` is busy."""
+    answer = os.path.join(TMP, "answer")
+    script = os.path.join(TMP, "deploy.sh")
+    with open(script, "w") as f:
+        f.write(f'read -p "Deploy? " reply\necho "$reply" > {answer}\nsleep 600\n')
+    pane = rex("session.new_window", {"session_id": session, "layout": {"block": {
+        "flavor": SHELL, "label": "deploy", "options": {"cwd": REPO, "command": ["bash", script]}}}})["block_ids"][0]
+    shown = wait_for(session, pane, lambda s: "Deploy?" in s, timeout=5)
+    fg = rex("block.method", {"session_id": session, "block_id": pane, "method": "process", "args": {}})
+    before = labelled(session)
+    result = place(session, pane)
+    time.sleep(1.0)
+    new = [b for b in labelled(session) if b not in before]
+    check("a script waiting on read -p gets nothing typed into it",
+          result.returncode == 0 and not os.path.exists(answer) and screen(session, pane) == shown,
+          (result.stderr, fg["foreground"], screen(session, pane)[:200]))
+    check("…and place splits beside it instead", len(new) == 1, new)
+    for block in new:
+        close(session, block)
 
 
 def gh_missing(session):
@@ -319,7 +377,8 @@ def lua_action(session):
           (run.stderr, shown[:400]))
     quit_viewer(session, pane)
     shown = screen(session, pane)
-    check("…by typing hl pr at its prompt", "e2e% hl pr" in shown, shown[-400:])
+    check("…by typing hemlock pr at its prompt, not hl, as the hemlock on its PATH is this binary",
+          "e2e% hemlock pr" in shown, shown[-400:])
 
 
 if __name__ == "__main__":
