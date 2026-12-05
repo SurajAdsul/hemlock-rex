@@ -6,3 +6,8 @@
     reason = "agent routing, in the commits that follow, starts and finds CLIs"
 )]
 pub mod clis;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "gather and the commands, next, use it")
+)]
+pub mod rank;
