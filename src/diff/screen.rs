@@ -210,8 +210,11 @@ impl DiffScreen {
         self.select_from = None;
     }
 
+    /// Rebuilds the rows. A selection keeps the line it started on, or
+    /// ends when that line is no longer shown.
     fn relayout(&mut self) {
         let Some(loaded) = &self.loaded else { return };
+        let selected = self.select_from.and_then(|row| self.identity(row));
         self.layout = Layout::build(
             &loaded.patch.diff,
             &loaded.contents,
@@ -220,6 +223,49 @@ impl DiffScreen {
             self.mode,
         );
         self.cursor = self.cursor.min(self.layout.rows.len().saturating_sub(1));
+        self.select_from = selected.and_then(|anchor| self.locate(&anchor));
+    }
+
+    /// The code line or file header row `row` shows. A row holding a
+    /// removed and an added line stands for the removed one at the top of
+    /// a selection and the added one at its bottom, so both stay in it.
+    fn identity(&self, row: usize) -> Option<Anchor> {
+        match self.layout.rows.get(row)? {
+            Row::Code(code) => {
+                let first = row <= self.cursor;
+                let (side, no) = match (&code.old, &code.new) {
+                    (Some(old), _) if first => (Side::Old, old.no),
+                    (_, Some(new)) => (Side::New, new.no),
+                    (Some(old), None) => (Side::Old, old.no),
+                    (None, None) => return None,
+                };
+                let path = self.path_of(code.file)?.to_owned();
+                Some(Anchor::Line { path, side, no })
+            }
+            Row::Header { file, .. } => Some(Anchor::File(self.path_of(*file)?.to_owned())),
+            _ => None,
+        }
+    }
+
+    /// The row showing exactly `anchor`'s line or header, if one does.
+    fn locate(&self, anchor: &Anchor) -> Option<usize> {
+        let loaded = self.loaded.as_ref()?;
+        let index = |path: &str| loaded.patch.diff.files.iter().position(|f| f.path() == path);
+        match anchor {
+            Anchor::File(path) => self.layout.headers.get(index(path)?).copied(),
+            Anchor::Line { path, side, no } => {
+                let file = index(path)?;
+                self.layout.rows.iter().position(|row| {
+                    let Row::Code(code) = row else { return false };
+                    let cell = match side {
+                        Side::Old => &code.old,
+                        Side::New => &code.new,
+                    };
+                    code.file == file && cell.as_ref().is_some_and(|c| c.no == *no)
+                })
+            }
+            Anchor::Row(_) => None,
+        }
     }
 
     /// Rebuilds the rows and keeps the cursor on the same line.
@@ -433,10 +479,10 @@ impl DiffScreen {
 
     /// The selected rows, or just the cursor's, in the cursor's file.
     fn range(&self) -> (usize, usize) {
-        match self.select_from {
-            Some(from) => (from.min(self.cursor), from.max(self.cursor)),
-            None => (self.cursor, self.cursor),
-        }
+        let last = self.layout.rows.len().saturating_sub(1);
+        let cursor = self.cursor.min(last);
+        let from = self.select_from.map_or(cursor, |from| from.min(last));
+        (from.min(cursor), from.max(cursor))
     }
 
     /// What `c` comments on: the selected lines, or the cursor's line; a
@@ -614,7 +660,7 @@ impl DiffScreen {
     /// The file, side and line a row shows, for the scopes pinned above
     /// it. A comment row counts as the code line it sits under.
     fn line_at(&self, row: usize) -> Option<(usize, Side, u32)> {
-        for row in self.layout.rows[..=row].iter().rev() {
+        for row in self.layout.rows.get(..=row)?.iter().rev() {
             match row {
                 Row::Code(code) => {
                     return match (&code.new, &code.old) {
@@ -1894,6 +1940,63 @@ mod tests {
             Some(Row::Code(code)) => code.new.as_ref().map(|c| c.no),
             _ => None,
         }
+    }
+
+    fn comment_target(screen: &DiffScreen) -> Option<&Target> {
+        match &screen.overlay {
+            Overlay::Input {
+                purpose: Purpose::New(target),
+                ..
+            } => Some(target),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn folding_away_a_selection_clears_it_so_c_notes_the_file() {
+        let (_repo, mut screen) = rust_screen();
+        for c in "Gvhc".chars() {
+            key(&mut screen, c);
+        }
+        assert_eq!(
+            comment_target(&screen),
+            Some(&Target::File {
+                file: "src/lib.rs".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_selection_keeps_its_lines_when_rows_move_under_it() {
+        let (_repo, mut screen) = rust_screen();
+        let row = screen
+            .layout
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Code(c) if c.new.as_ref().is_some_and(|n| n.no == 36)))
+            .unwrap();
+        screen.cursor = row;
+        for c in "Vji".chars() {
+            key(&mut screen, c);
+        }
+        // Opening the run folded above the selection pushes its rows down.
+        screen.cursor = 1;
+        press(&mut screen, KeyCode::Enter);
+        screen.cursor = screen.find(&Anchor::Line {
+            path: "src/lib.rs".into(),
+            side: Side::New,
+            no: 37,
+        });
+        key(&mut screen, 'c');
+        assert_eq!(
+            comment_target(&screen),
+            Some(&Target::Line {
+                file: "src/lib.rs".into(),
+                side: Side::New,
+                start: 36,
+                end: 37,
+            })
+        );
     }
 
     #[test]
