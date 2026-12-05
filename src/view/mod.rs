@@ -2,3 +2,5 @@
 
 pub mod app;
 pub mod control;
+pub mod input;
+pub mod markdown;

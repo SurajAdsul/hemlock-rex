@@ -1,11 +1,12 @@
 //! The List screen: a repo's PRs and issues or your queue, open or closed,
 //! grouped by what needs you, with type-to-filter.
 
+use super::detail::{Detail, Seed};
 use super::section::{Section, group};
 use crate::config::{Order, PullsConfig, View};
 use crate::forge::{
-    Ci, ForgeError, IssueRow, IssueState, ItemRef, ItemState, Listing, PrRow, PrState, RepoId,
-    Review, Scope,
+    Ci, ForgeError, IssueRow, IssueState, ItemRef, ItemState, Kind, Listing, PrRow, PrState,
+    RepoId, Review, Rows, Scope,
 };
 use crate::view::app::{Done, Effect, Job, Screen};
 use ratatui::Frame;
@@ -18,13 +19,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use unicode_width::UnicodeWidthStr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tab {
-    Prs,
-    Issues,
-}
-
-/// One scope and state's rows, and how fresh they are.
+/// One scope, state and kind's rows, and how fresh they are.
 #[derive(Debug, Default)]
 struct Slot {
     listing: Option<Listing>,
@@ -37,13 +32,13 @@ struct Slot {
 pub struct List {
     repo: Option<RepoId>,
     view: View,
-    tab: Tab,
+    tab: Kind,
     state: ItemState,
     order: Order,
     filter: String,
     /// Follows the item, not the position, across refreshes and filters.
     selected: Option<ItemRef>,
-    slots: HashMap<(Scope, ItemState), Slot>,
+    slots: HashMap<(Scope, ItemState, Kind), Slot>,
     /// Rows a page holds and the first line shown, as last drawn.
     page: Cell<usize>,
     offset: Cell<usize>,
@@ -85,7 +80,7 @@ impl List {
         let mut list = List {
             repo,
             view,
-            tab: Tab::Prs,
+            tab: Kind::Prs,
             state: ItemState::Open,
             order: config.order,
             filter: String::new(),
@@ -95,7 +90,7 @@ impl List {
             offset: Cell::new(0),
         };
         let fetch = list.fetch();
-        (list, vec![fetch])
+        (list, fetch)
     }
 
     fn scope(&self) -> Scope {
@@ -106,24 +101,47 @@ impl List {
     }
 
     fn slot(&self) -> Option<&Slot> {
-        self.slots.get(&(self.scope(), self.state))
+        self.slot_of(self.tab)
     }
 
-    fn fetch(&mut self) -> Effect {
+    fn slot_of(&self, kind: Kind) -> Option<&Slot> {
+        self.slots.get(&(self.scope(), self.state, kind))
+    }
+
+    /// Fetches the PRs and the issues of the current scope and state, the
+    /// shown tab's first. They're separate calls, so each paints as soon
+    /// as its own arrives.
+    fn fetch(&mut self) -> Vec<Effect> {
+        self.fetch_kinds(|_| true)
+    }
+
+    fn fetch_kinds(&mut self, wanted: impl Fn(Option<&Slot>) -> bool) -> Vec<Effect> {
         let (scope, state) = (self.scope(), self.state);
-        self.slots
-            .entry((scope.clone(), state))
-            .or_default()
-            .loading = true;
-        Effect::Fetch(Job::List { scope, state })
+        let order = match self.tab {
+            Kind::Prs => [Kind::Prs, Kind::Issues],
+            Kind::Issues => [Kind::Issues, Kind::Prs],
+        };
+        let mut effects = Vec::new();
+        for kind in order {
+            if !wanted(self.slot_of(kind)) {
+                continue;
+            }
+            self.slots
+                .entry((scope.clone(), state, kind))
+                .or_default()
+                .loading = true;
+            effects.push(Effect::Fetch(Job::List {
+                scope: scope.clone(),
+                state,
+                kind,
+            }));
+        }
+        effects
     }
 
-    /// Fetches the current scope and state unless that's done or under way.
+    /// Fetches what of the current scope and state isn't done or under way.
     fn ensure(&mut self) -> Vec<Effect> {
-        match self.slot() {
-            Some(slot) if slot.fresh || slot.loading => vec![],
-            _ => vec![self.fetch()],
-        }
+        self.fetch_kinds(|slot| !slot.is_some_and(|s| s.fresh || s.loading))
     }
 
     fn entries(&self) -> Vec<Entry<'_>> {
@@ -140,10 +158,9 @@ impl List {
             let hay = hay.to_lowercase();
             words.iter().all(|w| hay.contains(w.as_str()))
         };
-        match self.tab {
-            Tab::Prs => {
-                let rows: Vec<&PrRow> = listing
-                    .prs
+        match &listing.rows {
+            Rows::Prs(prs) => {
+                let rows: Vec<&PrRow> = prs
                     .iter()
                     .filter(|p| {
                         matches(format!(
@@ -166,8 +183,7 @@ impl List {
                 }
                 entries
             }
-            Tab::Issues => listing
-                .issues
+            Rows::Issues(issues) => issues
                 .iter()
                 .filter(|i| {
                     matches(format!(
@@ -216,6 +232,23 @@ impl List {
         Some((entry.item()?.clone(), entry.url()?.to_owned()))
     }
 
+    /// Pushes the selected row's Detail, seeded with the row so its header
+    /// paints at once.
+    fn open_detail(&self) -> Vec<Effect> {
+        let entries = self.entries();
+        let Some(entry) = self.selected_index(&entries).map(|i| &entries[i]) else {
+            return vec![];
+        };
+        let (item, seed) = match entry {
+            Entry::Header(..) => return vec![],
+            Entry::Pr(pr) => (pr.item.clone(), Seed::Pr((*pr).clone())),
+            Entry::Issue(issue) => (issue.item.clone(), Seed::Issue((*issue).clone())),
+        };
+        let (detail, mut effects) = Detail::new(item, Some(seed), self.repo.clone(), false);
+        effects.insert(0, Effect::Push(Box::new(detail)));
+        effects
+    }
+
     fn delete_word(&mut self) {
         let kept = self.filter.trim_end().rfind(' ').map_or(0, |i| i + 1);
         self.filter.truncate(kept);
@@ -244,8 +277,8 @@ impl List {
 
     fn noun(&self) -> &'static str {
         match self.tab {
-            Tab::Prs => "pull requests",
-            Tab::Issues => "issues",
+            Kind::Prs => "pull requests",
+            Kind::Issues => "issues",
         }
     }
 }
@@ -258,7 +291,7 @@ impl Screen for List {
         match key.code {
             KeyCode::Char('c') if ctrl => return vec![Effect::Quit],
             KeyCode::Char('t') if ctrl => return self.toggle_view(),
-            KeyCode::Char('r') if ctrl => return vec![self.fetch()],
+            KeyCode::Char('r') if ctrl => return self.fetch(),
             KeyCode::Char('y') if ctrl => {
                 return self
                     .current()
@@ -284,6 +317,13 @@ impl Screen for List {
                     .into_iter()
                     .collect();
             }
+            KeyCode::Char('o') if ctrl => {
+                return self
+                    .current()
+                    .map(|(_, url)| Effect::OpenBrowser(url))
+                    .into_iter()
+                    .collect();
+            }
             KeyCode::Char('u') if ctrl => self.filter.clear(),
             KeyCode::Char('w') if ctrl => self.delete_word(),
             KeyCode::Backspace if ctrl || alt => self.delete_word(),
@@ -301,8 +341,8 @@ impl Screen for List {
             KeyCode::End => self.move_by(isize::MAX / 2),
             KeyCode::Left | KeyCode::Right => {
                 self.tab = match self.tab {
-                    Tab::Prs => Tab::Issues,
-                    Tab::Issues => Tab::Prs,
+                    Kind::Prs => Kind::Issues,
+                    Kind::Issues => Kind::Prs,
                 };
                 self.selected = None;
             }
@@ -314,39 +354,43 @@ impl Screen for List {
                 self.selected = None;
                 return self.ensure();
             }
-            KeyCode::Enter => {
-                return self
-                    .current()
-                    .map(|(_, url)| Effect::OpenBrowser(url))
-                    .into_iter()
-                    .collect();
-            }
+            KeyCode::Enter => return self.open_detail(),
             _ => {}
         }
         vec![]
     }
 
     fn done(&mut self, done: &Done) -> Vec<Effect> {
-        let Done::Listing {
-            scope,
-            state,
-            cached,
-            result,
-        } = done
-        else {
-            return vec![];
+        let (scope, state, kind, provisional, result) = match done {
+            Done::Listing {
+                scope,
+                state,
+                kind,
+                provisional,
+                result,
+            } => (scope, state, kind, provisional, result),
+            // A PR or issue changed under a Detail screen: the rows are stale.
+            Done::Acted { result: Ok(()), .. } => {
+                self.slots.values_mut().for_each(|slot| slot.fresh = false);
+                return self.fetch();
+            }
+            _ => return vec![],
         };
-        let slot = self.slots.entry((scope.clone(), *state)).or_default();
+        let slot = self
+            .slots
+            .entry((scope.clone(), *state, *kind))
+            .or_default();
         match result {
             Ok(listing) => {
                 let newer = slot
                     .listing
                     .as_ref()
                     .is_none_or(|have| listing.fetched > have.fetched);
-                if newer {
+                // A quick listing that lost the race never hides a full one.
+                if newer && !(*provisional && slot.fresh) {
                     slot.listing = Some(listing.clone());
                 }
-                if !cached {
+                if !provisional {
                     slot.loading = false;
                     slot.error = None;
                     slot.fresh = true;
@@ -434,6 +478,7 @@ impl Screen for List {
         let dim = |text: String| Line::from(format!(" {text}")).fg(Color::DarkGray);
         match (&slot.error, &slot.listing, slot.loading) {
             (_, None, true) => dim("Loading…".to_owned()),
+            (_, Some(l), true) if l.quick => dim("loading CI, reviews and threads…".to_owned()),
             (_, Some(_), true) => dim(format!("from {age} · refreshing…")),
             (Some(err), Some(_), false) => Line::from(vec![
                 Span::raw(format!(" {err}")).fg(Color::Red),
@@ -456,11 +501,12 @@ impl Screen for List {
             ItemState::Closed => "open",
         };
         let tab = match self.tab {
-            Tab::Prs => "issues",
-            Tab::Issues => "PRs",
+            Kind::Prs => "issues",
+            Kind::Issues => "PRs",
         };
         let mut keys = vec![
             "⏎ open".to_owned(),
+            "^o browser".to_owned(),
             "↑↓ move".to_owned(),
             format!("←→ {tab}"),
             format!("tab {state}"),
@@ -475,8 +521,12 @@ impl Screen for List {
 
 impl List {
     fn header(&self) -> Line<'static> {
-        let listing = self.slot().and_then(|s| s.listing.as_ref());
         let count = |n: Option<usize>| n.map(|n| format!(" {n}")).unwrap_or_default();
+        let len = |kind| {
+            self.slot_of(kind)
+                .and_then(|s| s.listing.as_ref())
+                .map(Listing::len)
+        };
         let tab = |label: &str, n: Option<usize>, on: bool| {
             let style = if on {
                 Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
@@ -494,17 +544,9 @@ impl List {
         };
         Line::from(vec![
             Span::raw(format!(" {}   ", self.where_label())).bold(),
-            tab(
-                "Pull requests",
-                listing.map(|l| l.prs.len()),
-                self.tab == Tab::Prs,
-            ),
+            tab("Pull requests", len(Kind::Prs), self.tab == Kind::Prs),
             Span::raw("   "),
-            tab(
-                "Issues",
-                listing.map(|l| l.issues.len()),
-                self.tab == Tab::Issues,
-            ),
+            tab("Issues", len(Kind::Issues), self.tab == Kind::Issues),
             Span::raw("      "),
             state("Open", self.state == ItemState::Open),
             Span::raw(" · ").fg(Color::DarkGray),
@@ -734,26 +776,32 @@ mod tests {
         Listing {
             scope,
             state,
-            prs,
-            issues: vec![],
+            rows: Rows::Prs(prs),
+            quick: false,
             fetched: jiff::Timestamp::from_second(fetched).unwrap(),
         }
     }
 
-    fn done(listing: Listing, cached: bool) -> Done {
+    fn done(listing: Listing, provisional: bool) -> Done {
         Done::Listing {
             scope: listing.scope.clone(),
             state: listing.state,
-            cached,
+            kind: listing.kind(),
+            provisional,
             result: Ok(listing),
         }
     }
 
+    /// The PR listings fetched; issue listings go with them.
     fn fetches(effects: &[Effect]) -> Vec<(Scope, ItemState)> {
         effects
             .iter()
             .filter_map(|e| match e {
-                Effect::Fetch(Job::List { scope, state }) => Some((scope.clone(), *state)),
+                Effect::Fetch(Job::List {
+                    scope,
+                    state,
+                    kind: Kind::Prs,
+                }) => Some((scope.clone(), *state)),
                 _ => None,
             })
             .collect()
@@ -798,6 +846,31 @@ mod tests {
         };
         let (_, effects) = List::new(Some(cli()), &queue_first);
         assert_eq!(fetches(&effects), [(Scope::Queue, ItemState::Open)]);
+    }
+
+    #[test]
+    fn prs_and_issues_load_in_parallel_and_paint_on_their_own() {
+        let (mut list, effects) = List::new(Some(cli()), &PullsConfig::default());
+        let kinds: Vec<Kind> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Fetch(Job::List { kind, .. }) => Some(*kind),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, [Kind::Prs, Kind::Issues], "the shown tab first");
+        list.done(&done(
+            listing(Scope::Repo(cli()), ItemState::Open, vec![row(1)], 100),
+            false,
+        ));
+        let shown = screen(&list, 80, 12);
+        assert!(
+            shown.contains("PR 1") && shown.contains("Pull requests 1   Issues "),
+            "{shown}"
+        );
+        list.key(key(KeyCode::Right));
+        assert!(screen(&list, 80, 12).contains("Loading open issues in cli/cli…"));
+        assert_eq!(list.key(ctrl('r')).len(), 2, "a refresh fetches both");
     }
 
     #[test]
@@ -856,13 +929,37 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_listing_paints_first_and_never_hides_the_full_one() {
+        let (mut list, _) = List::new(Some(cli()), &PullsConfig::default());
+        let scope = Scope::Repo(cli());
+        let mut quick = listing(scope.clone(), ItemState::Open, vec![row(1)], 100);
+        quick.quick = true;
+        list.done(&done(quick.clone(), true));
+        assert!(screen(&list, 80, 12).contains("PR 1"));
+        assert_eq!(
+            list.status(now()).to_string(),
+            " loading CI, reviews and threads…"
+        );
+        let mut full = row(1);
+        full.ci = Ci::Failing;
+        list.done(&done(
+            listing(scope, ItemState::Open, vec![full], 150),
+            false,
+        ));
+        quick.fetched = jiff::Timestamp::from_second(200).unwrap();
+        list.done(&done(quick, true));
+        assert!(screen(&list, 80, 12).contains("✗ CI"), "the full rows stay");
+    }
+
+    #[test]
     fn a_network_error_keeps_the_rows_and_says_so() {
         let mut list = loaded(vec![row(1)]);
         list.key(ctrl('r'));
         list.done(&Done::Listing {
             scope: Scope::Repo(cli()),
             state: ItemState::Open,
-            cached: false,
+            kind: Kind::Prs,
+            provisional: false,
             result: Err(ForgeError::Network(
                 "error connecting to api.github.com".into(),
             )),
@@ -882,7 +979,8 @@ mod tests {
         list.done(&Done::Listing {
             scope: Scope::Repo(cli()),
             state: ItemState::Open,
-            cached: false,
+            kind: Kind::Prs,
+            provisional: false,
             result: Err(ForgeError::NotLoggedIn {
                 cli: "gh",
                 login: "gh auth login",
@@ -978,10 +1076,15 @@ mod tests {
     }
 
     #[test]
-    fn enter_opens_and_ctrl_keys_copy_the_selected_row() {
+    fn enter_opens_the_detail_and_ctrl_keys_open_or_copy_the_selected_row() {
         let mut list = loaded(vec![row(1), row(2)]);
         list.key(key(KeyCode::Down));
         let effects = list.key(key(KeyCode::Enter));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Push(_), Effect::Fetch(Job::Detail(item)), ..] if item.number == 1),
+            "{effects:?}"
+        );
+        let effects = list.key(ctrl('o'));
         assert!(
             matches!(effects.as_slice(), [Effect::OpenBrowser(url)] if url == "https://github.com/cli/cli/pull/1"),
             "{effects:?}"
@@ -1005,7 +1108,7 @@ mod tests {
             200,
         );
         list.done(&done(refreshed, false));
-        let effects = list.key(key(KeyCode::Enter));
+        let effects = list.key(ctrl('o'));
         assert!(matches!(effects.as_slice(), [Effect::OpenBrowser(url)] if url.ends_with("/2")));
     }
 

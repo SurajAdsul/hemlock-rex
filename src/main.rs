@@ -32,7 +32,7 @@ enum Cmd {
     #[command(subcommand)]
     Rex(rex::Cmd),
     /// PRs and issues for this repo, or your queue outside one; a number,
-    /// owner/repo#number or link opens that PR or issue on GitHub.
+    /// owner/repo#number or link opens that PR or issue.
     Pr(pulls::PrArgs),
     /// Review changes in this repo: uncommitted (the default), --staged,
     /// --branch, --range, a revision or a --patch, side by side or inline.

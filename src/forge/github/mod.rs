@@ -1,10 +1,17 @@
 //! GitHub, through the `gh` CLI: HemLock handles no tokens.
 
+mod detail;
 pub mod gh;
+
+#[cfg(test)]
+pub use detail::log as log_text;
 mod parse;
 mod query;
 
-use super::{Forge, ForgeError, ItemState, Listing, RepoId, Scope};
+use super::{
+    Action, CheckGroup, CloseReason, Depth, Detail, Forge, ForgeError, ItemRef, ItemState, Kind,
+    Listing, MergeMethod, RepoId, Rows, Scope, Thread,
+};
 use gh::Gh;
 use serde_json::{Value, json};
 
@@ -32,22 +39,145 @@ impl GitHub {
 }
 
 impl Forge for GitHub {
-    fn list(&self, scope: &Scope, state: ItemState) -> Result<Listing, ForgeError> {
-        let (document, variables) = request(scope, state, ME, FIRST);
+    fn list(
+        &self,
+        scope: &Scope,
+        state: ItemState,
+        kind: Kind,
+        depth: Depth,
+    ) -> Result<Listing, ForgeError> {
+        let (document, variables) = request(scope, state, kind, depth, ME, FIRST);
         let data = self.gh.graphql(&document, variables)?;
-        let parsed = match scope {
-            Scope::Repo(_) => parse::repo(&data),
-            Scope::Queue => parse::queue(&data),
+        let rows = match (scope, kind) {
+            (Scope::Repo(_), Kind::Prs) => parse::repo_prs(&data).map(Rows::Prs),
+            (Scope::Repo(_), Kind::Issues) => parse::repo_issues(&data).map(Rows::Issues),
+            (Scope::Queue, Kind::Prs) => parse::queue_prs(&data).map(Rows::Prs),
+            (Scope::Queue, Kind::Issues) => parse::queue_issues(&data).map(Rows::Issues),
         };
-        let (prs, issues) = parsed.map_err(|e| ForgeError::Failed(format!("{e:#}")))?;
         Ok(Listing {
             scope: scope.clone(),
             state,
-            prs,
-            issues,
+            rows: rows.map_err(failed)?,
             fetched: jiff::Timestamp::now(),
+            quick: depth == Depth::Quick && kind == Kind::Prs,
         })
     }
+
+    fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError> {
+        let data = self.gh.graphql(&query::detail(), item_vars(item))?;
+        detail::detail(&item.repo, item.number, &data).map_err(failed)
+    }
+
+    fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>, ForgeError> {
+        let data = self.gh.graphql(query::THREADS, item_vars(pr))?;
+        detail::threads(&data).map_err(failed)
+    }
+
+    fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError> {
+        let data = self.gh.graphql(query::CHECKS, item_vars(pr))?;
+        detail::checks(&data).map_err(failed)
+    }
+
+    /// The log holds terminal escapes, which gh refuses to print without
+    /// `--allow-escape-sequences`; `detail::log` strips them.
+    fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String, ForgeError> {
+        let path = format!("repos/{}/actions/jobs/{job}/logs", pr.repo);
+        let raw = self.gh.text(&["api", "--allow-escape-sequences", &path])?;
+        Ok(detail::log(raw.as_bytes()))
+    }
+
+    fn patch(&self, pr: &ItemRef) -> Result<String, ForgeError> {
+        let (repo, number) = (pr.repo.to_string(), pr.number.to_string());
+        self.gh
+            .text(&["pr", "diff", &number, "-R", &repo, "--color", "never"])
+    }
+
+    fn act(&self, item: &ItemRef, action: &Action) -> Result<(), ForgeError> {
+        let (repo, n) = (&item.repo, item.number);
+        match action {
+            Action::Approve { body } => self.review(item, "APPROVE", body.as_deref()),
+            Action::RequestChanges { body } => self.review(item, "REQUEST_CHANGES", Some(body)),
+            Action::Comment { body } => self.rest(
+                "POST",
+                &format!("repos/{repo}/issues/{n}/comments"),
+                json!({ "body": body }),
+            ),
+            Action::Reply { thread, body } => self
+                .gh
+                .graphql(query::REPLY, json!({ "thread": thread, "body": body }))
+                .map(drop),
+            Action::Merge(method) => self.rest(
+                "PUT",
+                &format!("repos/{repo}/pulls/{n}/merge"),
+                json!({ "merge_method": match method {
+                    MergeMethod::Squash => "squash",
+                    MergeMethod::Merge => "merge",
+                    MergeMethod::Rebase => "rebase",
+                } }),
+            ),
+            Action::SetDraft(draft) => {
+                let (n, repo) = (n.to_string(), repo.to_string());
+                let mut args = vec!["pr", "ready", &n, "-R", &repo];
+                if *draft {
+                    args.push("--undo");
+                }
+                self.gh.text(&args).map(drop)
+            }
+            Action::Close => self.rest(
+                "PATCH",
+                &format!("repos/{repo}/pulls/{n}"),
+                json!({ "state": "closed" }),
+            ),
+            Action::CloseIssue(reason) => self.rest(
+                "PATCH",
+                &format!("repos/{repo}/issues/{n}"),
+                json!({ "state": "closed", "state_reason": match reason {
+                    CloseReason::Completed => "completed",
+                    CloseReason::NotPlanned => "not_planned",
+                } }),
+            ),
+            Action::Reopen => self.rest(
+                "PATCH",
+                &format!("repos/{repo}/issues/{n}"),
+                json!({ "state": "open" }),
+            ),
+            Action::RerunFailed { run } => self.rest(
+                "POST",
+                &format!("repos/{repo}/actions/runs/{run}/rerun-failed-jobs"),
+                json!({}),
+            ),
+        }
+    }
+}
+
+impl GitHub {
+    fn rest(&self, method: &str, path: &str, body: Value) -> Result<(), ForgeError> {
+        self.gh.rest(method, path, Some(&body)).map(drop)
+    }
+
+    fn review(&self, pr: &ItemRef, event: &str, body: Option<&str>) -> Result<(), ForgeError> {
+        let mut review = json!({ "event": event });
+        if let Some(body) = body.filter(|b| !b.trim().is_empty()) {
+            review["body"] = json!(body);
+        }
+        self.rest(
+            "POST",
+            &format!("repos/{}/pulls/{}/reviews", pr.repo, pr.number),
+            review,
+        )
+    }
+}
+
+fn item_vars(item: &ItemRef) -> Value {
+    json!({
+        "owner": item.repo.owner(),
+        "name": item.repo.name(),
+        "number": item.number,
+    })
+}
+
+fn failed(err: anyhow::Error) -> ForgeError {
+    ForgeError::Failed(format!("{err:#}"))
 }
 
 /// Who the searches are about: GitHub reads `@me` as the logged-in account.
@@ -55,40 +185,64 @@ const ME: &str = "@me";
 
 /// The document and variables for one listing. `who` is `@me` except when
 /// recording fixtures from public accounts.
-fn request(scope: &Scope, state: ItemState, who: &str, first: u32) -> (String, Value) {
+/// Issue rows are quick to list, so `depth` only changes PR listings.
+fn request(
+    scope: &Scope,
+    state: ItemState,
+    kind: Kind,
+    depth: Depth,
+    who: &str,
+    first: u32,
+) -> (String, Value) {
+    let pr = match depth {
+        Depth::Full => query::PR,
+        Depth::Quick => query::PR_QUICK,
+    };
     let open = state == ItemState::Open;
     let is = if open { "is:open" } else { "is:closed" };
-    match scope {
-        Scope::Repo(repo) => (
-            query::repo(),
+    match (scope, kind) {
+        (Scope::Repo(repo), Kind::Prs) => (
+            query::repo_prs(pr),
             json!({
                 "owner": repo.owner(),
                 "name": repo.name(),
-                "prStates": if open { json!(["OPEN"]) } else { json!(["CLOSED", "MERGED"]) },
-                "issueStates": if open { "OPEN" } else { "CLOSED" },
+                "states": if open { json!(["OPEN"]) } else { json!(["CLOSED", "MERGED"]) },
                 "first": first,
                 "open": open,
                 "reviewRequested": review_requested(repo, who),
             }),
         ),
-        Scope::Queue => {
-            let prs = ["author", "review-requested", "reviewed-by", "assignee"];
-            let issues = ["assignee", "author", "mentions"];
+        (Scope::Repo(repo), Kind::Issues) => (
+            query::repo_issues(),
+            json!({
+                "owner": repo.owner(),
+                "name": repo.name(),
+                "states": if open { "OPEN" } else { "CLOSED" },
+                "first": first,
+            }),
+        ),
+        (Scope::Queue, kind) => {
+            let (document, aliases, qualifiers, what) = match kind {
+                Kind::Prs => (
+                    query::queue_prs(pr),
+                    &query::QUEUE_PRS[..],
+                    &["author", "review-requested", "reviewed-by", "assignee"][..],
+                    "is:pr",
+                ),
+                Kind::Issues => (
+                    query::queue_issues(),
+                    &query::QUEUE_ISSUES[..],
+                    &["assignee", "author", "mentions"][..],
+                    "is:issue",
+                ),
+            };
             let mut variables = json!({ "first": first });
-            let searches = query::QUEUE_PRS
-                .iter()
-                .zip(prs.map(|q| ("is:pr", q)))
-                .chain(
-                    query::QUEUE_ISSUES
-                        .iter()
-                        .zip(issues.map(|q| ("is:issue", q))),
-                );
-            for (alias, (kind, qualifier)) in searches {
-                variables[alias] = json!(format!(
-                    "{kind} {is} archived:false sort:updated-desc {qualifier}:{who}"
+            for (alias, qualifier) in aliases.iter().zip(qualifiers) {
+                variables[*alias] = json!(format!(
+                    "{what} {is} archived:false sort:updated-desc {qualifier}:{who}"
                 ));
             }
-            (query::queue(), variables)
+            (document, variables)
         }
     }
 }
@@ -101,20 +255,49 @@ fn review_requested(repo: &RepoId, who: &str) -> String {
 mod tests {
     use super::gh::fixture::Replay;
     use super::*;
-    use crate::forge::{Ci, Involvement, IssueState, PrRow, PrState, Review};
+    use crate::forge::{
+        Ci, DetailKind, EventKind, Involvement, IssueState, MergeStatus, Outcome, PrRow, PrState,
+        Review, ReviewState, Reviewer, Size,
+    };
     use std::sync::Arc;
 
-    fn list(fixture: &str, scope: Scope, state: ItemState) -> (Listing, Arc<Replay>) {
-        let replay = Arc::new(Replay::file(fixture));
-        let github = GitHub::with(Gh::with(Box::new(replay.clone())));
-        (github.list(&scope, state).unwrap(), replay)
+    /// Both listings of a scope and state, read from one recorded reply
+    /// that holds them both, with the request each sent.
+    struct Listed {
+        prs: Vec<PrRow>,
+        issues: Vec<crate::forge::IssueRow>,
+        prs_sent: Value,
+        issues_sent: Value,
+    }
+
+    fn list(fixture: &str, scope: Scope, state: ItemState) -> Listed {
+        let run = |kind| {
+            let replay = Arc::new(Replay::file(fixture));
+            let github = GitHub::with(Gh::with(Box::new(replay.clone())));
+            let listing = github.list(&scope, state, kind, Depth::Full).unwrap();
+            assert_eq!(listing.kind(), kind);
+            let sent = replay.sent.lock().unwrap()[0].clone();
+            (listing.rows, sent)
+        };
+        let (Rows::Prs(prs), prs_sent) = run(Kind::Prs) else {
+            unreachable!()
+        };
+        let (Rows::Issues(issues), issues_sent) = run(Kind::Issues) else {
+            unreachable!()
+        };
+        Listed {
+            prs,
+            issues,
+            prs_sent,
+            issues_sent,
+        }
     }
 
     fn cli() -> RepoId {
         "cli/cli".parse().unwrap()
     }
 
-    fn pr(listing: &Listing, number: u64) -> &PrRow {
+    fn pr(listing: &Listed, number: u64) -> &PrRow {
         listing
             .prs
             .iter()
@@ -124,8 +307,8 @@ mod tests {
 
     #[test]
     fn the_repo_view_asks_for_one_repo_and_the_viewers_review_requests() {
-        let (_, replay) = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
-        let sent = &replay.sent.lock().unwrap()[0];
+        let listed = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
+        let sent = &listed.prs_sent;
         assert!(
             sent["query"]
                 .as_str()
@@ -137,7 +320,14 @@ mod tests {
             (vars["owner"].as_str(), vars["name"].as_str()),
             (Some("cli"), Some("cli"))
         );
-        assert_eq!(vars["prStates"], json!(["OPEN"]));
+        assert_eq!(vars["states"], json!(["OPEN"]));
+        assert!(
+            !listed.issues_sent["query"]
+                .as_str()
+                .unwrap()
+                .contains("pullRequests"),
+            "issues are a call of their own"
+        );
         assert_eq!(vars["open"], json!(true));
         assert_eq!(
             vars["reviewRequested"],
@@ -146,8 +336,39 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_pr_listing_skips_the_slow_fields() {
+        let reply = r#"{"data":{"viewer":{"login":"me"},"repository":{"pullRequests":{"nodes":[
+            {"number":1,"title":"t","url":"u","updatedAt":"2026-12-01T00:00:00Z","state":"OPEN",
+             "isDraft":false,"headRefName":"h","baseRefName":"b","additions":1,"deletions":2,
+             "author":{"login":"me"},"repository":{"nameWithOwner":"cli/cli"}}]}}}}"#;
+        let (github, replay) = replay(Replay::ok(reply));
+        let listing = github
+            .list(
+                &Scope::Repo(cli()),
+                ItemState::Open,
+                Kind::Prs,
+                Depth::Quick,
+            )
+            .unwrap();
+        let query = replay.sent.lock().unwrap()[0]["query"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(!query.contains("reviewDecision") && !query.contains("statusCheckRollup"));
+        assert!(listing.quick);
+        let Rows::Prs(prs) = listing.rows else {
+            panic!("PRs")
+        };
+        assert_eq!(
+            (prs[0].ci, prs[0].review, prs[0].unresolved),
+            (Ci::None, Review::None, 0)
+        );
+        assert!(prs[0].you.authored);
+    }
+
+    #[test]
     fn reads_the_repo_views_open_prs_with_ci_review_threads_and_size() {
-        let (listing, _) = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
+        let listing = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
         assert!(
             listing
                 .prs
@@ -187,7 +408,7 @@ mod tests {
 
     #[test]
     fn marks_rows_from_the_review_request_search_and_adds_older_ones() {
-        let (listing, _) = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
+        let listing = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
         assert!(
             pr(&listing, 15251).you.review_requested,
             "listed and requested"
@@ -202,16 +423,17 @@ mod tests {
 
     #[test]
     fn the_viewers_own_prs_read_as_authored() {
-        let (listing, _) = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
+        let listing = list("repo-open.json", Scope::Repo(cli()), ItemState::Open);
         assert!(pr(&listing, 15248).you.authored);
         assert!(!pr(&listing, 15251).you.authored);
     }
 
     #[test]
     fn the_closed_repo_view_has_merged_and_closed_prs_and_skips_the_search() {
-        let (listing, replay) = list("repo-closed.json", Scope::Repo(cli()), ItemState::Closed);
-        let vars = replay.sent.lock().unwrap()[0]["variables"].clone();
-        assert_eq!(vars["prStates"], json!(["CLOSED", "MERGED"]));
+        let listing = list("repo-closed.json", Scope::Repo(cli()), ItemState::Closed);
+        let vars = listing.prs_sent["variables"].clone();
+        assert_eq!(vars["states"], json!(["CLOSED", "MERGED"]));
+        assert_eq!(listing.issues_sent["variables"]["states"], "CLOSED");
         assert_eq!(vars["open"], json!(false));
         assert!(listing.prs.iter().any(|p| p.state == PrState::Merged));
         assert!(listing.prs.iter().any(|p| p.state == PrState::Closed));
@@ -233,8 +455,7 @@ mod tests {
 
     #[test]
     fn the_queue_runs_one_search_per_kind_of_involvement() {
-        let (_, replay) = list("queue-open.json", Scope::Queue, ItemState::Open);
-        let vars = replay.sent.lock().unwrap()[0]["variables"].clone();
+        let listed = list("queue-open.json", Scope::Queue, ItemState::Open);
         let want = [
             (
                 "authored",
@@ -266,10 +487,15 @@ mod tests {
             ),
         ];
         for (alias, query) in want {
-            assert_eq!(vars[alias], query, "{alias}");
+            let sent = if alias.starts_with("issues") {
+                &listed.issues_sent
+            } else {
+                &listed.prs_sent
+            };
+            assert_eq!(sent["variables"][alias], query, "{alias}");
         }
-        let (_, closed) = list("queue-open.json", Scope::Queue, ItemState::Closed);
-        let vars = closed.sent.lock().unwrap()[0]["variables"].clone();
+        let closed = list("queue-open.json", Scope::Queue, ItemState::Closed);
+        let vars = closed.prs_sent["variables"].clone();
         assert_eq!(
             vars["authored"],
             "is:pr is:closed archived:false sort:updated-desc author:@me"
@@ -278,7 +504,7 @@ mod tests {
 
     #[test]
     fn the_queue_lists_each_pr_once_with_every_search_it_matched() {
-        let (listing, _) = list("queue-open.json", Scope::Queue, ItemState::Open);
+        let listing = list("queue-open.json", Scope::Queue, ItemState::Open);
         let keys: std::collections::HashSet<_> = listing.prs.iter().map(|p| &p.item).collect();
         assert_eq!(keys.len(), listing.prs.len(), "deduplicated");
         let none = Involvement::default();
@@ -301,9 +527,452 @@ mod tests {
         assert!(listing.issues.iter().any(|i| !i.assigned_to_you));
     }
 
+    fn replay(reply: Replay) -> (GitHub, Arc<Replay>) {
+        let replay = Arc::new(reply);
+        (GitHub::with(Gh::with(Box::new(replay.clone()))), replay)
+    }
+
+    fn cli_item(number: u64) -> ItemRef {
+        ItemRef {
+            repo: cli(),
+            number,
+        }
+    }
+
+    #[test]
+    fn a_pr_detail_has_its_branches_reviewers_files_and_timeline() {
+        let (github, replay) = replay(Replay::file("detail-pr.json"));
+        let detail = github.detail(&cli_item(15111)).unwrap();
+        let vars = replay.sent.lock().unwrap()[0]["variables"].clone();
+        assert_eq!(
+            vars,
+            json!({"owner": "cli", "name": "cli", "number": 15111})
+        );
+        assert_eq!(
+            detail.title,
+            "Mention existing branch when issue develop gets no linked branch"
+        );
+        assert!(detail.body.starts_with("Fixes #14946"));
+        assert_eq!(detail.author, "lazerg");
+        assert_eq!(detail.labels, ["external", "ready-for-review"]);
+        let DetailKind::Pr(pr) = &detail.kind else {
+            panic!("a PR: {:?}", detail.kind)
+        };
+        assert_eq!(
+            (pr.head.as_str(), pr.base.as_str()),
+            ("fix/issue-14946-existing-linked-branch", "trunk")
+        );
+        assert_eq!(
+            (pr.state, pr.merge, pr.review, pr.ci),
+            (
+                PrState::Open,
+                MergeStatus::Blocked,
+                Review::Required,
+                Ci::Failing
+            )
+        );
+        assert_eq!(
+            pr.reviewers,
+            [
+                Reviewer {
+                    login: "copilot-pull-request-reviewer".into(),
+                    verdict: Some(ReviewState::Commented)
+                },
+                Reviewer {
+                    login: "sergiou87".into(),
+                    verdict: None
+                },
+            ]
+        );
+        assert_eq!(
+            pr.size,
+            Size {
+                added: 35,
+                removed: 2
+            }
+        );
+        assert_eq!(pr.files.len(), 2);
+        assert_eq!(pr.files[1].path, "pkg/cmd/issue/develop/develop_test.go");
+        assert_eq!(
+            pr.files[1].size,
+            Size {
+                added: 32,
+                removed: 2
+            }
+        );
+        assert_eq!(
+            pr.merge_methods,
+            [MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase]
+        );
+        let kinds: Vec<&EventKind> = detail.timeline.iter().map(|e| &e.kind).collect();
+        assert!(matches!(kinds[0], EventKind::Commit { sha, .. } if sha == "f743d78"));
+        assert!(kinds.contains(&&EventKind::ReviewRequested {
+            reviewer: "sergiou87".into()
+        }));
+        assert!(kinds.contains(&&EventKind::Labeled {
+            label: "needs-triage".into(),
+            added: false
+        }));
+        assert!(kinds.iter().any(
+            |k| matches!(k, EventKind::Comment { url, .. } if url.contains("#issuecomment-"))
+        ));
+        assert!(kinds.iter().any(|k| matches!(
+            k,
+            EventKind::Review {
+                state: ReviewState::Commented,
+                ..
+            }
+        )));
+        assert!(
+            kinds
+                .iter()
+                .any(|k| matches!(k, EventKind::Referenced { .. }))
+        );
+        assert!(
+            detail.timeline.windows(2).all(|w| w[0].at <= w[1].at),
+            "oldest first"
+        );
+    }
+
+    #[test]
+    fn an_issue_detail_reads_its_close_reason() {
+        let (github, _) = replay(Replay::file("detail-issue.json"));
+        let detail = github.detail(&cli_item(15163)).unwrap();
+        assert_eq!(detail.kind, DetailKind::Issue(IssueState::NotPlanned));
+        assert_eq!(detail.author, "ElliotDrel");
+        assert_eq!(detail.labels, ["enhancement", "gh-pr"]);
+        assert!(
+            detail
+                .timeline
+                .iter()
+                .any(|e| e.kind == EventKind::Closed { not_planned: true })
+        );
+        assert!(
+            detail
+                .timeline
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Comment { .. }))
+        );
+    }
+
+    #[test]
+    fn a_missing_item_says_which() {
+        let (github, _) = replay(Replay::ok(
+            r#"{"data":{"repository":{"squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":true,"issueOrPullRequest":null}}}"#,
+        ));
+        assert_eq!(
+            github.detail(&cli_item(999999)),
+            Err(ForgeError::Failed(
+                "cli/cli has no PR or issue #999999".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn threads_list_unresolved_first_with_their_place_and_hunk() {
+        let (github, _) = replay(Replay::file("threads.json"));
+        let threads = github.threads(&cli_item(15223)).unwrap();
+        assert_eq!(threads.len(), 5);
+        let resolved: Vec<bool> = threads.iter().map(|t| t.resolved).collect();
+        assert_eq!(resolved, [false, false, true, true, true]);
+        assert_eq!(
+            threads[0].place(),
+            "pkg/cmd/api/hint.go",
+            "outdated: no line"
+        );
+        assert!(threads[0].outdated);
+        assert_eq!(threads[1].place(), "skills/gh/SKILL.md:343");
+        assert!(threads[1].id.starts_with("PRRT_"));
+        assert_eq!(threads[1].comments[0].author, "iancanderson");
+        assert_eq!(threads[1].comments.len(), 2);
+        assert!(!threads[1].hunk.is_empty() && threads[1].hunk.len() <= 4);
+        assert!(
+            threads
+                .iter()
+                .all(|t| t.hunk.iter().all(|l| !l.starts_with("@@")))
+        );
+    }
+
+    #[test]
+    fn checks_group_jobs_by_workflow_run_failures_first() {
+        let (github, _) = replay(Replay::file("checks.json"));
+        let groups = github.checks(&cli_item(15111)).unwrap();
+        let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names[0], "Lint", "the failing group first: {names:?}");
+        assert!(names.contains(&"GitHub Advanced Security"), "{names:?}");
+        let lint = &groups[0];
+        assert!(lint.run.is_some());
+        assert_eq!(lint.jobs[0].name, "govulncheck");
+        assert_eq!(lint.jobs[0].outcome, Outcome::Failed);
+        assert_eq!(lint.jobs[1].outcome, Outcome::Passed);
+        let failed = lint.jobs[0]
+            .steps
+            .iter()
+            .find(|s| s.outcome == Outcome::Failed)
+            .unwrap();
+        assert_eq!(failed.name, "Check Go vulnerabilities");
+        assert!(lint.jobs[0].duration().unwrap().as_secs() > 0);
+        assert!(lint.jobs[0].url.as_deref().unwrap().contains("/job/"));
+        let advanced = groups
+            .iter()
+            .find(|g| g.name == "GitHub Advanced Security")
+            .unwrap();
+        assert_eq!(advanced.run, None, "not an Actions run");
+    }
+
+    #[test]
+    fn a_job_log_is_plain_text_without_timestamps_or_escapes() {
+        let raw = Replay::file("job-log.txt");
+        let text = super::detail::log(&raw.stdout);
+        assert!(
+            text.starts_with("Current runner version"),
+            "{}",
+            &text[..80]
+        );
+        assert!(!text.contains('\x1b'));
+        assert!(!text.contains("2026-12-04T19:41"));
+        assert!(text.lines().any(|l| l.starts_with("##[error]")));
+        let (github, replay) = replay(raw);
+        let log = github.job_log(&cli_item(15111), 145313631391).unwrap();
+        assert_eq!(log, text);
+        assert_eq!(
+            replay.args.lock().unwrap()[0],
+            [
+                "api",
+                "--allow-escape-sequences",
+                "repos/cli/cli/actions/jobs/145313631391/logs"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_log_keeps_its_tail() {
+        let raw: String = (0..5000).map(|i| format!("line {i}\n")).collect();
+        let text = super::detail::log(raw.as_bytes());
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "… 2000 earlier lines not shown");
+        assert_eq!(lines.last(), Some(&"line 4999"));
+    }
+
+    #[test]
+    fn the_patch_is_gh_pr_diff_uncoloured() {
+        let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
+        let (github, replay) = replay(Replay::ok(diff));
+        assert_eq!(github.patch(&cli_item(7)).unwrap(), diff);
+        assert_eq!(
+            replay.args.lock().unwrap()[0],
+            ["pr", "diff", "7", "-R", "cli/cli", "--color", "never"]
+        );
+    }
+
+    /// What each action sends: `gh` arguments, and the JSON on stdin.
+    #[test]
+    fn every_action_sends_one_request() {
+        let pr = ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number: 7,
+        };
+        let cases: Vec<(Action, Vec<&str>, Value)> = vec![
+            (
+                Action::Approve { body: None },
+                vec![
+                    "api",
+                    "-X",
+                    "POST",
+                    "repos/o/r/pulls/7/reviews",
+                    "--input",
+                    "-",
+                ],
+                json!({"event": "APPROVE"}),
+            ),
+            (
+                Action::Approve {
+                    body: Some("lgtm".into()),
+                },
+                vec![
+                    "api",
+                    "-X",
+                    "POST",
+                    "repos/o/r/pulls/7/reviews",
+                    "--input",
+                    "-",
+                ],
+                json!({"event": "APPROVE", "body": "lgtm"}),
+            ),
+            (
+                Action::RequestChanges {
+                    body: "fix it".into(),
+                },
+                vec![
+                    "api",
+                    "-X",
+                    "POST",
+                    "repos/o/r/pulls/7/reviews",
+                    "--input",
+                    "-",
+                ],
+                json!({"event": "REQUEST_CHANGES", "body": "fix it"}),
+            ),
+            (
+                Action::Comment { body: "hi".into() },
+                vec![
+                    "api",
+                    "-X",
+                    "POST",
+                    "repos/o/r/issues/7/comments",
+                    "--input",
+                    "-",
+                ],
+                json!({"body": "hi"}),
+            ),
+            (
+                Action::Merge(MergeMethod::Rebase),
+                vec![
+                    "api",
+                    "-X",
+                    "PUT",
+                    "repos/o/r/pulls/7/merge",
+                    "--input",
+                    "-",
+                ],
+                json!({"merge_method": "rebase"}),
+            ),
+            (
+                Action::Close,
+                vec!["api", "-X", "PATCH", "repos/o/r/pulls/7", "--input", "-"],
+                json!({"state": "closed"}),
+            ),
+            (
+                Action::CloseIssue(CloseReason::NotPlanned),
+                vec!["api", "-X", "PATCH", "repos/o/r/issues/7", "--input", "-"],
+                json!({"state": "closed", "state_reason": "not_planned"}),
+            ),
+            (
+                Action::CloseIssue(CloseReason::Completed),
+                vec!["api", "-X", "PATCH", "repos/o/r/issues/7", "--input", "-"],
+                json!({"state": "closed", "state_reason": "completed"}),
+            ),
+            (
+                Action::Reopen,
+                vec!["api", "-X", "PATCH", "repos/o/r/issues/7", "--input", "-"],
+                json!({"state": "open"}),
+            ),
+            (
+                Action::RerunFailed { run: 42 },
+                vec![
+                    "api",
+                    "-X",
+                    "POST",
+                    "repos/o/r/actions/runs/42/rerun-failed-jobs",
+                    "--input",
+                    "-",
+                ],
+                json!({}),
+            ),
+        ];
+        for (action, args, body) in cases {
+            let (github, replay) = replay(Replay::ok("{}"));
+            github.act(&pr, &action).unwrap();
+            assert_eq!(replay.args.lock().unwrap()[0], args, "{action:?}");
+            assert_eq!(replay.sent.lock().unwrap()[0], body, "{action:?}");
+        }
+        for (draft, args) in [
+            (true, vec!["pr", "ready", "7", "-R", "o/r", "--undo"]),
+            (false, vec!["pr", "ready", "7", "-R", "o/r"]),
+        ] {
+            let (github, replay) = replay(Replay::ok(""));
+            github.act(&pr, &Action::SetDraft(draft)).unwrap();
+            assert_eq!(replay.args.lock().unwrap()[0], args);
+        }
+        let (github, replay) = replay(Replay::ok(
+            r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"url":"u"}}}}"#,
+        ));
+        github
+            .act(
+                &pr,
+                &Action::Reply {
+                    thread: "PRRT_1".into(),
+                    body: "done".into(),
+                },
+            )
+            .unwrap();
+        let sent = &replay.sent.lock().unwrap()[0];
+        assert!(
+            sent["query"]
+                .as_str()
+                .unwrap()
+                .contains("addPullRequestReviewThreadReply")
+        );
+        assert_eq!(
+            sent["variables"],
+            json!({"thread": "PRRT_1", "body": "done"})
+        );
+    }
+
+    /// Recorded from the sandbox repo: approving your own PR.
+    #[test]
+    fn a_refused_action_reports_githubs_reason() {
+        let (github, _) = replay(Replay::exit(
+            Some(1),
+            r#"{"message":"Unprocessable Entity","errors":["Review Can not approve your own pull request"],"documentation_url":"https://docs.github.com/rest/pulls/reviews#create-a-review-for-a-pull-request","status":"422"}"#,
+            "gh: Unprocessable Entity (HTTP 422)",
+        ));
+        let pr = cli_item(2);
+        assert_eq!(
+            github.act(&pr, &Action::Approve { body: None }),
+            Err(ForgeError::Failed(
+                "GitHub said: Review Can not approve your own pull request".into()
+            ))
+        );
+        let (github, _) = replay(Replay::exit(
+            Some(1),
+            r#"{"message":"Pull Request is not mergeable","documentation_url":"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"405"}"#,
+            "gh: Pull Request is not mergeable (HTTP 405)",
+        ));
+        assert_eq!(
+            github.act(&pr, &Action::Merge(MergeMethod::Squash)),
+            Err(ForgeError::Failed(
+                "GitHub said: Pull Request is not mergeable".into()
+            ))
+        );
+    }
+
+    /// Re-records the Detail fixtures from public cli/cli items: a PR with
+    /// a failing check, a PR with resolved and outdated threads, and an
+    /// issue closed as not planned.
+    /// `cargo test record_detail_fixtures -- --ignored`
+    #[test]
+    #[ignore = "calls GitHub through gh"]
+    fn record_detail_fixtures() {
+        let dir = format!("{}/src/forge/github/fixtures", env!("CARGO_MANIFEST_DIR"));
+        let gh = Gh::new();
+        let item = |n: u64| ItemRef {
+            repo: cli(),
+            number: n,
+        };
+        let graphql = |name: &str, document: &str, n: u64| {
+            let data = gh.graphql(document, item_vars(&item(n))).unwrap();
+            let text = serde_json::to_string_pretty(&json!({ "data": data })).unwrap();
+            std::fs::write(format!("{dir}/{name}"), text + "\n").unwrap();
+        };
+        graphql("detail-pr.json", &query::detail(), 15111);
+        graphql("detail-issue.json", &query::detail(), 15163);
+        graphql("threads.json", query::THREADS, 15223);
+        graphql("checks.json", query::CHECKS, 15111);
+        let log = gh
+            .text(&[
+                "api",
+                "--allow-escape-sequences",
+                "repos/cli/cli/actions/jobs/145313631391/logs",
+            ])
+            .unwrap();
+        std::fs::write(format!("{dir}/job-log.txt"), log).unwrap();
+    }
+
     /// Re-records the fixtures from public cli/cli data, with the same
-    /// documents `list` sends; searches name public accounts in place of
-    /// `@me`, and the viewer's login is replaced.
+    /// documents `list` sends and both kinds' replies in one file. Searches
+    /// name public accounts in place of `@me`, and the viewer's login is
+    /// replaced.
     /// `cargo test record_fixtures -- --ignored`
     #[test]
     #[ignore = "calls GitHub through gh"]
@@ -312,15 +981,27 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let gh = Gh::new();
         let record = |name: &str, scope: Scope, state: ItemState, who: &str, first: u32| {
-            let (document, mut variables) = request(&scope, state, who, first);
-            if let Scope::Queue = scope {
-                for value in variables.as_object_mut().unwrap().values_mut() {
-                    if let Some(q) = value.as_str() {
-                        *value = json!(format!("{q} repo:cli/cli"));
+            let mut data = json!({});
+            for kind in [Kind::Prs, Kind::Issues] {
+                let (document, mut variables) =
+                    request(&scope, state, kind, Depth::Full, who, first);
+                if let Scope::Queue = scope {
+                    for value in variables.as_object_mut().unwrap().values_mut() {
+                        if let Some(q) = value.as_str() {
+                            *value = json!(format!("{q} repo:cli/cli"));
+                        }
+                    }
+                }
+                let reply = gh.graphql(&document, variables).unwrap();
+                for (key, value) in reply.as_object().unwrap() {
+                    match (data.get_mut(key), value) {
+                        (Some(Value::Object(have)), Value::Object(more)) => {
+                            have.extend(more.clone());
+                        }
+                        _ => data[key] = value.clone(),
                     }
                 }
             }
-            let mut data = gh.graphql(&document, variables).unwrap();
             data["viewer"]["login"] = json!("hemlock-viewer");
             let text = serde_json::to_string_pretty(&json!({ "data": data })).unwrap();
             let text = text.replace(&format!("\"{who}\""), "\"hemlock-viewer\"");

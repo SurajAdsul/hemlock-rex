@@ -1,0 +1,536 @@
+use super::*;
+use crate::forge::github::GitHub;
+use crate::forge::github::gh::Gh;
+use crate::forge::github::gh::fixture::Replay;
+use crate::forge::{Forge, Outcome};
+use crate::pulls::section::tests::row;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use std::sync::Arc;
+
+fn cli() -> RepoId {
+    "cli/cli".parse().unwrap()
+}
+
+fn item(number: u64) -> ItemRef {
+    ItemRef {
+        repo: cli(),
+        number,
+    }
+}
+
+fn github(fixture: &str) -> GitHub {
+    GitHub::with(Gh::with(Box::new(Arc::new(Replay::file(fixture)))))
+}
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn press(d: &mut Detail, keys: &str) -> Vec<Effect> {
+    keys.chars()
+        .flat_map(|c| {
+            d.key(match c {
+                '\r' => key(KeyCode::Enter),
+                '\t' => key(KeyCode::Tab),
+                '\x1b' => key(KeyCode::Esc),
+                c => key(KeyCode::Char(c)),
+            })
+        })
+        .collect()
+}
+
+fn now() -> jiff::Timestamp {
+    "2026-12-06T00:00:00Z".parse().unwrap()
+}
+
+/// cli/cli#15111, loaded with its threads and checks as recorded.
+fn pr() -> Detail {
+    let (mut d, _) = Detail::new(item(15111), None, None, false);
+    d.done(&Done::Detail {
+        item: item(15111),
+        result: github("detail-pr.json").detail(&item(15111)),
+    });
+    d.done(&Done::Threads {
+        item: item(15111),
+        result: github("threads.json").threads(&item(15111)),
+    });
+    d.done(&Done::Checks {
+        item: item(15111),
+        result: github("checks.json").checks(&item(15111)),
+    });
+    d
+}
+
+fn issue() -> Detail {
+    let (mut d, _) = Detail::new(item(15163), None, Some(cli()), false);
+    d.done(&Done::Detail {
+        item: item(15163),
+        result: github("detail-issue.json").detail(&item(15163)),
+    });
+    d
+}
+
+fn screen(d: &Detail, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| d.draw(f, f.area(), now())).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol().to_owned())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn acts(effects: &[Effect]) -> Vec<Action> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Fetch(Job::Act { action, .. }) => Some(action.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn fetches(effects: &[Effect]) -> Vec<Job> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Fetch(job) => Some(job.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn opening_fetches_the_item_threads_and_checks_at_once() {
+    let (_, effects) = Detail::new(item(7), None, None, true);
+    assert_eq!(
+        fetches(&effects),
+        [
+            Job::Detail(item(7)),
+            Job::Threads(item(7)),
+            Job::Checks(item(7))
+        ]
+    );
+    let mut seed = row(7);
+    seed.title = "Seeded title".into();
+    let issue_row = crate::forge::IssueRow {
+        item: item(8),
+        title: "An issue".into(),
+        author: "a".into(),
+        url: "u".into(),
+        updated: now(),
+        state: IssueState::Open,
+        labels: vec![],
+        comments: 0,
+        assigned_to_you: false,
+    };
+    let (_, effects) = Detail::new(item(8), Some(Seed::Issue(issue_row)), None, false);
+    assert_eq!(
+        fetches(&effects),
+        [Job::Detail(item(8))],
+        "an issue has no checks"
+    );
+    let (d, _) = Detail::new(item(7), Some(Seed::Pr(seed)), None, false);
+    let shown = screen(&d, 80, 12);
+    assert!(
+        shown.contains("Seeded title"),
+        "the row paints first:\n{shown}"
+    );
+    assert!(shown.contains("Loading…"), "{shown}");
+}
+
+#[test]
+fn summary_shows_status_branch_reviewers_labels_failures_and_the_body() {
+    let shown = screen(&pr(), 100, 30);
+    for want in [
+        "Mention existing branch when issue develop gets no linked branch",
+        "● Open   cli/cli#15111 · lazerg · opened",
+        "+35 −2",
+        "Summary    Timeline    Comments 7    Checks    Code 2",
+        "✗ 1 of 11 failing",
+        "Status     Blocked by required reviews or checks",
+        "Branch     fix/issue-14946-existing-linked-branch → trunk",
+        "◆ copilot-pull-request-reviewer commented",
+        "○ sergiou87 requested",
+        "Labels     external  ready-for-review",
+        "✗ Lint / govulncheck",
+        "Threads    2 unresolved review threads",
+        "Fixes #14946",
+        "Description",
+    ] {
+        assert!(shown.contains(want), "{want:?} in\n{shown}");
+    }
+}
+
+#[test]
+fn timeline_lists_events_oldest_first() {
+    let mut d = pr();
+    press(&mut d, "2");
+    let shown = screen(&d, 100, 40);
+    let opened = shown.find("lazerg opened this pull request").expect(&shown);
+    let commit = shown.find("f743d78 Mention existing branch").expect(&shown);
+    assert!(opened < commit, "{shown}");
+    assert!(
+        shown.contains("lazerg asked sergiou87 for a review"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("github-actions removed the label needs-triage"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("ghost"),
+        "requests from unknown reviewers are skipped"
+    );
+}
+
+#[test]
+fn comments_put_unresolved_threads_first_and_enter_replies_to_the_picked_one() {
+    let mut d = pr();
+    press(&mut d, "]");
+    assert_eq!(d.tab, Tab::Comments);
+    let shown = screen(&d, 100, 30);
+    assert!(
+        shown.contains("▶  pkg/cmd/api/hint.go  unresolved · outdated"),
+        "{shown}"
+    );
+    assert!(shown.contains("enter replies"), "{shown}");
+    press(&mut d, "]\r");
+    assert!(
+        matches!(&d.mode, Mode::Compose { what: Compose::Reply { place, .. }, .. } if place == "skills/gh/SKILL.md:343")
+    );
+    let thread = d.threads.value.as_ref().unwrap()[1].id.clone();
+    let shown = screen(&d, 100, 30);
+    assert!(shown.contains("Reply on skills/gh/SKILL.md:343"), "{shown}");
+    let effects = press(&mut d, "Done\r");
+    assert_eq!(
+        acts(&effects),
+        [Action::Reply {
+            thread,
+            body: "Done".into()
+        }]
+    );
+    assert!(
+        d.key(key(KeyCode::Char('c')))
+            .iter()
+            .any(|e| matches!(e, Effect::Say(s) if s.contains("one action at a time")))
+    );
+}
+
+#[test]
+fn replying_to_a_conversation_comment_quotes_it() {
+    let mut d = issue();
+    press(&mut d, "]");
+    let Some(Entry::Said { body, .. }) = d.entries().first().copied() else {
+        panic!("a comment first")
+    };
+    let first_line = body.trim().lines().next().unwrap().to_owned();
+    press(&mut d, "\r");
+    let effects = press(&mut d, "thanks\r");
+    let sent = acts(&effects);
+    let [Action::Comment { body }] = sent.as_slice() else {
+        panic!("a comment: {effects:?}")
+    };
+    assert!(body.starts_with(&format!("> {first_line}")), "{body}");
+    assert!(body.ends_with("\n\nthanks"), "{body}");
+}
+
+#[test]
+fn merging_chooses_an_allowed_method_then_confirms() {
+    let mut d = pr();
+    assert!(press(&mut d, "m").is_empty());
+    let shown = screen(&d, 120, 30);
+    assert!(
+        shown.contains("Merge cli/cli#15111 into trunk   s Squash and merge   m Create a merge commit   r Rebase and merge"),
+        "{shown}"
+    );
+    assert!(press(&mut d, "s").is_empty());
+    assert!(
+        screen(&d, 120, 30).contains("Squash and merge cli/cli#15111 into trunk?   enter confirm")
+    );
+    assert_eq!(
+        acts(&press(&mut d, "\r")),
+        [Action::Merge(MergeMethod::Squash)]
+    );
+
+    let mut d = pr();
+    if let Some(DetailKind::Pr(pr)) = d.detail.value.as_mut().map(|d| &mut d.kind) {
+        pr.merge_methods = vec![MergeMethod::Rebase];
+    }
+    press(&mut d, "m");
+    assert!(press(&mut d, "s").is_empty(), "squash isn't allowed here");
+    press(&mut d, "r");
+    assert_eq!(acts(&press(&mut d, "\x1b")), []);
+    assert!(matches!(d.mode, Mode::Browse), "esc cancels");
+}
+
+#[test]
+fn draft_close_and_rerun_confirm_first() {
+    let mut d = pr();
+    press(&mut d, "r");
+    assert!(
+        matches!(&d.mode, Mode::Confirm { question, .. } if question == "Convert cli/cli#15111 to a draft?")
+    );
+    assert_eq!(acts(&press(&mut d, "y")), [Action::SetDraft(true)]);
+    d.done(&Done::Acted {
+        item: item(15111),
+        action: Action::SetDraft(true),
+        result: Ok(()),
+    });
+    assert!(
+        matches!(press(&mut d, "x").as_slice(), [Effect::Say(s)] if s == "Still loading…"),
+        "no action works from the state before the last one"
+    );
+    d.done(&Done::Detail {
+        item: item(15111),
+        result: github("detail-pr.json").detail(&item(15111)),
+    });
+
+    press(&mut d, "x");
+    assert_eq!(acts(&press(&mut d, "\r")), [Action::Close]);
+    d.done(&Done::Acted {
+        item: item(15111),
+        action: Action::Close,
+        result: Ok(()),
+    });
+    d.done(&Done::Detail {
+        item: item(15111),
+        result: github("detail-pr.json").detail(&item(15111)),
+    });
+
+    press(&mut d, "4");
+    press(&mut d, "r");
+    let run = d.checks.value.as_ref().unwrap()[0].run.unwrap();
+    assert!(
+        matches!(&d.mode, Mode::Confirm { question, .. } if question == "Re-run the failed jobs of Lint?")
+    );
+    assert_eq!(acts(&press(&mut d, "\r")), [Action::RerunFailed { run }]);
+}
+
+#[test]
+fn approve_takes_an_optional_comment_and_request_changes_needs_one() {
+    let mut d = pr();
+    press(&mut d, "a");
+    assert!(screen(&d, 100, 30).contains("Approve cli/cli#15111: an optional comment"));
+    assert_eq!(acts(&press(&mut d, "\r")), [Action::Approve { body: None }]);
+    d.done(&Done::Acted {
+        item: item(15111),
+        action: Action::Approve { body: None },
+        result: Err(ForgeError::Failed(
+            "GitHub said: Review Can not approve your own pull request".into(),
+        )),
+    });
+    assert!(d.busy.is_none());
+
+    let effects = press(&mut d, "A\r");
+    assert!(matches!(effects.as_slice(), [Effect::Warn(w)] if w.starts_with("Nothing to send")));
+    assert!(
+        matches!(d.mode, Mode::Compose { .. }),
+        "stays open to write in"
+    );
+    assert_eq!(
+        acts(&press(&mut d, "fix\r")),
+        [Action::RequestChanges { body: "fix".into() }]
+    );
+}
+
+#[test]
+fn an_action_reports_its_result_and_reloads() {
+    let mut d = pr();
+    let effects = d.done(&Done::Acted {
+        item: item(15111),
+        action: Action::Approve { body: None },
+        result: Err(ForgeError::Failed(
+            "GitHub said: Review Can not approve your own pull request".into(),
+        )),
+    });
+    assert!(
+        matches!(effects.as_slice(), [Effect::Warn(w)] if w == "Couldn't approve cli/cli#15111: GitHub said: Review Can not approve your own pull request"),
+        "{effects:?}"
+    );
+    let effects = d.done(&Done::Acted {
+        item: item(15111),
+        action: Action::Merge(MergeMethod::Squash),
+        result: Ok(()),
+    });
+    assert!(matches!(&effects[0], Effect::Say(s) if s == "Squashed and merged cli/cli#15111"));
+    assert_eq!(
+        fetches(&effects),
+        [
+            Job::Detail(item(15111)),
+            Job::Threads(item(15111)),
+            Job::Checks(item(15111))
+        ]
+    );
+    let other = d.done(&Done::Acted {
+        item: item(1),
+        action: Action::Close,
+        result: Ok(()),
+    });
+    assert!(other.is_empty(), "another item's result is ignored");
+}
+
+#[test]
+fn issues_close_as_completed_or_not_planned_and_have_no_pr_actions() {
+    let mut d = issue();
+    assert_eq!(d.tabs(), ISSUE_TABS);
+    press(&mut d, "x");
+    assert!(
+        matches!(&d.mode, Mode::Confirm { question, .. } if question == "Reopen #15163?"),
+        "it's closed: reopen"
+    );
+    press(&mut d, "\x1b");
+    if let Some(detail) = d.detail.value.as_mut() {
+        detail.kind = DetailKind::Issue(IssueState::Open);
+    }
+    press(&mut d, "x");
+    assert!(screen(&d, 100, 30).contains("c Completed   n Not planned"));
+    press(&mut d, "n");
+    assert_eq!(
+        acts(&press(&mut d, "\r")),
+        [Action::CloseIssue(CloseReason::NotPlanned)]
+    );
+    d.done(&Done::Acted {
+        item: item(15163),
+        action: Action::CloseIssue(CloseReason::NotPlanned),
+        result: Ok(()),
+    });
+    d.done(&Done::Detail {
+        item: item(15163),
+        result: github("detail-issue.json").detail(&item(15163)),
+    });
+    assert!(
+        matches!(press(&mut d, "m").as_slice(), [Effect::Say(s)] if s.contains("Issues can be"))
+    );
+    assert!(
+        matches!(press(&mut d, "y").as_slice(), [Effect::Copy { text, .. }] if text == "https://github.com/cli/cli/issues/15163")
+    );
+}
+
+#[test]
+fn checks_open_a_jobs_steps_and_log_at_the_first_error() {
+    let mut d = pr();
+    press(&mut d, "4");
+    let shown = screen(&d, 100, 30);
+    assert!(shown.contains("LINT  2  ✗ 1 failed"), "{shown}");
+    assert!(shown.contains("▌ ✗  govulncheck"), "{shown}");
+    let effects = press(&mut d, "\r");
+    let job = d.checks.value.as_ref().unwrap()[0].jobs[0].id.unwrap();
+    assert_eq!(
+        fetches(&effects),
+        [Job::Log {
+            item: item(15111),
+            job
+        }]
+    );
+    assert!(screen(&d, 100, 30).contains("Loading the log…"));
+    let raw = Replay::file("job-log.txt");
+    d.done(&Done::Log {
+        item: item(15111),
+        job,
+        result: Ok(crate::forge::github::log_text(&raw.stdout)),
+    });
+    let shown = screen(&d, 100, 30);
+    assert!(
+        shown.contains("Lint · govulncheck · failed after 42s"),
+        "{shown}"
+    );
+    assert!(shown.contains("▌ ✗  Check Go vulnerabilities"), "{shown}");
+    assert!(
+        shown.contains("#1: internal/codespaces/connection/connection.go"),
+        "scrolled to the error:\n{shown}"
+    );
+    assert!(!shown.contains("Current runner version"), "{shown}");
+    press(&mut d, "\x1b");
+    assert!(d.log.is_none(), "esc goes back to the jobs, not the list");
+}
+
+#[test]
+fn statuses_without_a_log_say_where_to_look() {
+    let mut d = pr();
+    if let Some(groups) = d.checks.value.as_mut() {
+        groups.insert(
+            0,
+            CheckGroup {
+                name: "Statuses".into(),
+                run: None,
+                jobs: vec![CheckJob {
+                    id: None,
+                    name: "ci/external".into(),
+                    outcome: Outcome::Failed,
+                    started: None,
+                    finished: None,
+                    url: Some("https://ci.example/1".into()),
+                    steps: vec![],
+                }],
+            },
+        );
+    }
+    press(&mut d, "4");
+    assert!(fetches(&press(&mut d, "\r")).is_empty());
+    assert!(screen(&d, 100, 30).contains("o opens them"));
+    assert!(
+        matches!(press(&mut d, "o").as_slice(), [Effect::OpenBrowser(u)] if u == "https://ci.example/1")
+    );
+}
+
+#[test]
+fn copy_keys_give_the_checkout_command_link_and_number() {
+    let copied = |d: &mut Detail, c: &str| match press(d, c).as_slice() {
+        [Effect::Copy { text, .. }] => text.clone(),
+        other => panic!("{other:?}"),
+    };
+    let mut d = pr();
+    assert_eq!(copied(&mut d, "y"), "gh pr checkout 15111 -R cli/cli");
+    assert_eq!(copied(&mut d, "Y"), "https://github.com/cli/cli/pull/15111");
+    assert_eq!(copied(&mut d, "n"), "cli/cli#15111");
+    d.here = Some(cli());
+    assert_eq!(copied(&mut d, "y"), "gh pr checkout 15111");
+    assert_eq!(copied(&mut d, "n"), "#15111");
+}
+
+#[test]
+fn going_back_pops_or_quits_when_opened_alone() {
+    let mut d = pr();
+    assert!(matches!(press(&mut d, "q").as_slice(), [Effect::Pop]));
+    let (mut alone, _) = Detail::new(item(1), None, None, true);
+    assert!(matches!(
+        press(&mut alone, "\x1b").as_slice(),
+        [Effect::Quit]
+    ));
+}
+
+#[test]
+fn the_code_tab_lists_files_and_opens_them_on_github() {
+    let mut d = pr();
+    press(&mut d, "5");
+    let shown = screen(&d, 100, 20);
+    assert!(shown.contains("2 files changed  +35 −2"), "{shown}");
+    assert!(
+        shown.contains("M  pkg/cmd/issue/develop/develop_test.go"),
+        "{shown}"
+    );
+    assert!(
+        matches!(press(&mut d, "\r").as_slice(), [Effect::OpenBrowser(u)] if u.ends_with("/pull/15111/files"))
+    );
+}
+
+#[test]
+fn pasted_text_goes_into_the_comment_box() {
+    let mut d = pr();
+    press(&mut d, "c");
+    d.paste("line one\nline two");
+    assert_eq!(
+        acts(&press(&mut d, "\r")),
+        [Action::Comment {
+            body: "line one\nline two".into()
+        }]
+    );
+}

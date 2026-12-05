@@ -1,8 +1,9 @@
-//! GraphQL documents. Each listing is one document, so one round trip.
+//! GraphQL documents. Each listing of PRs or issues is one document, so
+//! one round trip.
 
 /// The fields a PR row needs. `reviewDecision` is the slow one: about a
 /// second per 50 PRs on cli/cli (measured 2026-12-05).
-const PR: &str = "
+pub const PR: &str = "
 fragment Pr on PullRequest {
   number title url updatedAt state isDraft headRefName baseRefName additions deletions
   author { login } repository { nameWithOwner }
@@ -10,6 +11,13 @@ fragment Pr on PullRequest {
   assignees(first: 10) { nodes { login } }
   reviewThreads(first: 100) { nodes { isResolved } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+}";
+
+/// The fields one line of a PR row needs, without the slow ones.
+pub const PR_QUICK: &str = "
+fragment Pr on PullRequest {
+  number title url updatedAt state isDraft headRefName baseRefName additions deletions
+  author { login } repository { nameWithOwner }
 }";
 
 const ISSUE: &str = "
@@ -20,25 +28,36 @@ fragment Issue on Issue {
   comments { totalCount }
 }";
 
-/// A repo's PRs and issues, newest activity first, and the open PRs whose
-/// review is requested from the viewer or a team of theirs.
-pub fn repo() -> String {
+/// A repo's PRs, newest activity first, and the open PRs whose review is
+/// requested from the viewer or a team of theirs.
+pub fn repo_prs(fragment: &str) -> String {
     format!(
-        "query($owner: String!, $name: String!, $prStates: [PullRequestState!]!,
-       $issueStates: [IssueState!]!, $first: Int!, $open: Boolean!, $reviewRequested: String!) {{
+        "query($owner: String!, $name: String!, $states: [PullRequestState!]!, $first: Int!,
+       $open: Boolean!, $reviewRequested: String!) {{
   viewer {{ login }}
   repository(owner: $owner, name: $name) {{
-    pullRequests(states: $prStates, first: $first, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
+    pullRequests(states: $states, first: $first, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
       nodes {{ ...Pr }}
-    }}
-    issues(states: $issueStates, first: $first, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
-      nodes {{ ...Issue assignees(first: 10) {{ nodes {{ login }} }} }}
     }}
   }}
   reviewRequested: search(type: ISSUE, first: $first, query: $reviewRequested) @include(if: $open) {{
     nodes {{ ...Pr }}
   }}
-}}{PR}{ISSUE}"
+}}{fragment}"
+    )
+}
+
+/// A repo's issues, newest activity first.
+pub fn repo_issues() -> String {
+    format!(
+        "query($owner: String!, $name: String!, $states: [IssueState!]!, $first: Int!) {{
+  viewer {{ login }}
+  repository(owner: $owner, name: $name) {{
+    issues(states: $states, first: $first, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
+      nodes {{ ...Issue assignees(first: 10) {{ nodes {{ login }} }} }}
+    }}
+  }}
+}}{ISSUE}"
     )
 }
 
@@ -47,27 +66,134 @@ pub fn repo() -> String {
 pub const QUEUE_PRS: [&str; 4] = ["authored", "reviewRequested", "reviewed", "assigned"];
 pub const QUEUE_ISSUES: [&str; 3] = ["issuesAssigned", "issuesAuthored", "issuesMentioned"];
 
-/// The viewer's PRs and issues across repos, one aliased search each.
-pub fn queue() -> String {
-    let search = |alias: &str, fragment: &str| {
-        format!(
-            "  {alias}: search(type: ISSUE, first: $first, query: ${alias}) {{ nodes {{ ...{fragment} }} }}\n"
-        )
-    };
-    let vars: Vec<String> = QUEUE_PRS
-        .iter()
-        .chain(&QUEUE_ISSUES)
-        .map(|alias| format!("${alias}: String!"))
-        .collect();
+/// The viewer's PRs or issues across repos, one aliased search each.
+pub fn queue(aliases: &[&str], fragment: &str) -> String {
+    let vars: Vec<String> = aliases.iter().map(|a| format!("${a}: String!")).collect();
     let mut body = String::new();
-    for alias in QUEUE_PRS {
-        body.push_str(&search(alias, "Pr"));
-    }
-    for alias in QUEUE_ISSUES {
-        body.push_str(&search(alias, "Issue"));
+    let name = if fragment == ISSUE { "Issue" } else { "Pr" };
+    for alias in aliases {
+        body.push_str(&format!(
+            "  {alias}: search(type: ISSUE, first: $first, query: ${alias}) {{ nodes {{ ...{name} }} }}\n"
+        ));
     }
     format!(
-        "query($first: Int!, {}) {{\n  viewer {{ login }}\n{body}}}{PR}{ISSUE}",
+        "query($first: Int!, {}) {{\n  viewer {{ login }}\n{body}}}{fragment}",
         vars.join(", ")
     )
 }
+
+pub fn queue_prs(fragment: &str) -> String {
+    queue(&QUEUE_PRS, fragment)
+}
+
+pub fn queue_issues() -> String {
+    queue(&QUEUE_ISSUES, ISSUE)
+}
+
+/// Who an assignment names: a person or a bot.
+const ASSIGNEE: &str = "... on User { login } ... on Bot { login } ... on Mannequin { login }";
+/// Who a review request names: an assignee or a team.
+const REVIEWER: &str =
+    "... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug }";
+
+/// A PR or an issue in full, with the repo's merge settings. Asks for the
+/// most recent 100 timeline events of the kinds the Timeline tab shows.
+pub fn detail() -> String {
+    let shared = "number title url body createdAt author { login }
+        labels(first: 20) { nodes { name } } assignees(first: 20) { nodes { login } }";
+    let issue_events =
+        "ISSUE_COMMENT, LABELED_EVENT, UNLABELED_EVENT, CLOSED_EVENT, REOPENED_EVENT,
+        ASSIGNED_EVENT, UNASSIGNED_EVENT, RENAMED_TITLE_EVENT, CROSS_REFERENCED_EVENT";
+    format!(
+        "query($owner: String!, $name: String!, $number: Int!) {{
+  repository(owner: $owner, name: $name) {{
+    squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
+    issueOrPullRequest(number: $number) {{
+      __typename
+      ... on Issue {{
+        {shared} state stateReason
+        timelineItems(last: 100, itemTypes: [{issue_events}]) {{ nodes {{ ...Event }} }}
+      }}
+      ... on PullRequest {{
+        {shared} state isDraft headRefName baseRefName additions deletions
+        mergeStateStatus reviewDecision
+        reviewRequests(first: 20) {{ nodes {{ requestedReviewer {{ {REVIEWER} }} }} }}
+        latestReviews(first: 20) {{ nodes {{ author {{ login }} state }} }}
+        files(first: 100) {{ nodes {{ path additions deletions changeType }} }}
+        commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state }} }} }} }}
+        timelineItems(last: 100, itemTypes: [{issue_events}, PULL_REQUEST_COMMIT,
+          PULL_REQUEST_REVIEW, REVIEW_REQUESTED_EVENT, MERGED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT,
+          READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {{ nodes {{ ...Event }} }}
+      }}
+    }}
+  }}
+}}
+fragment Event on Node {{
+  __typename
+  ... on PullRequestCommit {{ commit {{ abbreviatedOid messageHeadline committedDate
+    author {{ name user {{ login }} }} }} }}
+  ... on PullRequestReview {{ author {{ login }} state body createdAt }}
+  ... on IssueComment {{ author {{ login }} body createdAt url }}
+  ... on ReviewRequestedEvent {{ actor {{ login }} createdAt requestedReviewer {{ {REVIEWER} }} }}
+  ... on LabeledEvent {{ actor {{ login }} createdAt label {{ name }} }}
+  ... on UnlabeledEvent {{ actor {{ login }} createdAt label {{ name }} }}
+  ... on AssignedEvent {{ actor {{ login }} createdAt assignee {{ {ASSIGNEE} }} }}
+  ... on UnassignedEvent {{ actor {{ login }} createdAt assignee {{ {ASSIGNEE} }} }}
+  ... on ClosedEvent {{ actor {{ login }} createdAt stateReason }}
+  ... on ReopenedEvent {{ actor {{ login }} createdAt }}
+  ... on MergedEvent {{ actor {{ login }} createdAt mergeRefName commit {{ abbreviatedOid }} }}
+  ... on HeadRefForcePushedEvent {{ actor {{ login }} createdAt
+    beforeCommit {{ abbreviatedOid }} afterCommit {{ abbreviatedOid }} }}
+  ... on ReadyForReviewEvent {{ actor {{ login }} createdAt }}
+  ... on ConvertToDraftEvent {{ actor {{ login }} createdAt }}
+  ... on RenamedTitleEvent {{ actor {{ login }} createdAt previousTitle currentTitle }}
+  ... on CrossReferencedEvent {{ actor {{ login }} createdAt source {{
+    ... on Issue {{ number title repository {{ nameWithOwner }} }}
+    ... on PullRequest {{ number title repository {{ nameWithOwner }} }} }} }}
+}}"
+    )
+}
+
+/// A PR's review threads with their comments and diff hunks.
+pub const THREADS: &str = "
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100) {
+        nodes {
+          id isResolved isOutdated path line originalLine
+          comments(first: 50) { nodes { author { login } body createdAt url diffHunk } }
+        }
+      }
+    }
+  }
+}";
+
+/// The head commit's check suites, their jobs and steps, and its commit
+/// statuses.
+pub const CHECKS: &str = "
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      commits(last: 1) { nodes { commit {
+        checkSuites(first: 50) { nodes {
+          app { name }
+          workflowRun { databaseId workflow { name } }
+          checkRuns(first: 50) { nodes {
+            databaseId name status conclusion startedAt completedAt detailsUrl
+            steps(first: 100) { nodes { number name status conclusion startedAt completedAt } }
+          } }
+        } }
+        status { contexts { context state targetUrl createdAt } }
+      } } }
+    }
+  }
+}";
+
+/// A reply in a review thread.
+pub const REPLY: &str = "
+mutation($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) {
+    comment { url }
+  }
+}";

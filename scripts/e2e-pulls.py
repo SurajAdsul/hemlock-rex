@@ -153,6 +153,10 @@ def repo_view(session, pane):
     shown = wait_for(session, pane, listed, timeout=30)
     timings["no cache: rows on screen"] = time.time() - start
     check("hl pr in a cli/cli clone lists cli/cli's open PRs", "cli/cli" in shown and listed(shown), shown[:900])
+    print("     --- first rows, from the quick listing ---")
+    print("\n".join("     " + line for line in shown.splitlines()[:8]))
+    shown = wait_for(session, pane, lambda s: "updated just now" in s, timeout=30)
+    timings["no cache: full listing"] = time.time() - start
     check("rows show CI", "✓ CI" in shown or "✗ CI" in shown or "● CI" in shown, shown)
     check("rows show review state", any(s in shown for s in ("review required", "approved", "changes requested")),
           shown)
@@ -171,9 +175,15 @@ def repo_view(session, pane):
     print(f"     ('unresolved' on the first page: {'unresolved' in threads})")
 
     write(session, pane, "\r")
+    shown = wait_for(session, pane, lambda s: "Summary" in s and "Timeline" in s and "Branch" in s, timeout=20)
+    check("enter opens the selected PR's Detail", "Summary" in shown and "Branch" in shown, shown[:600])
+    write(session, pane, "q")
+    shown = wait_for(session, pane, lambda s: "Filter by title" in s, timeout=5)
+    check("q goes back to the list", "Filter by title" in shown, shown[:400])
+    write(session, pane, "\x0f")
     time.sleep(0.5)
     opened = open(OPENED).read().split() if os.path.exists(OPENED) else []
-    check("enter opens the selected PR in the browser", len(opened) == 1 and "/cli/cli/pull/" in opened[0], opened)
+    check("^o opens the selected PR in the browser", len(opened) == 1 and "/cli/cli/pull/" in opened[0], opened)
     write(session, pane, "\x19")
     time.sleep(0.5)
     clip = open(CLIPBOARD).read() if os.path.exists(CLIPBOARD) else ""

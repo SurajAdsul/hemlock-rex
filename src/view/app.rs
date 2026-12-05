@@ -6,22 +6,34 @@
 //! terminal, `gh` or Rex.
 
 use super::control::{self, Incoming, Request};
-use crate::forge::{Forge, ForgeError, ItemState, Listing, Scope};
+use crate::forge::{
+    Action, CheckGroup, Depth, Detail, Forge, ForgeError, ItemRef, ItemState, Kind, Listing, Scope,
+    Thread,
+};
 use crate::paths::Dirs;
 use crate::pulls::cache;
 use crate::rex::ids::BlockId;
 use anyhow::Result;
 use ratatui::Frame;
-use ratatui::crossterm::event::{self, Event, KeyEvent, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEvent, KeyEventKind,
+};
+use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Stylize};
 use ratatui::text::Line;
+use ratatui::widgets::{Paragraph, Wrap};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 pub trait Screen {
     fn key(&mut self, key: KeyEvent) -> Vec<Effect>;
+    /// Text pasted into the terminal, which arrives whole rather than as
+    /// keys, so a newline in it doesn't submit anything.
+    fn paste(&mut self, _text: &str) -> Vec<Effect> {
+        vec![]
+    }
     /// A background job this screen asked for has finished.
     fn done(&mut self, done: &Done) -> Vec<Effect>;
     fn draw(&self, frame: &mut Frame, area: Rect, now: jiff::Timestamp);
@@ -49,6 +61,8 @@ pub enum Effect {
     },
     /// A message in the status bar for a few seconds.
     Say(String),
+    /// A failure, in the status bar for longer and in red.
+    Warn(String),
     Push(Box<dyn Screen>),
     /// Replaces the whole stack, as a control request does.
     Replace(Box<dyn Screen>),
@@ -63,6 +77,7 @@ impl std::fmt::Debug for Effect {
             Effect::OpenBrowser(url) => write!(f, "OpenBrowser({url})"),
             Effect::Copy { text, what } => write!(f, "Copy({what}: {text})"),
             Effect::Say(text) => write!(f, "Say({text})"),
+            Effect::Warn(text) => write!(f, "Warn({text})"),
             Effect::Push(_) => f.write_str("Push(..)"),
             Effect::Replace(_) => f.write_str("Replace(..)"),
             Effect::Pop => f.write_str("Pop"),
@@ -77,6 +92,18 @@ pub enum Job {
     List {
         scope: Scope,
         state: ItemState,
+        kind: Kind,
+    },
+    Detail(ItemRef),
+    Threads(ItemRef),
+    Checks(ItemRef),
+    Log {
+        item: ItemRef,
+        job: u64,
+    },
+    Act {
+        item: ItemRef,
+        action: Action,
     },
     Diff(crate::diff::Job),
 }
@@ -86,11 +113,71 @@ pub enum Done {
     Listing {
         scope: Scope,
         state: ItemState,
-        /// From the cache, with the fresh listing still to come.
-        cached: bool,
+        kind: Kind,
+        /// From the cache or a quick first call, with the full listing
+        /// still to come.
+        provisional: bool,
         result: Result<Listing, ForgeError>,
     },
+    Detail {
+        item: ItemRef,
+        result: Result<Detail, ForgeError>,
+    },
+    Threads {
+        item: ItemRef,
+        result: Result<Vec<Thread>, ForgeError>,
+    },
+    Checks {
+        item: ItemRef,
+        result: Result<Vec<CheckGroup>, ForgeError>,
+    },
+    Log {
+        item: ItemRef,
+        job: u64,
+        result: Result<String, ForgeError>,
+    },
+    Acted {
+        item: ItemRef,
+        action: Action,
+        result: Result<(), ForgeError>,
+    },
     Diff(crate::diff::Done),
+}
+
+/// Does a job's work on the host. A listing's cache is `App::start`'s.
+fn work(forge: &dyn Forge, job: Job) -> Done {
+    match job {
+        Job::List { scope, state, kind } => Done::Listing {
+            result: forge.list(&scope, state, kind, Depth::Full),
+            scope,
+            state,
+            kind,
+            provisional: false,
+        },
+        Job::Detail(item) => Done::Detail {
+            result: forge.detail(&item),
+            item,
+        },
+        Job::Threads(item) => Done::Threads {
+            result: forge.threads(&item),
+            item,
+        },
+        Job::Checks(item) => Done::Checks {
+            result: forge.checks(&item),
+            item,
+        },
+        Job::Log { item, job } => Done::Log {
+            result: forge.job_log(&item, job),
+            item,
+            job,
+        },
+        Job::Act { item, action } => Done::Acted {
+            result: forge.act(&item, &action),
+            item,
+            action,
+        },
+        Job::Diff(_) => unreachable!("App::start runs diff jobs on diff's own threads"),
+    }
 }
 
 /// What the app needs from outside: the host, HemLock's dirs, and how to
@@ -105,18 +192,34 @@ pub struct Env {
 
 enum Msg {
     Input(Event),
-    Done(Done),
+    Done(Box<Done>),
     Control(Incoming),
 }
 
 struct App {
     stack: Vec<Box<dyn Screen>>,
-    message: Option<(String, Instant)>,
+    message: Option<Message>,
     tx: Sender<Msg>,
     env: Env,
 }
 
-const MESSAGE_FOR: Duration = Duration::from_secs(4);
+struct Message {
+    text: String,
+    warn: bool,
+    at: Instant,
+}
+
+impl Message {
+    fn expired(&self) -> bool {
+        let shown_for = if self.warn {
+            Duration::from_secs(10)
+        } else {
+            Duration::from_secs(4)
+        };
+        self.at.elapsed() > shown_for
+    }
+}
+
 /// The longest the loop waits before redrawing when nothing happens.
 const TICK: Duration = Duration::from_millis(100);
 
@@ -150,6 +253,7 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
             )
         )
         .is_ok();
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     // Keys come through the channel too, so a finished job paints at once
     // instead of waiting out a poll for input.
     let input_tx = app.tx.clone();
@@ -170,6 +274,7 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
     if enhanced {
         let _ = ratatui::crossterm::execute!(std::io::stdout(), event::PopKeyboardEnhancementFlags);
     }
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     drop(server);
     outcome
@@ -183,11 +288,7 @@ impl App {
     ) -> Result<()> {
         loop {
             let now = jiff::Timestamp::now();
-            if self
-                .message
-                .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() > MESSAGE_FOR)
-            {
+            if self.message.as_ref().is_some_and(Message::expired) {
                 self.message = None;
             }
             terminal.draw(|frame| self.draw(frame, now))?;
@@ -212,6 +313,11 @@ impl App {
                 .stack
                 .last_mut()
                 .map(|top| top.key(key))
+                .unwrap_or_default(),
+            Msg::Input(Event::Paste(text)) => self
+                .stack
+                .last_mut()
+                .map(|top| top.paste(&text))
                 .unwrap_or_default(),
             Msg::Input(_) => Vec::new(),
             Msg::Done(done) => self
@@ -261,6 +367,7 @@ impl App {
                     Err(err) => self.say(format!("Couldn't copy: {err:#}")),
                 },
                 Effect::Say(text) => self.say(text),
+                Effect::Warn(text) => self.warn(text),
                 Effect::Push(screen) => self.stack.push(screen),
                 Effect::Replace(screen) => self.stack = vec![screen],
                 Effect::Pop => {
@@ -276,68 +383,106 @@ impl App {
     }
 
     /// Starts a background job. A cached listing is read here, before the
-    /// next frame, so it paints at once.
+    /// next frame, so it paints at once. With no cache, a PR listing also
+    /// makes a quick call, whose rows paint while the full one runs.
     fn start(&mut self, job: Job) -> Vec<Effect> {
-        let (scope, state) = match job {
-            Job::List { scope, state } => (scope, state),
-            Job::Diff(job) => {
-                let tx = self.tx.clone();
-                crate::diff::start(job, move |done| {
-                    tx.send(Msg::Done(Done::Diff(done))).is_ok()
-                });
-                return Vec::new();
-            }
-        };
+        if let Job::Diff(job) = job {
+            let tx = self.tx.clone();
+            crate::diff::start(job, move |done| {
+                tx.send(Msg::Done(Box::new(Done::Diff(done)))).is_ok()
+            });
+            return Vec::new();
+        }
         let mut effects = Vec::new();
-        if let Some(listing) = cache::load(&self.env.dirs.cache, &scope, state) {
-            let done = Done::Listing {
-                scope: scope.clone(),
-                state,
-                cached: true,
-                result: Ok(listing),
-            };
-            for screen in &mut self.stack {
-                effects.extend(screen.done(&done));
+        if let Job::List { scope, state, kind } = &job {
+            match cache::load(&self.env.dirs.cache, scope, *state, *kind) {
+                Some(listing) => {
+                    let done = Done::Listing {
+                        scope: scope.clone(),
+                        state: *state,
+                        kind: *kind,
+                        provisional: true,
+                        result: Ok(listing),
+                    };
+                    for screen in &mut self.stack {
+                        effects.extend(screen.done(&done));
+                    }
+                }
+                None if *kind == Kind::Prs => {
+                    let (forge, tx) = (self.env.forge.clone(), self.tx.clone());
+                    let (scope, state, kind) = (scope.clone(), *state, *kind);
+                    std::thread::spawn(move || {
+                        if let Ok(listing) = forge.list(&scope, state, kind, Depth::Quick) {
+                            let _ = tx.send(Msg::Done(Box::new(Done::Listing {
+                                scope,
+                                state,
+                                kind,
+                                provisional: true,
+                                result: Ok(listing),
+                            })));
+                        }
+                    });
+                }
+                None => {}
             }
         }
         let forge = self.env.forge.clone();
         let cache_dir = self.env.dirs.cache.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let result = forge.list(&scope, state);
-            if let Ok(listing) = &result {
+            let done = work(forge.as_ref(), job);
+            if let Done::Listing {
+                result: Ok(listing),
+                ..
+            } = &done
+            {
                 let _ = cache::store(&cache_dir, listing);
             }
-            let _ = tx.send(Msg::Done(Done::Listing {
-                scope,
-                state,
-                cached: false,
-                result,
-            }));
+            let _ = tx.send(Msg::Done(Box::new(done)));
         });
         effects
     }
 
     fn say(&mut self, text: String) {
-        self.message = Some((text, Instant::now()));
+        self.message = Some(Message {
+            text,
+            warn: false,
+            at: Instant::now(),
+        });
+    }
+
+    fn warn(&mut self, text: String) {
+        self.message = Some(Message {
+            text,
+            warn: true,
+            at: Instant::now(),
+        });
     }
 
     fn draw(&self, frame: &mut Frame, now: jiff::Timestamp) {
         let Some(top) = self.stack.last() else {
             return;
         };
+        let status_line = match &self.message {
+            Some(Message {
+                text, warn: true, ..
+            }) => Line::from(format!(" {text}")).fg(Color::Red),
+            Some(Message { text, .. }) => Line::from(format!(" {text}")).fg(Color::Cyan),
+            None => top.status(now),
+        };
+        let width = usize::from(frame.area().width.max(1));
+        let rows = status_line.width().div_ceil(width).clamp(1, 3) as u16;
         let [body, status, footer] = Layout::vertical([
             Constraint::Fill(1),
-            Constraint::Length(1),
+            Constraint::Length(rows),
             Constraint::Length(1),
         ])
         .areas(frame.area());
         top.draw(frame, body, now);
-        let status_line = match &self.message {
-            Some((text, _)) => Line::from(format!(" {text}")).fg(Color::Cyan),
-            None => top.status(now),
-        };
-        frame.render_widget(status_line, status);
+        frame.render_widget(
+            Paragraph::new(status_line).wrap(Wrap { trim: false }),
+            status,
+        );
         frame.render_widget(top.keys(), footer);
     }
 }
