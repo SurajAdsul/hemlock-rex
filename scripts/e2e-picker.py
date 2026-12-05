@@ -299,6 +299,21 @@ def prompt_file(id):
 
 def library_changes(session, target):
     """Delete, pin and duplicate from the picker, checked on disk and on screen."""
+    with open(prompt_file("unused"), "w") as f:
+        f.write("---\ntitle: Never picked\n---\nbody\n")
+    popup = open_picker(session, target)
+    shown = screen(session, popup)
+    check("list rows show app badges", "1 Review this branch  cc cx" in shown, shown[-600:])
+    check("the preview shows tags, apps and usage",
+          all(s in shown for s in ("tags: review, git", "apps: claude, codex", "used 3× · last just now")),
+          shown[-900:])
+    typing(session, popup, "never picked")
+    shown = screen(session, popup)
+    check("an unused prompt's preview says so", "never used" in shown, shown[-600:])
+    press(session, popup, ESC)
+    wait_closed(session, popup)
+    os.remove(prompt_file("unused"))
+
     popup = open_picker(session, target)
     typing(session, popup, "recent")
     press(session, popup, ctrl("d"))

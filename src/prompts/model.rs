@@ -87,6 +87,17 @@ impl App {
             .map_or(App::Shell, App::named)
     }
 
+    /// Two letters for a list row: `cc`, `cx`, `sh`, or the start of the
+    /// program's name.
+    pub fn badge(&self) -> String {
+        match self {
+            App::Claude => "cc".to_owned(),
+            App::Codex => "cx".to_owned(),
+            App::Shell => "sh".to_owned(),
+            App::Other(name) => name.chars().take(2).collect(),
+        }
+    }
+
     pub fn label(&self) -> &str {
         match self {
             App::Claude => "claude",
@@ -136,5 +147,14 @@ mod tests {
             App::Other("vim".into())
         );
         assert_eq!(App::named("Claude"), App::Claude);
+    }
+
+    #[test]
+    fn badges_are_two_letters() {
+        let badges: Vec<String> = ["claude", "codex", "zsh", "vim", "x"]
+            .iter()
+            .map(|n| App::named(n).badge())
+            .collect();
+        assert_eq!(badges, ["cc", "cx", "sh", "vi", "x"]);
     }
 }

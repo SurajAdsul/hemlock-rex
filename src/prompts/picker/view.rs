@@ -129,10 +129,15 @@ fn browse(frame: &mut Frame, area: Rect, query: &str, selected: usize, cx: &Cont
         .iter()
         .map(|p| {
             let slot = p.pinned.map_or("  ".to_owned(), |n| format!("{n} "));
-            ListItem::new(Line::from(vec![
+            let mut row = Line::from(vec![
                 Span::raw(slot).fg(Color::DarkGray),
                 Span::raw(p.title.clone()),
-            ]))
+            ]);
+            if !p.apps.is_empty() {
+                let badges: Vec<String> = p.apps.iter().map(|a| a.badge()).collect();
+                row.push_span(Span::raw(format!("  {}", badges.join(" "))).fg(Color::DarkGray));
+            }
+            ListItem::new(row)
         })
         .collect();
     let empty = items.is_empty();
@@ -144,7 +149,11 @@ fn browse(frame: &mut Frame, area: Rect, query: &str, selected: usize, cx: &Cont
     frame.render_stateful_widget(list, list_area, &mut state);
 
     let preview = match state.selected().and_then(|i| shown.get(i)) {
-        Some(prompt) => preview_text(prompt, &[], cx),
+        Some(prompt) => {
+            let mut text = Text::from(details(prompt, cx));
+            text.extend(preview_text(prompt, &[], cx));
+            text
+        }
         None if cx.lib.prompts.is_empty() => Text::from("No prompts yet. Press ^n to write one."),
         None => Text::from("Nothing matches."),
     };
@@ -250,6 +259,53 @@ fn failed(frame: &mut Frame, area: Rect, undelivered: &Undelivered) {
     );
 }
 
+/// Tags, apps and usage, dimmed, above the preview's body.
+fn details(prompt: &Prompt, cx: &Context) -> Vec<Line<'static>> {
+    let mut facts = Vec::new();
+    if !prompt.tags.is_empty() {
+        facts.push(format!("tags: {}", prompt.tags.join(", ")));
+    }
+    if !prompt.apps.is_empty() {
+        let apps: Vec<&str> = prompt.apps.iter().map(|a| a.label()).collect();
+        facts.push(format!("apps: {}", apps.join(", ")));
+    }
+    let usage = match cx.lib.usage.of(&prompt.id) {
+        Some(used) => format!(
+            "used {}× · last {}",
+            used.count,
+            ago(cx.now - used.last_used)
+        ),
+        None => "never used".to_owned(),
+    };
+    let dim = Style::new().fg(Color::DarkGray);
+    let mut lines: Vec<Line> = facts.into_iter().map(|f| Line::styled(f, dim)).collect();
+    lines.push(Line::styled(usage, dim));
+    lines.push(Line::default());
+    lines
+}
+
+/// How long ago, roughly: "just now", "5m ago", "3h ago", "2d ago" and so on.
+fn ago(seconds: i64) -> String {
+    let minutes = seconds / 60;
+    let hours = minutes / 60;
+    let days = hours / 24;
+    if minutes < 1 {
+        "just now".to_owned()
+    } else if hours < 1 {
+        format!("{minutes}m ago")
+    } else if days < 1 {
+        format!("{hours}h ago")
+    } else if days < 14 {
+        format!("{days}d ago")
+    } else if days < 60 {
+        format!("{}w ago", days / 7)
+    } else if days < 365 {
+        format!("{}mo ago", days / 30)
+    } else {
+        format!("{}y ago", days / 365)
+    }
+}
+
 /// The prompt's body with builtins shown as their values and user variables
 /// as typed so far, each highlighted.
 fn preview_text(prompt: &Prompt, fields: &[(String, String)], cx: &Context) -> Text<'static> {
@@ -286,4 +342,29 @@ fn preview_text(prompt: &Prompt, fields: &[(String, String)], cx: &Context) -> T
         }
     }
     Text::from(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ages_read_in_the_largest_whole_unit() {
+        let cases = [
+            (-5, "just now"),
+            (59, "just now"),
+            (60, "1m ago"),
+            (3_599, "59m ago"),
+            (3_600, "1h ago"),
+            (86_399, "23h ago"),
+            (86_400, "1d ago"),
+            (13 * 86_400, "13d ago"),
+            (14 * 86_400, "2w ago"),
+            (90 * 86_400, "3mo ago"),
+            (800 * 86_400, "2y ago"),
+        ];
+        for (seconds, want) in cases {
+            assert_eq!(ago(seconds), want, "{seconds}s");
+        }
+    }
 }
