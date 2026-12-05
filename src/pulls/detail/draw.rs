@@ -1099,10 +1099,10 @@ fn draw_prompt(d: &Detail, frame: &mut Frame, area: Rect) {
 
 const HELP: &[(&str, &str)] = &[
     ("←→, tab, 1-5", "switch tabs"),
-    (
-        "↑↓ j k, space b, g G",
-        "scroll; on Checks and Code, pick a job or file",
-    ),
+    ("↑↓ j k", "scroll; on Checks and Code, pick a job or file"),
+    ("space b, PgDn PgUp", "scroll a page"),
+    ("^d ^u", "scroll half a page"),
+    ("g G, Home End", "go to the top or the bottom"),
     (
         "enter",
         "Comments: reply · Checks: steps and log · Code: review the diff here",

@@ -1642,7 +1642,7 @@ impl DiffScreen {
 const HELP: &[(&str, &str)] = &[
     ("j/k  ↓/↑", "move between lines"),
     ("d/^d  u/^u", "half a page down or up"),
-    ("space  b", "a page down or up"),
+    ("space b  ^f/^b", "a page down or up"),
     ("g  G", "first or last line"),
     ("]/n  [/N", "next or previous file"),
     (
@@ -1854,7 +1854,9 @@ impl Screen for DiffScreen {
 
     fn keys(&self) -> Line<'static> {
         let text = match (&self.overlay, self.select_from.is_some()) {
-            (Overlay::Input { .. }, _) => " enter save · alt+enter new line · esc cancel",
+            (Overlay::Input { .. }, _) => {
+                " enter save · ctrl+g save and post · alt+enter new line · esc cancel"
+            }
             (Overlay::Files { .. }, _) => " type to filter · ↑↓ move · enter open · esc close",
             (Overlay::Comments { .. }, _) => {
                 " enter jump · e edit · d delete · y copy · p post · esc close"

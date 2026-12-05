@@ -78,9 +78,10 @@ pub struct DiffArgs {
     /// Old and new side by side (i switches).
     #[arg(long)]
     split: bool,
-    /// Paths to limit the diff to, or a revision to show against its
-    /// parent. Without either, everything uncommitted is shown.
-    #[arg(value_name = "PATH | REVISION")]
+    /// Paths to limit the diff to, a revision to show against its parent,
+    /// or a PR to review: owner/repo#number, #number or a PR link. Without
+    /// any, everything uncommitted is shown.
+    #[arg(value_name = "PATH | REVISION | PR")]
     targets: Vec<String>,
 }
 

@@ -35,7 +35,8 @@ enum Cmd {
     /// owner/repo#number or link opens that PR or issue.
     Pr(pulls::PrArgs),
     /// Review changes in this repo: uncommitted (the default), --staged,
-    /// --branch, --range, a revision or a --patch, side by side or inline.
+    /// --branch, --range, a revision, a --patch or a PR, side by side or
+    /// inline.
     Diff(diff::DiffArgs),
     /// List the review comments saved in hl diff.
     Comments(diff::CommentsArgs),
