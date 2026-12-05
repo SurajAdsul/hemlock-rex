@@ -252,8 +252,11 @@ def reading(session, pane):
     shown = wait_for(session, pane, lambda s: "fn one() {}" in s and "fn three() {}" in s, timeout=5)
     check("enter on a fold shows the unchanged lines", "fn three() {}" in shown, shown)
     send(session, pane, "y")
-    time.sleep(0.4)
-    clip = open(CLIPBOARD).read() if os.path.exists(CLIPBOARD) else ""
+    clip = ""
+    deadline = time.time() + 3
+    while time.time() < deadline and not clip:
+        clip = open(CLIPBOARD).read() if os.path.exists(CLIPBOARD) else ""
+        time.sleep(0.05)
     check("y copies the line with its place", clip.startswith("app.rs:") and "(uncommitted changes)" in clip, clip)
     quit_viewer(session, pane)
 

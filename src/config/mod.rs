@@ -11,6 +11,9 @@
 //! open = "smart"          # or "popup", "tab", "split"
 //! hide = []               # send-to-agent actions to leave out of the menu
 //!
+//! [agents]
+//! cli = "claude"          # only this CLI's panes receive sends; unset: any
+//!
 //! [diff]
 //! open = "smart"          # where ⇧⌘D opens hl diff, as [pulls] open
 //! layout = "split"        # or "inline"
@@ -32,7 +35,16 @@ pub struct Config {
     #[serde(default)]
     pub pulls: PullsConfig,
     #[serde(default)]
+    pub agents: AgentsConfig,
+    #[serde(default)]
     pub diff: DiffConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentsConfig {
+    /// The agent CLI that receives sends; overrides `hl agents --set`.
+    pub cli: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -63,8 +75,15 @@ pub struct PullsConfig {
     pub order: Order,
     #[serde(default)]
     pub open: Placement,
+    /// Send-to-agent actions left out of the menu, by id.
     #[serde(default)]
-    #[expect(dead_code, reason = "phase 2's send-to-agent menu reads it")]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by pulls::send, which phase 5 puts on PR rows"
+        )
+    )]
     pub hide: Vec<String>,
 }
 

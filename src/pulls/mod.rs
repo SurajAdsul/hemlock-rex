@@ -4,6 +4,11 @@
 pub mod cache;
 pub mod list;
 pub mod section;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "phase 5 puts these actions on PR rows")
+)]
+pub mod send;
 
 use crate::config::Config;
 use crate::features::{ActionSpec, Feature, MenuEntry};

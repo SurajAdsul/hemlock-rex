@@ -302,6 +302,7 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
+ "filedescriptor",
  "mio",
  "parking_lot",
  "rustix",
@@ -594,6 +595,7 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
+ "crossterm",
  "jiff",
  "libc",
  "notify-debouncer-mini",

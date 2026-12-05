@@ -28,6 +28,11 @@ pub trait Screen {
     /// What the status bar says when there's no message.
     fn status(&self, now: jiff::Timestamp) -> Line<'static>;
     fn keys(&self) -> Line<'static>;
+    /// Called every tick, for a screen that runs work of its own (the
+    /// send box gathers and delivers off the UI thread).
+    fn poll(&mut self) -> Vec<Effect> {
+        Vec::new()
+    }
 }
 
 pub enum Effect {
@@ -46,10 +51,6 @@ pub enum Effect {
     Push(Box<dyn Screen>),
     /// Replaces the whole stack, as a control request does.
     Replace(Box<dyn Screen>),
-    #[expect(
-        dead_code,
-        reason = "the Detail screen (phase 3) pops back to the list"
-    )]
     Pop,
     Quit,
 }
@@ -183,6 +184,10 @@ impl App {
                     return Ok(());
                 }
                 next = rx.try_recv().ok();
+            }
+            let polled: Vec<Effect> = self.stack.iter_mut().flat_map(|s| s.poll()).collect();
+            if !self.run_effects(polled)? {
+                return Ok(());
             }
         }
     }

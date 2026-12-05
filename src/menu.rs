@@ -1,4 +1,5 @@
-//! Bare `hl`: pick a feature, then run it in this pane.
+//! Bare `hl`: pick a feature, then run it in this pane. Its list is
+//! [`pick`], which `hl agents` uses too.
 
 use crate::features::{FEATURES, MenuEntry};
 use crate::paths::invoked_binary;
@@ -41,43 +42,71 @@ fn step(selected: usize, len: usize, key: Key) -> Step {
 /// so it runs in this pane. Esc quits.
 pub fn run() -> Result<()> {
     let entries: Vec<&MenuEntry> = FEATURES.iter().filter_map(|f| f.menu.as_ref()).collect();
-    let mut terminal = ratatui::try_init()?;
-    let mut selected = 0;
-    let chosen = loop {
-        terminal.draw(|frame| draw(frame, &entries, selected))?;
-        let Some(key) = translate(event::read()?) else {
-            continue;
-        };
-        match step(selected, entries.len(), key) {
-            Step::Select(i) => selected = i,
-            Step::Run(i) => break Some(entries[i]),
-            Step::Quit => break None,
-        }
-    };
-    ratatui::restore();
-    let Some(entry) = chosen else {
+    let rows: Vec<Row> = entries
+        .iter()
+        .map(|e| Row {
+            title: e.title.to_owned(),
+            subtitle: e.subtitle.to_owned(),
+        })
+        .collect();
+    let Some(chosen) = pick(" HemLock ", &rows, 0)? else {
         return Ok(());
     };
+    let entry = entries[chosen];
     let bin = invoked_binary()?;
     let err = Command::new(&bin).args(entry.args).exec();
     Err(err).with_context(|| format!("running {} {}", bin.display(), entry.args.join(" ")))
 }
 
-fn draw(frame: &mut Frame, entries: &[&MenuEntry], selected: usize) {
+pub struct Row {
+    pub title: String,
+    pub subtitle: String,
+}
+
+/// A full-screen list: Enter returns the selected row, Esc `None`.
+pub fn pick(heading: &str, rows: &[Row], selected: usize) -> Result<Option<usize>> {
+    let mut terminal = ratatui::try_init()?;
+    let mut selected = selected.min(rows.len().saturating_sub(1));
+    let chosen = loop {
+        if let Err(err) = terminal.draw(|frame| draw(frame, heading, rows, selected)) {
+            ratatui::restore();
+            return Err(err.into());
+        }
+        let Some(key) = event::read().ok().and_then(translate) else {
+            continue;
+        };
+        match step(selected, rows.len(), key) {
+            Step::Select(i) => selected = i,
+            Step::Run(i) => break Some(i),
+            Step::Quit => break None,
+        }
+    };
+    ratatui::restore();
+    Ok(chosen)
+}
+
+fn draw(frame: &mut Frame, heading: &str, rows: &[Row], selected: usize) {
     let [header, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Fill(1),
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    frame.render_widget(Line::from(" HemLock ").add_modifier(Modifier::BOLD), header);
-    let width = entries.iter().map(|e| e.title.len()).max().unwrap_or(0);
-    let items: Vec<ListItem> = entries
+    frame.render_widget(
+        Line::from(heading.to_owned()).add_modifier(Modifier::BOLD),
+        header,
+    );
+    let width = rows
         .iter()
-        .map(|e| {
+        .map(|r| r.title.chars().count())
+        .max()
+        .unwrap_or(0);
+    let items: Vec<ListItem> = rows
+        .iter()
+        .map(|r| {
             ListItem::new(Line::from(vec![
-                Span::raw(format!(" {:<width$}  ", e.title)),
-                Span::raw(e.subtitle).fg(Color::Gray),
+                Span::raw(format!(" {:<width$}  ", r.title)),
+                Span::raw(r.subtitle.clone()).fg(Color::Gray),
             ]))
         })
         .collect();
@@ -86,7 +115,7 @@ fn draw(frame: &mut Frame, entries: &[&MenuEntry], selected: usize) {
         .highlight_style(SELECTED);
     let mut state = ListState::default().with_selected(Some(selected));
     frame.render_stateful_widget(list, body, &mut state);
-    frame.render_widget(hint("⏎ open · ↑↓ move · esc quit"), footer);
+    frame.render_widget(hint("⏎ choose · ↑↓ move · esc quit"), footer);
 }
 
 fn translate(ev: event::Event) -> Option<Key> {

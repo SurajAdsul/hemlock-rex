@@ -48,6 +48,13 @@ pub struct Binding {
     pub source: Option<String>,
 }
 
+/// A Rex call run on a scoped thread, with a panic read as an error.
+pub fn join<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
+    handle
+        .join()
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("a Rex call panicked")))
+}
+
 impl Rex {
     /// `rex` on `PATH`, else in `REX_BIN_DIR` (set inside Rex panes), else
     /// where Rex for Mac keeps it. Lua's `rex.exec` runs with launchd's
