@@ -2,7 +2,7 @@
 //! list, an outline, sticky scope lines, visual selection, review
 //! comments, and asking an agent about the lines selected.
 
-use super::comments::{Review, Side, Target};
+use super::comments::{self, LineNo, Review, Side, Target};
 use super::layout::{Folds, Layout, Mode, Row};
 use super::patch::{Body, Kind, Status};
 use super::render::{Look, Mark};
@@ -100,9 +100,8 @@ enum Purpose {
 pub struct Excerpt {
     pub source: String,
     pub file: String,
-    pub side: Side,
-    pub start: u32,
-    pub end: u32,
+    pub start: LineNo,
+    pub end: LineNo,
     /// The code, as `-`/`+` lines when the range holds changes.
     pub text: String,
 }
@@ -521,18 +520,17 @@ impl DiffScreen {
                 _ => None,
             })
             .collect();
-        let line = |start_side, start, side, end| Target::Line {
+        let line = |start, end| Target::Line {
             file: path.clone(),
-            side,
             start,
             end,
-            start_side,
         };
         let (first, last) = match codes.as_slice() {
             [] => return None,
             [one] => {
                 let (side, no) = one.anchor()?;
-                return Some(line(None, no, side, no));
+                let only = LineNo { side, no };
+                return Some(line(only, only));
             }
             [first, .., last] => (first, last),
         };
@@ -541,42 +539,40 @@ impl DiffScreen {
         };
         let removed = codes.iter().any(|c| kind(&c.old, Kind::Removed));
         let added = codes.iter().any(|c| kind(&c.new, Kind::Added));
+        let old = |no| LineNo {
+            side: Side::Old,
+            no,
+        };
+        let new = |no| LineNo {
+            side: Side::New,
+            no,
+        };
         if removed && !added {
-            let (start, end) = (first.old.as_ref()?.no, last.old.as_ref()?.no);
-            return Some(line(None, start, Side::Old, end));
+            return Some(line(
+                old(first.old.as_ref()?.no),
+                old(last.old.as_ref()?.no),
+            ));
         }
         // As GitHub counts lines from the first selected to the last: a
         // removed line comes before an added one, and unchanged lines
         // count on the new side.
-        let (start_side, start) = match (&first.old, &first.new) {
-            (Some(old), _) if old.kind == Kind::Removed => (Side::Old, old.no),
-            (_, Some(new)) => (Side::New, new.no),
-            (Some(old), None) => (Side::Old, old.no),
+        let start = match (&first.old, &first.new) {
+            (Some(cell), _) if cell.kind == Kind::Removed => old(cell.no),
+            (_, Some(cell)) => new(cell.no),
+            (Some(cell), None) => old(cell.no),
             (None, None) => return None,
         };
-        let (side, end) = match (&last.old, &last.new) {
-            (_, Some(new)) => (Side::New, new.no),
-            (Some(old), None) => (Side::Old, old.no),
+        let end = match (&last.old, &last.new) {
+            (_, Some(cell)) => new(cell.no),
+            (Some(cell), None) => old(cell.no),
             (None, None) => return None,
         };
-        Some(line(
-            (start_side != side).then_some(start_side),
-            start,
-            side,
-            end,
-        ))
+        Some(line(start, end))
     }
 
     /// The selected lines, or the cursor's line, as text.
     pub fn excerpt(&self) -> Option<Excerpt> {
-        let Target::Line {
-            file,
-            side,
-            start,
-            end,
-            ..
-        } = self.target()?
-        else {
+        let Target::Line { file, start, end } = self.target()? else {
             return None;
         };
         let (from, to) = self.range();
@@ -623,7 +619,6 @@ impl DiffScreen {
         Some(Excerpt {
             source: self.loaded.as_ref()?.patch.label.clone(),
             file,
-            side,
             start,
             end,
             text,
@@ -634,11 +629,7 @@ impl DiffScreen {
         let Some(excerpt) = self.excerpt() else {
             return vec![Effect::Say("Move to a line to copy it".into())];
         };
-        let place = if excerpt.start == excerpt.end {
-            format!("{}:{}", excerpt.file, excerpt.start)
-        } else {
-            format!("{}:{}-{}", excerpt.file, excerpt.start, excerpt.end)
-        };
+        let place = comments::place(&excerpt.file, excerpt.start, excerpt.end);
         self.select_from = None;
         vec![Effect::Copy {
             text: format!("{place} ({})\n{}\n", excerpt.source, excerpt.text),
@@ -681,15 +672,17 @@ impl DiffScreen {
         }
     }
 
-    /// The scope an excerpt sits in and its text, unless the excerpt
-    /// covers it, or it's too long to send whole.
+    /// The scope an excerpt's first line sits in, on that line's side,
+    /// and its text, unless the excerpt covers it, or it's too long to
+    /// send whole.
     fn context(&self, file: usize, excerpt: &Excerpt) -> Option<(Scope, String)> {
+        let (start, end) = (excerpt.start, excerpt.end);
         let scope = self
             .syntax
-            .get(file, excerpt.side)?
-            .enclosing(excerpt.start)?
+            .get(file, start.side)?
+            .enclosing(start.no)?
             .clone();
-        if excerpt.start <= scope.start && scope.end <= excerpt.end {
+        if start.side == end.side && start.no <= scope.start && scope.end <= end.no {
             return None;
         }
         let last = if scope.end - scope.start < MAX_CONTEXT_LINES {
@@ -698,7 +691,7 @@ impl DiffScreen {
             scope.start
         };
         let text: Vec<&str> = (scope.start..=last)
-            .map(|no| self.syntax.line(file, excerpt.side, no).unwrap_or_default())
+            .map(|no| self.syntax.line(file, start.side, no).unwrap_or_default())
             .collect();
         Some((scope, text.join("\n")))
     }
@@ -1680,19 +1673,25 @@ fn ask_text(
     context: Option<&(Scope, String)>,
     origin: &Origin,
 ) -> (String, String) {
-    let side = match excerpt.side {
+    let name = |side| match side {
         Side::Old => "old",
         Side::New => "new",
     };
-    let lines = if excerpt.start == excerpt.end {
-        format!("line {}", excerpt.start)
+    let (start, end) = (excerpt.start, excerpt.end);
+    let lines = if start == end {
+        format!("line {} ({} side)", start.no, name(end.side))
+    } else if start.side == end.side {
+        format!("lines {}-{} ({} side)", start.no, end.no, name(end.side))
     } else {
-        format!("lines {}-{}", excerpt.start, excerpt.end)
+        format!(
+            "{} line {} to {} line {}",
+            name(start.side),
+            start.no,
+            name(end.side),
+            end.no
+        )
     };
-    let title = format!(
-        "{} {lines} ({side} side) · {}",
-        excerpt.file, excerpt.source
-    );
+    let title = format!("{} {lines} · {}", excerpt.file, excerpt.source);
     let mut text = crate::agent::fenced(&title, origin, &excerpt.text);
     if let Some((scope, body)) = context {
         let whole = scope.end - scope.start < MAX_CONTEXT_LINES;
@@ -1706,9 +1705,10 @@ fn ask_text(
             )
         };
         text.push_str(&format!(
-            "\n\nThey sit in `{}` ({} {span}, {side} side):\n\n{}",
+            "\n\nThey sit in `{}` ({} {span}, {} side):\n\n{}",
             scope.header,
             excerpt.file,
+            name(start.side),
             crate::agent::fence(body)
         ));
     }
@@ -2049,10 +2049,14 @@ mod tests {
             comment_target(&screen),
             Some(&Target::Line {
                 file: "src/lib.rs".into(),
-                side: Side::New,
-                start: 36,
-                end: 37,
-                start_side: None,
+                start: LineNo {
+                    side: Side::New,
+                    no: 36
+                },
+                end: LineNo {
+                    side: Side::New,
+                    no: 37
+                },
             })
         );
     }

@@ -263,9 +263,9 @@ impl Builder {
                         stale: false,
                     });
                 }
-                Target::Line { side, end, .. } => {
+                Target::Line { end, .. } => {
                     self.pending
-                        .entry((side, end))
+                        .entry((end.side, end.no))
                         .or_default()
                         .push(comment.id);
                 }
@@ -560,6 +560,7 @@ pub fn size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diff::comments::LineNo;
     use crate::diff::patch;
 
     const PATCH: &str = "diff --git a/a.rs b/a.rs
@@ -749,12 +750,13 @@ mod tests {
     fn comments_sit_under_their_last_line() {
         let mut review = Review::default();
         let at: jiff::Timestamp = "2026-12-06T10:00:00Z".parse().unwrap();
-        let line = |side, end| Target::Line {
-            file: "a.rs".into(),
-            side,
-            start: end,
-            end,
-            start_side: None,
+        let line = |side, no| {
+            let end = LineNo { side, no };
+            Target::Line {
+                file: "a.rs".into(),
+                start: end,
+                end,
+            }
         };
         review.add(line(Side::New, 4), "on the edit".into(), at);
         review.add(line(Side::Old, 4), "on the old line".into(), at);
