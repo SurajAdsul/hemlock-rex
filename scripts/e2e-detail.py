@@ -247,8 +247,14 @@ def writes(pane):
     shown = act(pane, "c", "Comment on")
     pane.write(body)
     shown = act(pane, "\r", f"Commented on {n7}")
-    comments = [c["body"] for c in gh_json("api", f"repos/{SANDBOX}/issues/7/comments")]
+    posted = gh_json("api", f"repos/{SANDBOX}/issues/7/comments")
+    comments = [c["body"] for c in posted]
     check("c posts a comment on #7", f"Commented on {n7}" in shown and body in comments, (shown[-300:], comments[-2:]))
+    # Deleted again, as is the reply below: replies piling up in #7's first
+    # thread would push its second thread off the read-only check's screen.
+    for c in posted:
+        if c["body"] == body:
+            gh("api", "-X", "DELETE", f"repos/{SANDBOX}/issues/comments/{c['id']}")
 
     reply = f"e2e reply {STAMP}"
     pane.keys("]")
@@ -257,11 +263,15 @@ def writes(pane):
     shown = act(pane, "\r", f"Replied on {n7}")
     threads = gh_json("api", "graphql", "-f", "query=query { repository(owner: \"SurajAdsul\", name: "
                       "\"hemlock-sandbox\") { pullRequest(number: 7) { reviewThreads(first: 10) { nodes { path line "
-                      "comments(first: 20) { nodes { body } } } } } } }")
+                      "comments(first: 20) { nodes { body databaseId } } } } } } }")
     replied = [t for t in threads["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
                if any(c["body"] == reply for c in t["comments"]["nodes"])]
     check("enter on a thread replies in it", f"Replied on {n7}" in shown and replied
           and replied[0]["line"] == 10, (shown[-300:], replied))
+    for t in replied:
+        for c in t["comments"]["nodes"]:
+            if c["body"] == reply:
+                gh("api", "-X", "DELETE", f"repos/{SANDBOX}/pulls/comments/{c['databaseId']}")
     pane.quit()
 
     n2 = f"{SANDBOX}#2"
