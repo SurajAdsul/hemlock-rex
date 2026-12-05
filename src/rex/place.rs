@@ -4,7 +4,7 @@
 //! busy pane gets a split to the right.
 
 use super::client::Rex;
-use super::client::panes::{Process, Split};
+use super::client::panes::{Process, Processes, Split};
 use super::doctor::{command_word, shell_quote};
 use super::ids::{BlockId, SessionId};
 use crate::config::{Config, Placement};
@@ -48,13 +48,11 @@ fn decide(placement: Placement, pane: Pane) -> Place {
 
 /// Where to open the viewer. Only smart placement asks a viewer already in
 /// the pane to switch (`switch`, true when it did); a configured placement
-/// opens somewhere new and leaves that viewer showing what it shows. A
-/// shell counts as at its prompt only while it reads keys one at a time
-/// (`reads_keys`), as a line editor does.
+/// opens somewhere new and leaves that viewer showing what it shows.
 fn choose(
     placement: Placement,
     foreground: &Process,
-    reads_keys: impl FnOnce() -> bool,
+    at_prompt: impl FnOnce() -> bool,
     switch: impl FnOnce() -> bool,
 ) -> Place {
     if placement != Placement::Smart {
@@ -62,7 +60,7 @@ fn choose(
     }
     let pane = if is_hemlock(foreground) {
         if switch() { Pane::Viewer } else { Pane::Busy }
-    } else if is_shell(foreground) && reads_keys() {
+    } else if at_prompt() {
         Pane::AtPrompt
     } else {
         Pane::Busy
@@ -74,12 +72,22 @@ fn is_shell(process: &Process) -> bool {
     crate::agent::clis::is_shell(&process.name)
 }
 
-/// The pane's shell is at its prompt: a line editor reads keys one at a
-/// time. A shell running a script looks the same in `process` (Rex
-/// reports `bash ./deploy.sh` as plain `bash`), but its `read -p` reads a
-/// line, with the terminal in canonical mode.
-fn at_prompt(rex: &Rex, session: &SessionId, block: &BlockId, foreground: &Process) -> bool {
-    is_shell(foreground) && rex.reads_keys(session, block).unwrap_or(false)
+/// The foreground is the pane's own shell: no shell runs it. Rex reports a
+/// shell running a script as the plain shell (`bash ./deploy.sh` is
+/// `bash`), and a script's line editor (`read -e`), a raw-mode child it
+/// runs without its own job (fzf, an agent under a wrapper) and a real
+/// prompt all read keys alike. What tells them apart is that a script's
+/// shell was started by another shell. So does a `bash` typed by hand at
+/// the prompt, which then gets a split instead.
+fn top_shell(processes: &Processes) -> bool {
+    processes.foreground.as_ref().is_some_and(is_shell) && !processes.ancestors.iter().any(is_shell)
+}
+
+/// The pane's shell is at its prompt: its own shell, with a line editor
+/// reading keys one at a time. A script's `read -p` reads a line, with the
+/// terminal in canonical mode.
+fn at_prompt(rex: &Rex, session: &SessionId, block: &BlockId, processes: &Processes) -> bool {
+    top_shell(processes) && rex.reads_keys(session, block).unwrap_or(false)
 }
 
 fn is_hemlock(process: &Process) -> bool {
@@ -105,14 +113,12 @@ pub fn run(
     let feature = label.strip_prefix("hemlock:").unwrap_or(label);
     let placement = Config::load(&dirs.config_file)?.placement(feature);
     let bin = invoked_binary()?;
-    let foreground = rex
-        .process(&session, &block)?
-        .foreground
-        .unwrap_or_default();
+    let processes = rex.process(&session, &block)?;
+    let foreground = processes.foreground.clone().unwrap_or_default();
     let place = choose(
         placement,
         &foreground,
-        || at_prompt(&rex, &session, &block, &foreground),
+        || at_prompt(&rex, &session, &block, &processes),
         || {
             control_dir()
                 .and_then(|dir| {
@@ -136,8 +142,7 @@ pub fn run(
         Place::Switched => rex.focus_block(&session, &block),
         Place::Type => {
             // The shell may have started a command since; then split.
-            let now = rex.process(&session, &block)?.foreground;
-            if !now.is_some_and(|now| at_prompt(&rex, &session, &block, &now)) {
+            if !at_prompt(&rex, &session, &block, &rex.process(&session, &block)?) {
                 return rex
                     .new_split(&session, &block, Split::Right, layout(), true)
                     .map(drop);
@@ -246,13 +251,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn shells_at_their_prompt_are_told_from_busy_programs() {
-        let named = |name: &str| Process {
+    fn named(name: &str) -> Process {
+        Process {
             name: name.into(),
             ..Process::default()
-        };
-        assert!(is_shell(&named("zsh")) && is_shell(&named("bash")) && is_shell(&named("fish")));
+        }
+    }
+
+    #[test]
+    fn a_pane_at_its_prompt_gets_the_command_typed_and_a_busy_one_a_split() {
         let no_viewer = || -> bool { panic!("no viewer to switch") };
         assert_eq!(
             choose(Placement::Smart, &named("zsh"), || true, no_viewer),
@@ -260,15 +267,28 @@ mod tests {
         );
         assert_eq!(
             choose(Placement::Smart, &named("bash"), || false, no_viewer),
-            Place::SplitRight,
-            "a script reading a line"
-        );
-        assert_eq!(
-            choose(Placement::Smart, &named("sleep"), || true, no_viewer),
             Place::SplitRight
         );
-        assert!(!is_shell(&named("sleep")) && !is_shell(&named("claude")));
         assert!(is_hemlock(&named("hemlock")) && !is_hemlock(&named("zsh")));
+    }
+
+    #[test]
+    fn only_the_panes_own_shell_counts_as_at_its_prompt() {
+        // As Rex reported each case (probed 2026-12-06).
+        let pane = |foreground: &str, ancestors: &[&str]| Processes {
+            foreground: Some(named(foreground)),
+            ancestors: ancestors.iter().map(|a| named(a)).collect(),
+            ..Processes::default()
+        };
+        assert!(top_shell(&pane("zsh", &[])), "Rex started zsh");
+        assert!(top_shell(&pane("zsh", &["login"])), "a login shell");
+        assert!(
+            !top_shell(&pane("bash", &["zsh"])),
+            "bash -c 'read -e', a script's raw-mode child, sh -c 'claude; true', or bash typed by hand"
+        );
+        assert!(!top_shell(&pane("sleep", &["zsh"])));
+        assert!(!top_shell(&pane("claude", &["zsh", "login"])));
+        assert!(!top_shell(&Processes::default()));
     }
 
     #[test]
