@@ -5,6 +5,7 @@ use super::{Check, Facts, Installed, Outcome, Server, shell_quote};
 use crate::config::Plan;
 use crate::rex::client::Binding;
 use crate::rex::install::{BEGIN, END};
+use std::path::Path;
 
 pub const CORE: &[Check] = &[
     Check {
@@ -160,7 +161,13 @@ fn rex_server(f: &Facts) -> Outcome {
 }
 
 fn plan(f: &Facts) -> Outcome {
-    match &f.plan {
+    plan_outcome(&f.plan, &f.dirs.config_file)
+}
+
+/// What the plan check says about `config.toml`; `hemlock config check`
+/// says the same.
+pub fn plan_outcome(plan: &anyhow::Result<Plan>, config_file: &Path) -> Outcome {
+    match plan {
         Ok(plan) if plan.features.is_empty() => {
             Outcome::Pass("config.toml turns every feature off".into())
         }
@@ -182,7 +189,7 @@ fn plan(f: &Facts) -> Outcome {
             found: format!("{e:#}"),
             fix: format!(
                 "${{EDITOR:-vi}} {}",
-                shell_quote(&f.dirs.config_file.to_string_lossy())
+                shell_quote(&config_file.to_string_lossy())
             ),
         },
     }
@@ -236,14 +243,14 @@ fn actions(f: &Facts) -> Outcome {
 }
 
 /// What holds a planned key in the server's keymap.
-enum KeyState<'a> {
+pub enum KeyState<'a> {
     Ours,
     Unbound,
     Taken(&'a Binding),
 }
 
 /// The first binding for `key` outside any mode is the one in force.
-fn key_state<'a>(key: &str, action: &str, bindings: &'a [Binding]) -> KeyState<'a> {
+pub fn key_state<'a>(key: &str, action: &str, bindings: &'a [Binding]) -> KeyState<'a> {
     let wanted = steps(key.split('>'));
     let holder = bindings
         .iter()

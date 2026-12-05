@@ -9,6 +9,8 @@
 mod checks;
 mod probe;
 
+pub use checks::{KeyState, key_state, plan_outcome};
+
 use super::client::Keymap;
 use super::install::ManagedBlock;
 use crate::config::Plan;

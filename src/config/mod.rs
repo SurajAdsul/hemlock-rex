@@ -6,6 +6,8 @@
 //! keys = { open = "cmd+shift+p", paste = "" }   # "" unbinds
 //! ```
 
+pub mod cmd;
+
 use crate::features::{FEATURES, Feature};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer, Serialize};

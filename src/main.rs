@@ -23,15 +23,18 @@ enum Cmd {
     /// Use and manage the prompt library.
     #[command(subcommand)]
     Prompts(prompts::Cmd),
+    /// Show where HemLock's files are, check config.toml, or list keys.
+    Config(config::cmd::ConfigArgs),
 }
 
 fn main() -> ExitCode {
     let result = match Cli::parse().cmd {
-        Cmd::Rex(cmd) => rex::run(cmd),
-        Cmd::Prompts(cmd) => prompts::run(cmd),
+        Cmd::Rex(cmd) => rex::run(cmd).map(|()| ExitCode::SUCCESS),
+        Cmd::Prompts(cmd) => prompts::run(cmd).map(|()| ExitCode::SUCCESS),
+        Cmd::Config(args) => config::cmd::run(args),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             eprintln!("hemlock: {err:#}");
             ExitCode::FAILURE
