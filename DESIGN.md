@@ -175,16 +175,34 @@ Install is idempotent: it replaces an existing managed block, writes files to a 
 
 ## CLI
 
+Every feature is a top-level command that runs in the current pane, like leaf's (`leaf pr`, `leaf diff`). The Rex palette actions and shortcuts run the same commands, using the placement from `docs/pull-requests.md` decision 6. The short name is `hl` (decided 2026-12-05):
+
+- **`hl` is a link, not a second binary.** Every installer ships only `hemlock`. Homebrew's main repository already has a log viewer named `hl` (pamburus/hl), and a formula that also installed `bin/hl` would fail to link for anyone who has it, `hemlock` included. `hemlock rex install` and `hemlock upgrade` create `hl → hemlock` (a relative link) in the folder where `hemlock` is found on `PATH`. For Homebrew that is `/opt/homebrew/bin`, never the Cellar, so the link survives upgrades. If an `hl` that isn't HemLock's already exists, HemLock leaves it alone, says so, and suggests `alias hl=hemlock`; doctor reports it as the `short-name` check. `hemlock rex uninstall` removes the link only if it points to `hemlock`.
+- **Help uses the name you typed.** clap takes the binary name from argv0, so `hl --help` shows `hl`.
+- **Bare `hl` opens a feature menu:** PRs and issues, diff, prompts, agents, and later ports, tasks and layouts. Enter runs the selected feature in this pane.
+
 ```
-hemlock rex install | uninstall | plan --json | doctor
+hl                                        feature menu
+hl pr [number | owner/repo#number | url]  PRs and issues: repo view (queue outside a repo); a link opens that PR or issue
+hl diff [--staged | --branch | --base <ref> | --range <spec> | --patch <file> | --inline]
+        [path | revision | PR url]        diff viewer (default: uncommitted changes)
+hl comments [--json]                      saved diff comments, for tools and agents
+hl ask --title <name> [--question <text>] ask the agent pane about text on stdin (routing: pull-requests.md decision 9)
+hl send [--title <name>] [file | -]       send text or output to the agent pane (roadmap item 2)
+hl agents [--list | --set <cli>]          choose the agent CLI that receives sends
+hl prompts                                prompt picker in this pane; the chosen prompt is typed at its prompt
+hl prompts list [--json] | new | edit <id> | rm <id> | dir
+hl rex install | uninstall | plan --json | doctor
+hl config [path | check | keys] [--json]
+hl upgrade [--check | --dry-run]
+hl version
+
+# Internal, run by the Lua plugin, hidden from help:
 hemlock prompts pick  --session S --target B
 hemlock prompts paste <id> --session S --target B
-hemlock prompts list [--json]
-hemlock prompts new | edit <id> | rm <id>
-hemlock prompts dir                      # prints the library path
-hemlock config [path | check | keys] [--json]
-hemlock upgrade [--check | --dry-run]
 ```
+
+The PR list, diff and comments commands work in any terminal. Commands that send to an agent need Rex; outside Rex they copy the text to the clipboard and say so.
 
 ## Storage
 
