@@ -304,7 +304,8 @@ def library_changes(session, target):
         f.write("---\ntitle: Never picked\n---\nbody\n")
     popup = open_picker(session, target)
     shown = screen(session, popup)
-    check("list rows show app badges", "1 Review this branch  cc cx" in shown, shown[-600:])
+    check("list rows show only the pin slot and title", "1 Review this branch  cc" not in shown
+          and "1 Review this branch" in shown, shown[:900])
     check("the preview shows tags, apps and usage",
           all(s in shown for s in ("tags: review, git", "apps: claude, codex", "used 3× · last just now")),
           shown[-900:])

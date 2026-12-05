@@ -138,27 +138,28 @@ fn browse(frame: &mut Frame, area: Rect, query: &str, selected: usize, cx: &Cont
     frame.set_cursor_position((search.x + 3 + query.chars().count() as u16, search.y + 1));
 
     let shown = visible(query, cx);
+    let current = (!shown.is_empty()).then(|| selected.min(shown.len() - 1));
     let items: Vec<ListItem> = shown
         .iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(i, p)| {
             let slot = p.pinned.map_or("  ".to_owned(), |n| format!("{n} "));
-            let mut row = Line::from(vec![
-                Span::raw(slot).fg(Color::DarkGray),
-                Span::raw(p.title.clone()),
-            ]);
-            if !p.apps.is_empty() {
-                let badges: Vec<String> = p.apps.iter().map(|a| a.badge()).collect();
-                row.push_span(Span::raw(format!("  {}", badges.join(" "))).fg(Color::DarkGray));
-            }
-            ListItem::new(row)
+            // The selected row gets one solid colour, so its slot isn't dimmed.
+            let slot = if Some(i) == current {
+                Span::raw(slot)
+            } else {
+                Span::raw(slot).fg(Color::DarkGray)
+            };
+            ListItem::new(Line::from(vec![slot, Span::raw(p.title.clone())]))
         })
         .collect();
-    let empty = items.is_empty();
-    let list = List::new(items)
-        .block(Block::bordered())
-        .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
-    let mut state = ListState::default()
-        .with_selected((!empty).then_some(selected.min(shown.len().saturating_sub(1))));
+    let list = List::new(items).block(Block::bordered()).highlight_style(
+        Style::new()
+            .bg(Color::DarkGray)
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    );
+    let mut state = ListState::default().with_selected(current);
     frame.render_stateful_widget(list, list_area, &mut state);
 
     let preview = match state.selected().and_then(|i| shown.get(i)) {
