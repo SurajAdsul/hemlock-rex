@@ -45,6 +45,20 @@ impl Origin {
     }
 }
 
+impl Origin {
+    /// The origin's repo when it's the one the text is about: always for a
+    /// plain send, and for a PR send only when it's a clone of the PR's
+    /// repo. A PR opened from the queue while the pane sits in another
+    /// repo is about that other repo.
+    pub fn subject_repo(&self) -> Option<&RepoLoc> {
+        let repo = self.repo.as_ref()?;
+        match &self.pr {
+            Some(pr) if repo.repo.as_ref() != Some(&pr.item.repo) => None,
+            _ => Some(repo),
+        }
+    }
+}
+
 /// The origin pane's session, and the agent panes found.
 pub struct Gathered {
     pub session: SessionId,
@@ -295,12 +309,14 @@ fn dir_label(repo: Option<&RepoLoc>, cwd: Option<&Path>) -> Option<String> {
     }
 }
 
-/// How the pane's repo relates to the origin (decision 9, rule 3.2).
+/// How the pane's repo relates to the origin (decision 9, rule 3.2). For
+/// a PR from a repo other than the origin's, only the PR's remote and head
+/// branch count.
 pub fn repo_match(origin: &Origin, pane: Option<&RepoLoc>) -> RepoMatch {
     let Some(pane) = pane else {
         return RepoMatch::Unrelated;
     };
-    let here = origin.repo.as_ref();
+    let here = origin.subject_repo();
     let same_repo = here.is_some_and(|o| o.common_dir == pane.common_dir);
     let same_remote = pane.repo.is_some()
         && (here.is_some_and(|o| o.repo == pane.repo)
@@ -405,6 +421,39 @@ mod tests {
             repo_match(&queue, Some(&same_branch_elsewhere)),
             RepoMatch::Unrelated
         );
+    }
+
+    #[test]
+    fn a_pr_from_another_repo_ranks_by_its_own_remote_and_head() {
+        let api = loc("/w/api", "/w/api/.git", Some("main"), Some("me/api"));
+        let o = origin(Some(api.clone()), Some(("me/web#4", "fix-x")));
+        let cases = [
+            (api.clone(), RepoMatch::Unrelated),
+            (
+                loc("/w/api-x", "/w/api/.git", Some("x"), Some("me/api")),
+                RepoMatch::Unrelated,
+            ),
+            (
+                loc("/w/api-fix", "/w/api/.git", Some("fix-x"), Some("me/api")),
+                RepoMatch::Unrelated,
+            ),
+            (
+                loc("/c/web", "/c/web/.git", Some("main"), Some("me/web")),
+                RepoMatch::SameRemote,
+            ),
+            (
+                loc("/c/web-fix", "/c/web/.git", Some("fix-x"), Some("me/web")),
+                RepoMatch::SameWorktree,
+            ),
+        ];
+        for (pane, want) in cases {
+            assert_eq!(repo_match(&o, Some(&pane)), want, "{pane:?}");
+        }
+        assert_eq!(o.subject_repo(), None);
+
+        let scratch = loc("/w/notes", "/w/notes/.git", Some("fix-x"), None);
+        let o = origin(Some(scratch.clone()), Some(("me/web#4", "fix-x")));
+        assert_eq!(repo_match(&o, Some(&scratch)), RepoMatch::Unrelated);
     }
 
     fn process(pid: u32, name: &str, argv0: &str, cwd: &str) -> Process {

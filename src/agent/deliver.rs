@@ -14,6 +14,7 @@ use crate::rex::ids::{BlockId, SessionId};
 use crate::rex::paste::{self, Encoded, PasteMode};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::json;
+use std::path::Path;
 use std::time::Duration;
 
 const PIN_VAR: &str = "HEMLOCK_AGENT_PANE";
@@ -201,11 +202,7 @@ impl Router {
             format!("PATH={}", joined.to_string_lossy()),
         ];
         command.extend(argv);
-        let dir = self
-            .origin
-            .repo
-            .as_ref()
-            .map_or(&self.origin.cwd, |r| &r.toplevel);
+        let (dir, label) = start_dir(&self.origin);
         let layout = json!({ "block": {
             "flavor": SHELL_FLAVOR,
             "label": cli.name,
@@ -221,7 +218,7 @@ impl Router {
                 block,
                 tab: 0,
             },
-            dir: dir.file_name().map(|n| n.to_string_lossy().into_owned()),
+            dir: label,
         })
     }
 
@@ -252,6 +249,24 @@ impl Router {
             jiff::Timestamp::now().as_second(),
         )
     }
+}
+
+/// Where an agent started for the text runs, and how the confirmation
+/// names it: the top folder of the repo the text is about, else the
+/// directory. A PR whose repo isn't here starts in the directory, and the
+/// label says so.
+fn start_dir(origin: &Origin) -> (&Path, Option<String>) {
+    let dir = origin.subject_repo().map_or(&origin.cwd, |r| &r.toplevel);
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+    let label = match &origin.pr {
+        Some(pr) if origin.subject_repo().is_none() => Some(format!(
+            "{}, not a clone of {}",
+            name.unwrap_or_else(|| dir.display().to_string()),
+            pr.item.repo
+        )),
+        _ => name,
+    };
+    (dir, label)
 }
 
 /// Whether the target's agent can take text now.
@@ -336,7 +351,10 @@ fn pinned(rex: &Rex, pin: &str, origin: Option<&BlockId>) -> Result<(Target, Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forge::ItemRef;
+    use crate::git::RepoLoc;
     use crate::rex::client::panes::ProgramStatus;
+    use gather::PrOrigin;
 
     fn target() -> Target {
         Target {
@@ -386,6 +404,48 @@ mod tests {
             ready(agent("codex", Some(ProgramState::Idle)), &t),
             Ready::Gone
         ));
+    }
+
+    #[test]
+    fn a_prs_agent_starts_in_its_repo_never_in_an_unrelated_one() {
+        let loc = |top: &str, repo: &str| RepoLoc {
+            toplevel: top.into(),
+            common_dir: format!("{top}/.git").into(),
+            branch: Some("main".into()),
+            repo: Some(repo.parse().unwrap()),
+        };
+        let pr = Some(PrOrigin {
+            item: ItemRef {
+                repo: "me/web".parse().unwrap(),
+                number: 4,
+            },
+            head: "fix-x".into(),
+        });
+        let origin = |repo: Option<RepoLoc>, pr: Option<PrOrigin>| Origin {
+            cwd: "/w/api/src".into(),
+            repo,
+            pr,
+            block: None,
+        };
+        let own = |o: &Origin| {
+            let (dir, label) = start_dir(o);
+            (dir.to_path_buf(), label)
+        };
+        assert_eq!(
+            own(&origin(Some(loc("/w/web", "me/web")), pr.clone())),
+            ("/w/web".into(), Some("web".into()))
+        );
+        assert_eq!(
+            own(&origin(Some(loc("/w/api", "me/api")), pr.clone())),
+            (
+                "/w/api/src".into(),
+                Some("src, not a clone of me/web".into())
+            )
+        );
+        assert_eq!(
+            own(&origin(Some(loc("/w/api", "me/api")), None)),
+            ("/w/api".into(), Some("api".into()))
+        );
     }
 
     #[test]
