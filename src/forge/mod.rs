@@ -2,6 +2,8 @@
 //! know which host they talk to. GitHub, through `gh`, is the only one.
 
 mod detail;
+#[cfg(test)]
+pub mod fake;
 pub mod github;
 
 pub use detail::*;
@@ -276,7 +278,7 @@ impl std::error::Error for ForgeError {}
     not(test),
     expect(
         dead_code,
-        reason = "patch: hl diff's PR source (Source::Pr, which bails for now) and the Code tab read it in phase 5"
+        reason = "the diff viewer posts comments in the next commit"
     )
 )]
 pub trait Forge: Send + Sync {
@@ -296,9 +298,67 @@ pub trait Forge: Send + Sync {
     fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError>;
     /// A job's log as plain text, its tail kept when it's long.
     fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String, ForgeError>;
-    /// The PR's changes as a unified diff.
-    fn patch(&self, pr: &ItemRef) -> Result<String, ForgeError>;
+    /// The PR's changes as a unified diff, and the head commit they end at.
+    fn patch(&self, pr: &ItemRef) -> Result<PrPatch, ForgeError>;
+    /// The text of each blob in `ids`, in order. An id may be abbreviated,
+    /// as in a patch's `index` line. A missing, binary or truncated blob,
+    /// or one over `max_bytes`, is `None`.
+    fn blobs(
+        &self,
+        repo: &RepoId,
+        ids: &[&str],
+        max_bytes: u64,
+    ) -> Result<Vec<Option<String>>, ForgeError>;
     fn act(&self, item: &ItemRef, action: &Action) -> Result<(), ForgeError>;
+    /// Posts a review comment, or a comment on the conversation for
+    /// [`Anchor::Pr`], and returns its URL.
+    fn post_comment(&self, pr: &ItemRef, at: &Anchor, body: &str) -> Result<String, ForgeError>;
+}
+
+/// A PR's patch, pinned to the head commit a review comment names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrPatch {
+    pub diff: String,
+    /// The head commit's full id.
+    pub head: String,
+}
+
+/// Where a posted comment goes.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the diff viewer posts comments in the next commit"
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Anchor {
+    /// Lines `start..=end` of one side of a file, at the head commit.
+    Line {
+        commit: String,
+        path: String,
+        side: DiffSide,
+        start: u32,
+        end: u32,
+    },
+    /// The whole file, at the head commit.
+    File { commit: String, path: String },
+    /// The conversation, not the diff.
+    Pr,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the diff viewer posts comments in the next commit"
+    )
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffSide {
+    /// The base: removed and unchanged lines, numbered as before.
+    Old,
+    New,
 }
 
 #[cfg(test)]

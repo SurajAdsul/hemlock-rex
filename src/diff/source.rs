@@ -5,7 +5,7 @@
 //! git doesn't track yet are read here and added as new files.
 
 use super::patch::{self, Body, Diff, FileDiff, Hunk, Kind, Line, Status};
-use crate::forge::ItemRef;
+use crate::forge::{Forge, ItemRef};
 use anyhow::{Context, Result, anyhow, bail};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -26,7 +26,7 @@ pub enum Source {
     Revision(String),
     /// A patch file; `-` reads standard input.
     Patch(PathBuf),
-    /// A pull request, from the forge (phase 5).
+    /// A pull request, from the forge.
     Pr(ItemRef),
 }
 
@@ -52,6 +52,16 @@ pub struct Patch {
     pub key: String,
     /// Changes whenever the patch does, so an unchanged reload is a no-op.
     pub hash: u64,
+    /// The PR and head commit, for a PR's patch: its contents come from
+    /// the forge, and its comments can be posted there.
+    pub pr: Option<PrRev>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrRev {
+    pub item: ItemRef,
+    /// The head commit's full id.
+    pub head: String,
 }
 
 /// An untracked file larger than this is named but not read.
@@ -197,7 +207,7 @@ pub fn load(spec: &Spec, cwd: &Path) -> Result<Patch> {
         return load_patch_file(file, cwd, repo);
     }
     if let Source::Pr(item) = &spec.source {
-        bail!("hl diff can't show pull requests yet ({item}); open it with hl pr");
+        unreachable!("diff::load reads {item} with load_pr");
     }
     let repo = repo.with_context(|| {
         format!(
@@ -298,6 +308,26 @@ pub fn load(spec: &Spec, cwd: &Path) -> Result<Patch> {
         label,
         key: format!("{} {key}", repo.common_dir.display()),
         hash,
+        pr: None,
+    })
+}
+
+/// A PR's patch as GitHub shows it. Comments are kept per PR and head
+/// commit, so a push starts a fresh review whose lines match the new diff.
+pub fn load_pr(item: &ItemRef, forge: &dyn Forge) -> Result<Patch> {
+    let fetched = forge.patch(item).map_err(|err| anyhow!("{err}"))?;
+    let diff = patch::parse(&fetched.diff).with_context(|| format!("reading {item}'s patch"))?;
+    Ok(Patch {
+        diff,
+        root: None,
+        new_is_worktree: false,
+        label: format!("PR {item}"),
+        key: format!("pr {item} {}", fetched.head),
+        hash: patch::fnv1a(fetched.diff.as_bytes()) ^ patch::fnv1a(fetched.head.as_bytes()),
+        pr: Some(PrRev {
+            item: item.clone(),
+            head: fetched.head,
+        }),
     })
 }
 
@@ -329,6 +359,7 @@ fn load_patch_file(file: &Path, cwd: &Path, repo: Option<Repo>) -> Result<Patch>
         label: format!("patch {shown}"),
         key,
         hash: patch::fnv1a(text.as_bytes()),
+        pr: None,
     })
 }
 

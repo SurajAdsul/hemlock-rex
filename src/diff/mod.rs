@@ -15,6 +15,7 @@ pub mod words;
 
 use crate::config::{Config, DiffLayout};
 use crate::features::{ActionSpec, Feature, MenuEntry};
+use crate::forge::Forge;
 use crate::forge::github::GitHub;
 use crate::paths::Dirs;
 use crate::view::app::{self, Effect, Env};
@@ -123,15 +124,18 @@ pub enum Done {
     },
 }
 
-pub fn load(spec: &Spec, cwd: &Path) -> Result<Loaded> {
-    let patch = source::load(spec, cwd)?;
-    let contents = blobs::load(&patch);
+pub fn load(spec: &Spec, cwd: &Path, forge: &dyn Forge) -> Result<Loaded> {
+    let patch = match &spec.source {
+        Source::Pr(item) => source::load_pr(item, forge)?,
+        _ => source::load(spec, cwd)?,
+    };
+    let contents = blobs::load(&patch, forge);
     Ok(Loaded { patch, contents })
 }
 
 /// Runs `job` on a thread and hands its answers to `send`, which says
 /// whether the viewer still listens.
-pub fn start(job: Job, send: impl Fn(Done) -> bool + Send + Sync + 'static) {
+pub fn start(job: Job, forge: Arc<dyn Forge>, send: impl Fn(Done) -> bool + Send + Sync + 'static) {
     match job {
         Job::Load {
             spec,
@@ -139,7 +143,7 @@ pub fn start(job: Job, send: impl Fn(Done) -> bool + Send + Sync + 'static) {
             generation,
         } => {
             std::thread::spawn(move || {
-                let result = load(&spec, &cwd)
+                let result = load(&spec, &cwd, forge.as_ref())
                     .map(Arc::new)
                     .map_err(|err| format!("{err:#}"));
                 send(Done::Loaded { generation, result });
@@ -172,9 +176,9 @@ fn spec(args: &DiffArgs, cwd: &Path) -> Result<Spec> {
         if cwd.join(target).exists() {
             paths.push(target.clone());
         } else if (target.contains("github.com/") || target.contains('#'))
-            && let Ok(crate::pulls::Target::Item(item)) = target.parse()
+            && let Ok(named) = target.parse::<crate::pulls::Target>()
         {
-            pr = Some(item);
+            pr = Some(named.item(crate::pulls::repo_here().as_ref())?);
         } else if source::is_revision(cwd, target) {
             if revision.is_some() {
                 bail!("name one revision; for a range use --range {target}..");
@@ -317,6 +321,51 @@ mod tests {
     fn spec_of(repo: &TempRepo, argv: &[&str]) -> Result<Spec> {
         let cli = Cli::try_parse_from(std::iter::once("hl").chain(argv.iter().copied()))?;
         spec(&cli.args, &repo.path())
+    }
+
+    #[test]
+    fn a_pr_loads_its_patch_and_both_sides_by_blob_id() {
+        let patch = "diff --git a/app.rs b/app.rs\nindex 1111111..2222222 100644\n\
+            --- a/app.rs\n+++ b/app.rs\n@@ -2 +2 @@\n-b\n+B\n\
+            diff --git a/new.rs b/new.rs\nnew file mode 100644\nindex 0000000..3333333\n\
+            --- /dev/null\n+++ b/new.rs\n@@ -0,0 +1 @@\n+fresh\n";
+        let forge = crate::forge::fake::Fake {
+            patch: Some(crate::forge::PrPatch {
+                diff: patch.into(),
+                head: "abc123".into(),
+            }),
+            blobs: [
+                ("1111111", "a\nb\nc\n"),
+                ("2222222", "a\nB\nc\n"),
+                ("3333333", "fresh\n"),
+            ]
+            .map(|(id, text)| (id.to_owned(), text.to_owned()))
+            .into(),
+            ..Default::default()
+        };
+        let item: crate::forge::ItemRef = crate::forge::ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number: 7,
+        };
+        let spec = Spec {
+            source: Source::Pr(item.clone()),
+            paths: Vec::new(),
+        };
+        let loaded = load(&spec, Path::new("/nonexistent"), &forge).unwrap();
+        assert_eq!(loaded.patch.label, "PR o/r#7");
+        assert_eq!(loaded.patch.key, "pr o/r#7 abc123");
+        assert_eq!(
+            loaded.patch.pr,
+            Some(source::PrRev {
+                item,
+                head: "abc123".into()
+            })
+        );
+        let lines = |text: &[&str]| Some(text.iter().map(|l| (*l).to_owned()).collect());
+        assert_eq!(loaded.contents[0].old, lines(&["a", "b", "c"]));
+        assert_eq!(loaded.contents[0].new, lines(&["a", "B", "c"]));
+        assert_eq!(loaded.contents[1].old, None);
+        assert_eq!(loaded.contents[1].new, lines(&["fresh"]));
     }
 
     #[test]

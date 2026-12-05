@@ -3,7 +3,8 @@
 //! `git cat-file --batch` process; a working-tree side is read from disk.
 
 use super::patch::{Body, FileDiff, Status};
-use super::source::Patch;
+use super::source::{Patch, PrRev};
+use crate::forge::Forge;
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -21,8 +22,16 @@ pub struct Contents {
     pub new: Option<Vec<String>>,
 }
 
-/// The contents of every file in `patch`, in its order.
-pub fn load(patch: &Patch) -> Vec<Contents> {
+/// The contents of every file in `patch`, in its order: a PR's from the
+/// forge, by the blob ids in its patch, so they're the blobs GitHub diffed.
+pub fn load(patch: &Patch, forge: &dyn Forge) -> Vec<Contents> {
+    match &patch.pr {
+        Some(pr) => load_pr(patch, pr, forge),
+        None => load_git(patch),
+    }
+}
+
+fn load_git(patch: &Patch) -> Vec<Contents> {
     let Some(root) = &patch.root else {
         return vec![Contents::default(); patch.diff.files.len()];
     };
@@ -60,6 +69,41 @@ pub fn load(patch: &Patch) -> Vec<Contents> {
                 old: blob(&file.old_id),
                 new,
             }
+        })
+        .collect()
+}
+
+fn load_pr(patch: &Patch, pr: &PrRev, forge: &dyn Forge) -> Vec<Contents> {
+    let text = |f: &&FileDiff| matches!(f.body, Body::Text(_));
+    let mut ids: Vec<&str> = patch
+        .diff
+        .files
+        .iter()
+        .filter(text)
+        .flat_map(|f| [f.old_id.as_deref(), f.new_id.as_deref()])
+        .flatten()
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let texts = forge
+        .blobs(&pr.item.repo, &ids, MAX_BLOB_BYTES)
+        .unwrap_or_default();
+    let found: HashMap<&str, &str> = ids
+        .iter()
+        .zip(&texts)
+        .filter_map(|(id, text)| Some((*id, text.as_deref()?)))
+        .collect();
+    let blob = |id: &Option<String>| found.get(id.as_deref()?).map(|text| lines(text.as_bytes()));
+    patch
+        .diff
+        .files
+        .iter()
+        .map(|file| match file.body {
+            Body::Text(_) => Contents {
+                old: blob(&file.old_id),
+                new: blob(&file.new_id),
+            },
+            _ => Contents::default(),
         })
         .collect()
 }
@@ -149,7 +193,7 @@ mod tests {
         repo.write("new.txt", "fresh\n");
 
         let patch = repo.load(Source::Uncommitted, &[]).unwrap();
-        let contents = load(&patch);
+        let contents = load_git(&patch);
         let by_path: Vec<(&str, &Contents)> = patch
             .diff
             .files
@@ -178,11 +222,11 @@ mod tests {
         repo.write("a.txt", "unstaged\n");
 
         let staged = repo.load(Source::Staged, &[]).unwrap();
-        assert_eq!(load(&staged)[0].new, text(&["staged"]));
+        assert_eq!(load_git(&staged)[0].new, text(&["staged"]));
 
         repo.commit("two");
         let rev = repo.load(Source::Revision("HEAD".into()), &[]).unwrap();
-        let contents = load(&rev);
+        let contents = load_git(&rev);
         assert_eq!(contents[0].old, text(&["1"]));
         assert_eq!(contents[0].new, text(&["unstaged"]));
     }
@@ -194,7 +238,7 @@ mod tests {
         repo.commit("init");
         std::fs::write(repo.path().join("b.bin"), b"a\0c").unwrap();
         let patch = repo.load(Source::Uncommitted, &[]).unwrap();
-        assert_eq!(load(&patch), [Contents::default()]);
+        assert_eq!(load_git(&patch), [Contents::default()]);
 
         let missing =
             cat_file(&repo.path(), &["0123456789abcdef0123456789abcdef01234567"]).unwrap();

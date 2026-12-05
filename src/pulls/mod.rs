@@ -121,7 +121,7 @@ fn item_from_url(url: &str) -> Result<ItemRef> {
 }
 
 impl Target {
-    fn item(self, here: Option<&RepoId>) -> Result<ItemRef> {
+    pub(crate) fn item(self, here: Option<&RepoId>) -> Result<ItemRef> {
         match self {
             Target::Item(item) => Ok(item),
             Target::Number(number) => Ok(ItemRef {
@@ -134,7 +134,7 @@ impl Target {
     }
 }
 
-fn repo_here() -> Option<RepoId> {
+pub(crate) fn repo_here() -> Option<RepoId> {
     let cwd = std::env::current_dir().ok()?;
     RepoLoc::find(&cwd).ok().flatten()?.repo
 }

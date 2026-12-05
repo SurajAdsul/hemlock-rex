@@ -1282,7 +1282,8 @@ mod tests {
             source: Source::Patch(file),
             paths: Vec::new(),
         };
-        let loaded = super::super::load(&spec, dir.path()).unwrap();
+        let loaded =
+            super::super::load(&spec, dir.path(), &crate::forge::github::GitHub::new()).unwrap();
         let (mut screen, _) = DiffScreen::new(
             spec,
             dir.path().to_owned(),

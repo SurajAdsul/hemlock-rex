@@ -7,10 +7,11 @@ pub mod gh;
 pub use detail::log as log_text;
 mod parse;
 mod query;
+mod review;
 
 use super::{
-    Action, CheckGroup, CloseReason, Depth, Detail, Forge, ForgeError, ItemRef, ItemState, Kind,
-    Listing, MergeMethod, RepoId, Rows, Scope, Thread,
+    Action, Anchor, CheckGroup, CloseReason, Depth, Detail, Forge, ForgeError, ItemRef, ItemState,
+    Kind, Listing, MergeMethod, PrPatch, RepoId, Rows, Scope, Thread,
 };
 use gh::Gh;
 use serde_json::{Value, json};
@@ -86,10 +87,21 @@ impl Forge for GitHub {
         Ok(detail::log(raw.as_bytes()))
     }
 
-    fn patch(&self, pr: &ItemRef) -> Result<String, ForgeError> {
-        let (repo, number) = (pr.repo.to_string(), pr.number.to_string());
-        self.gh
-            .text(&["pr", "diff", &number, "-R", &repo, "--color", "never"])
+    fn patch(&self, pr: &ItemRef) -> Result<PrPatch, ForgeError> {
+        review::patch(&self.gh, pr)
+    }
+
+    fn blobs(
+        &self,
+        repo: &RepoId,
+        ids: &[&str],
+        max_bytes: u64,
+    ) -> Result<Vec<Option<String>>, ForgeError> {
+        review::blobs(&self.gh, repo, ids, max_bytes)
+    }
+
+    fn post_comment(&self, pr: &ItemRef, at: &Anchor, body: &str) -> Result<String, ForgeError> {
+        review::post_comment(&self.gh, pr, at, body)
     }
 
     fn act(&self, item: &ItemRef, action: &Action) -> Result<(), ForgeError> {
@@ -752,17 +764,6 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "… 2000 earlier lines not shown");
         assert_eq!(lines.last(), Some(&"line 4999"));
-    }
-
-    #[test]
-    fn the_patch_is_gh_pr_diff_uncoloured() {
-        let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
-        let (github, replay) = replay(Replay::ok(diff));
-        assert_eq!(github.patch(&cli_item(7)).unwrap(), diff);
-        assert_eq!(
-            replay.args.lock().unwrap()[0],
-            ["pr", "diff", "7", "-R", "cli/cli", "--color", "never"]
-        );
     }
 
     /// What each action sends: `gh` arguments, and the JSON on stdin.
