@@ -80,6 +80,7 @@ struct RawIssue {
 struct RawPr {
     is_draft: bool,
     head_ref_name: String,
+    head_ref_oid: String,
     base_ref_name: String,
     additions: u32,
     deletions: u32,
@@ -276,6 +277,7 @@ fn pr_detail(state: &str, pr: RawPr, methods: &[(bool, MergeMethod)]) -> Result<
         state,
         draft: pr.is_draft,
         head: pr.head_ref_name,
+        head_oid: pr.head_ref_oid,
         base: pr.base_ref_name,
         merge,
         review,

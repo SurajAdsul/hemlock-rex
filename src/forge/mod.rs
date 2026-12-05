@@ -254,6 +254,8 @@ pub enum ForgeError {
         login: &'static str,
     },
     Network(String),
+    /// The PR's head moved off the commit an action was pinned to.
+    HeadMoved,
     Failed(String),
 }
 
@@ -267,6 +269,9 @@ impl fmt::Display for ForgeError {
                 write!(f, "{cli} isn't logged in; run: {login}")
             }
             ForgeError::Network(why) => write!(f, "network error: {why}"),
+            ForgeError::HeadMoved => {
+                f.write_str("the PR changed since you loaded it; press R to reload")
+            }
             ForgeError::Failed(why) => f.write_str(why),
         }
     }

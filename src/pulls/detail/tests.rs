@@ -40,6 +40,23 @@ fn press(d: &mut Detail, keys: &str) -> Vec<Effect> {
         .collect()
 }
 
+/// cli/cli#15111's head commit in the recorded fixtures.
+const HEAD: &str = "0a4c026604c7ea2d24c447e246900b0c004b5757";
+
+fn approve() -> Action {
+    Action::Approve {
+        body: None,
+        head: HEAD.into(),
+    }
+}
+
+fn squash() -> Action {
+    Action::Merge {
+        method: MergeMethod::Squash,
+        head: HEAD.into(),
+    }
+}
+
 fn now() -> jiff::Timestamp {
     "2026-12-06T00:00:00Z".parse().unwrap()
 }
@@ -257,7 +274,8 @@ fn merging_chooses_an_allowed_method_then_confirms() {
     );
     assert_eq!(
         acts(&press(&mut d, "\r")),
-        [Action::Merge(MergeMethod::Squash)]
+        [squash()],
+        "pinned to the head shown"
     );
 
     let mut d = pr();
@@ -319,10 +337,10 @@ fn approve_takes_an_optional_comment_and_request_changes_needs_one() {
     let mut d = pr();
     press(&mut d, "a");
     assert!(screen(&d, 100, 30).contains("Approve cli/cli#15111: an optional comment"));
-    assert_eq!(acts(&press(&mut d, "\r")), [Action::Approve { body: None }]);
+    assert_eq!(acts(&press(&mut d, "\r")), [approve()]);
     d.done(&Done::Acted {
         item: item(15111),
-        action: Action::Approve { body: None },
+        action: approve(),
         result: Err(ForgeError::Failed(
             "GitHub said: Review Can not approve your own pull request".into(),
         )),
@@ -337,7 +355,10 @@ fn approve_takes_an_optional_comment_and_request_changes_needs_one() {
     );
     assert_eq!(
         acts(&press(&mut d, "fix\r")),
-        [Action::RequestChanges { body: "fix".into() }]
+        [Action::RequestChanges {
+            body: "fix".into(),
+            head: HEAD.into()
+        }]
     );
 }
 
@@ -346,7 +367,7 @@ fn an_action_reports_its_result_and_reloads() {
     let mut d = pr();
     let effects = d.done(&Done::Acted {
         item: item(15111),
-        action: Action::Approve { body: None },
+        action: approve(),
         result: Err(ForgeError::Failed(
             "GitHub said: Review Can not approve your own pull request".into(),
         )),
@@ -357,7 +378,7 @@ fn an_action_reports_its_result_and_reloads() {
     );
     let effects = d.done(&Done::Acted {
         item: item(15111),
-        action: Action::Merge(MergeMethod::Squash),
+        action: squash(),
         result: Ok(()),
     });
     assert!(matches!(&effects[0], Effect::Say(s) if s == "Squashed and merged cli/cli#15111"));
@@ -579,5 +600,19 @@ fn pasted_text_goes_into_the_comment_box() {
         [Action::Comment {
             body: "line one\nline two".into()
         }]
+    );
+}
+
+#[test]
+fn a_merge_refused_because_the_head_moved_says_to_reload() {
+    let mut d = pr();
+    let effects = d.done(&Done::Acted {
+        item: item(15111),
+        action: squash(),
+        result: Err(ForgeError::HeadMoved),
+    });
+    assert!(
+        matches!(effects.as_slice(), [Effect::Warn(w)] if w == "Couldn't merge cli/cli#15111: the PR changed since you loaded it; press R to reload"),
+        "{effects:?}"
     );
 }

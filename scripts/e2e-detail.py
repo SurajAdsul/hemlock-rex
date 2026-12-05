@@ -13,7 +13,9 @@ each item's state before and after with gh:
 - close, then reopen, on #4
 - close issue #9 as completed and #10 as not planned, then reopen both
 - re-run the failed job of #3
-- merge three fresh PRs, one per method, which it creates first
+- merge three fresh PRs, one per method, which it creates first; the
+  squash one gets a commit pushed after it loads, so its first merge is
+  refused as pinned to a stale head, and the merge after R goes through
 
 It creates its own session (labelled hemlock-e2e-detail) and destroys it.
 HEMLOCK_HOME is a temp dir under /tmp, and fake pbcopy and open come first
@@ -377,6 +379,8 @@ def merges(pane):
         label = f"{SANDBOX}#{number}"
         before = state(number)
         shown = pane.open(label, ready="Branch")
+        if method == "squash":
+            stale_merge(pane, git, clone, f"e2e-{method}-{STAMP}", number, key)
         shown = act(pane, "m", "Merge ")
         chooser = next((l.strip() for l in shown.splitlines() if l.strip().startswith("Merge ")), "")
         pane.keys(key)
@@ -392,6 +396,38 @@ def merges(pane):
         check(f"m merges #{number} with {method}",
               after["state"] == "MERGED" and len(parents) == want_parents, (after, shown[-300:]))
         pane.quit()
+
+
+def stale_merge(pane, git, clone, branch, number, key):
+    """With #number loaded, pushes a commit to its branch: merging must be
+    refused as pinned to the head shown, and work again after R."""
+    git("switch", "-q", branch)
+    with open(os.path.join(clone, "notes", f"e2e-{STAMP}-stale.md"), "w") as f:
+        f.write("Pushed after HemLock loaded the PR.\n")
+    git("add", "notes")
+    git("commit", "-q", "-m", "e2e: move the head after the PR loaded")
+    git("push", "-q", "origin", branch)
+    # Until GitHub has worked out the new head's mergeability it refuses any
+    # merge as not mergeable (405), before it looks at the pinned head.
+    head = git("rev-parse", "HEAD").stdout.strip()
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        pr = gh_json("pr", "view", str(number), "-R", SANDBOX, "--json", "headRefOid,mergeable")
+        if pr["headRefOid"] == head and pr["mergeable"] != "UNKNOWN":
+            break
+        time.sleep(1)
+    act(pane, "m", "Merge ")
+    pane.keys(key)
+    said = status(act(pane, "\r", "Couldn't merge", timeout=30))
+    after = state(number)
+    print(f"     #{number} after a merge pinned to the stale head: {after['state']}; {said}")
+    # The message wraps, maybe inside a word, so compare without spaces.
+    check(f"m on #{number} after a push is refused and says to reload",
+          after["state"] == "OPEN" and "changedsinceyouloadedit;pressRtoreload" in "".join(said.split()),
+          (after, said))
+    pane.keys("R")
+    # The warning hides the status bar's "Loading…" while it shows.
+    pane.wait(lambda s: "Loading" not in s and "Couldn't" not in s, timeout=30)
 
 
 if __name__ == "__main__":

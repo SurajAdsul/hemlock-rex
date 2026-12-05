@@ -1040,8 +1040,12 @@ fn compose_title(d: &Detail, what: &Compose) -> String {
     let n = d.number();
     match what {
         Compose::Comment => format!(" Comment on {n} "),
-        Compose::Approve => format!(" Approve {n}: an optional comment, or enter to approve "),
-        Compose::RequestChanges => format!(" Request changes on {n}: say what should change "),
+        Compose::Approve { .. } => {
+            format!(" Approve {n}: an optional comment, or enter to approve ")
+        }
+        Compose::RequestChanges { .. } => {
+            format!(" Request changes on {n}: say what should change ")
+        }
         Compose::Reply { place, .. } => format!(" Reply on {place} "),
         Compose::Quote { author, .. } => format!(" Reply to {author}, quoting them "),
     }

@@ -107,8 +107,10 @@ impl Forge for GitHub {
     fn act(&self, item: &ItemRef, action: &Action) -> Result<(), ForgeError> {
         let (repo, n) = (&item.repo, item.number);
         match action {
-            Action::Approve { body } => self.review(item, "APPROVE", body.as_deref()),
-            Action::RequestChanges { body } => self.review(item, "REQUEST_CHANGES", Some(body)),
+            Action::Approve { body, head } => self.review(item, "APPROVE", body.as_deref(), head),
+            Action::RequestChanges { body, head } => {
+                self.review(item, "REQUEST_CHANGES", Some(body), head)
+            }
             Action::Comment { body } => self.rest(
                 "POST",
                 &format!("repos/{repo}/issues/{n}/comments"),
@@ -118,15 +120,17 @@ impl Forge for GitHub {
                 .gh
                 .graphql(query::REPLY, json!({ "thread": thread, "body": body }))
                 .map(drop),
-            Action::Merge(method) => self.rest(
-                "PUT",
-                &format!("repos/{repo}/pulls/{n}/merge"),
-                json!({ "merge_method": match method {
-                    MergeMethod::Squash => "squash",
-                    MergeMethod::Merge => "merge",
-                    MergeMethod::Rebase => "rebase",
-                } }),
-            ),
+            Action::Merge { method, head } => self
+                .rest(
+                    "PUT",
+                    &format!("repos/{repo}/pulls/{n}/merge"),
+                    json!({ "sha": head, "merge_method": match method {
+                        MergeMethod::Squash => "squash",
+                        MergeMethod::Merge => "merge",
+                        MergeMethod::Rebase => "rebase",
+                    } }),
+                )
+                .map_err(head_moved),
             Action::SetDraft(draft) => {
                 let (n, repo) = (n.to_string(), repo.to_string());
                 let mut args = vec!["pr", "ready", &n, "-R", &repo];
@@ -167,8 +171,16 @@ impl GitHub {
         self.gh.rest(method, path, Some(&body)).map(drop)
     }
 
-    fn review(&self, pr: &ItemRef, event: &str, body: Option<&str>) -> Result<(), ForgeError> {
-        let mut review = json!({ "event": event });
+    /// GitHub records a review on an older commit of the PR as given on
+    /// that commit; it refuses only a commit that's no longer in the PR.
+    fn review(
+        &self,
+        pr: &ItemRef,
+        event: &str,
+        body: Option<&str>,
+        head: &str,
+    ) -> Result<(), ForgeError> {
+        let mut review = json!({ "event": event, "commit_id": head });
         if let Some(body) = body.filter(|b| !b.trim().is_empty()) {
             review["body"] = json!(body);
         }
@@ -177,6 +189,20 @@ impl GitHub {
             &format!("repos/{}/pulls/{}/reviews", pr.repo, pr.number),
             review,
         )
+        .map_err(head_moved)
+    }
+}
+
+/// GitHub's refusals of an action pinned to a head that has moved: a
+/// merge's `sha` (409), or a review's `commit_id` after a force-push (422).
+fn head_moved(err: ForgeError) -> ForgeError {
+    const MOVED: [&str; 2] = [
+        "Head branch was modified",
+        "The commitOID is not part of the pull request",
+    ];
+    match err {
+        ForgeError::Failed(why) if MOVED.iter().any(|m| why.contains(m)) => ForgeError::HeadMoved,
+        err => err,
     }
 }
 
@@ -574,6 +600,7 @@ mod tests {
             (pr.head.as_str(), pr.base.as_str()),
             ("fix/issue-14946-existing-linked-branch", "trunk")
         );
+        assert_eq!(pr.head_oid, "0a4c026604c7ea2d24c447e246900b0c004b5757");
         assert_eq!(
             (pr.state, pr.merge, pr.review, pr.ci),
             (
@@ -775,7 +802,10 @@ mod tests {
         };
         let cases: Vec<(Action, Vec<&str>, Value)> = vec![
             (
-                Action::Approve { body: None },
+                Action::Approve {
+                    body: None,
+                    head: "abc".into(),
+                },
                 vec![
                     "api",
                     "-X",
@@ -784,11 +814,12 @@ mod tests {
                     "--input",
                     "-",
                 ],
-                json!({"event": "APPROVE"}),
+                json!({"event": "APPROVE", "commit_id": "abc"}),
             ),
             (
                 Action::Approve {
                     body: Some("lgtm".into()),
+                    head: "abc".into(),
                 },
                 vec![
                     "api",
@@ -798,11 +829,12 @@ mod tests {
                     "--input",
                     "-",
                 ],
-                json!({"event": "APPROVE", "body": "lgtm"}),
+                json!({"event": "APPROVE", "body": "lgtm", "commit_id": "abc"}),
             ),
             (
                 Action::RequestChanges {
                     body: "fix it".into(),
+                    head: "abc".into(),
                 },
                 vec![
                     "api",
@@ -812,7 +844,7 @@ mod tests {
                     "--input",
                     "-",
                 ],
-                json!({"event": "REQUEST_CHANGES", "body": "fix it"}),
+                json!({"event": "REQUEST_CHANGES", "body": "fix it", "commit_id": "abc"}),
             ),
             (
                 Action::Comment { body: "hi".into() },
@@ -827,7 +859,10 @@ mod tests {
                 json!({"body": "hi"}),
             ),
             (
-                Action::Merge(MergeMethod::Rebase),
+                Action::Merge {
+                    method: MergeMethod::Rebase,
+                    head: "abc".into(),
+                },
                 vec![
                     "api",
                     "-X",
@@ -836,7 +871,7 @@ mod tests {
                     "--input",
                     "-",
                 ],
-                json!({"merge_method": "rebase"}),
+                json!({"merge_method": "rebase", "sha": "abc"}),
             ),
             (
                 Action::Close,
@@ -919,8 +954,15 @@ mod tests {
             "gh: Unprocessable Entity (HTTP 422)",
         ));
         let pr = cli_item(2);
+        let head = || "abc".to_owned();
         assert_eq!(
-            github.act(&pr, &Action::Approve { body: None }),
+            github.act(
+                &pr,
+                &Action::Approve {
+                    body: None,
+                    head: head()
+                }
+            ),
             Err(ForgeError::Failed(
                 "GitHub said: Review Can not approve your own pull request".into()
             ))
@@ -930,11 +972,46 @@ mod tests {
             r#"{"message":"Pull Request is not mergeable","documentation_url":"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"405"}"#,
             "gh: Pull Request is not mergeable (HTTP 405)",
         ));
+        let merge = Action::Merge {
+            method: MergeMethod::Squash,
+            head: head(),
+        };
         assert_eq!(
-            github.act(&pr, &Action::Merge(MergeMethod::Squash)),
+            github.act(&pr, &merge),
             Err(ForgeError::Failed(
                 "GitHub said: Pull Request is not mergeable".into()
             ))
+        );
+    }
+
+    /// Recorded from the sandbox repo: a merge pinned to the commit before
+    /// the last push, and a review pinned to a commit not in the PR.
+    #[test]
+    fn an_action_on_a_moved_head_says_to_reload() {
+        let pr = cli_item(17);
+        let (github, _) = replay(Replay::exit(
+            Some(1),
+            r#"{"message":"Head branch was modified. Review and try the merge again.","documentation_url":"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"409"}"#,
+            "gh: Head branch was modified. Review and try the merge again. (HTTP 409)",
+        ));
+        let merge = Action::Merge {
+            method: MergeMethod::Squash,
+            head: "682c761bfd04657bb193637a72c31687560b3b5a".into(),
+        };
+        assert_eq!(github.act(&pr, &merge), Err(ForgeError::HeadMoved));
+        let (github, _) = replay(Replay::exit(
+            Some(1),
+            r#"{"message":"Unprocessable Entity","errors":["The commitOID is not part of the pull request"],"documentation_url":"https://docs.github.com/rest/pulls/reviews#create-a-review-for-a-pull-request","status":"422"}"#,
+            "gh: Unprocessable Entity (HTTP 422)",
+        ));
+        let review = Action::RequestChanges {
+            body: "fix".into(),
+            head: "1111111111111111111111111111111111111111".into(),
+        };
+        assert_eq!(github.act(&pr, &review), Err(ForgeError::HeadMoved));
+        assert_eq!(
+            ForgeError::HeadMoved.to_string(),
+            "the PR changed since you loaded it; press R to reload"
         );
     }
 

@@ -111,10 +111,21 @@ struct Choice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Compose {
     Comment,
-    Approve,
-    RequestChanges,
-    Reply { thread: String, place: String },
-    Quote { author: String, body: String },
+    /// `head` is the commit loaded when the review began.
+    Approve {
+        head: String,
+    },
+    RequestChanges {
+        head: String,
+    },
+    Reply {
+        thread: String,
+        place: String,
+    },
+    Quote {
+        author: String,
+        body: String,
+    },
 }
 
 impl Clone for Mode {
@@ -407,7 +418,10 @@ impl Detail {
                             label: method.label().to_owned(),
                             then: Box::new(Mode::Confirm {
                                 question: format!("{} {n} into {}?", method.label(), pr.base),
-                                action: Action::Merge(method),
+                                action: Action::Merge {
+                                    method,
+                                    head: pr.head_oid.clone(),
+                                },
                             }),
                         })
                         .collect();
@@ -457,8 +471,12 @@ impl Detail {
             (DetailKind::Pr(pr), 'a' | 'A') if pr.state != PrState::Open => {
                 say(format!("{n} is {}", pr_state_word(pr.state)))
             }
-            (DetailKind::Pr(_), 'a') => self.compose(Compose::Approve),
-            (DetailKind::Pr(_), 'A') => self.compose(Compose::RequestChanges),
+            (DetailKind::Pr(pr), 'a') => self.compose(Compose::Approve {
+                head: pr.head_oid.clone(),
+            }),
+            (DetailKind::Pr(pr), 'A') => self.compose(Compose::RequestChanges {
+                head: pr.head_oid.clone(),
+            }),
             (DetailKind::Issue(_), 'm' | 'r' | 'a' | 'A') => {
                 say("Issues can be commented on, closed or reopened".to_owned())
             }
@@ -708,14 +726,15 @@ impl Detail {
     fn submit(&mut self, what: Compose, text: String) -> Vec<Effect> {
         let body = text.trim().to_owned();
         let action = match what {
-            Compose::Approve => Action::Approve {
+            Compose::Approve { head } => Action::Approve {
                 body: (!body.is_empty()).then_some(body),
+                head,
             },
             _ if body.is_empty() => {
                 return warn("Nothing to send: write something first, or esc to cancel".into());
             }
             Compose::Comment => Action::Comment { body },
-            Compose::RequestChanges => Action::RequestChanges { body },
+            Compose::RequestChanges { head } => Action::RequestChanges { body, head },
             Compose::Reply { thread, .. } => Action::Reply { thread, body },
             Compose::Quote { body: quoted, .. } => {
                 let quoted: Vec<String> = quoted.trim().lines().map(|l| format!("> {l}")).collect();

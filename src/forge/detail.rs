@@ -30,6 +30,8 @@ pub struct PrDetail {
     pub state: PrState,
     pub draft: bool,
     pub head: String,
+    /// The head commit's full id, which merges and reviews are pinned to.
+    pub head_oid: String,
     pub base: String,
     pub merge: MergeStatus,
     pub review: Review,
@@ -228,11 +230,14 @@ pub enum CloseReason {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    /// `head` is the commit the person saw, which the review is pinned to.
     Approve {
         body: Option<String>,
+        head: String,
     },
     RequestChanges {
         body: String,
+        head: String,
     },
     /// A comment on the conversation, PR or issue.
     Comment {
@@ -242,7 +247,11 @@ pub enum Action {
         thread: String,
         body: String,
     },
-    Merge(MergeMethod),
+    /// Refused if the head moved off `head`, the commit the person saw.
+    Merge {
+        method: MergeMethod,
+        head: String,
+    },
     SetDraft(bool),
     /// Closes a PR.
     Close,
@@ -268,13 +277,18 @@ impl Action {
             ),
             Action::Comment { .. } => ("Commenting on", "Commented on", "comment on"),
             Action::Reply { .. } => ("Replying on", "Replied on", "reply on"),
-            Action::Merge(MergeMethod::Squash) => {
-                ("Squashing and merging", "Squashed and merged", "merge")
-            }
-            Action::Merge(MergeMethod::Merge) => ("Merging", "Merged", "merge"),
-            Action::Merge(MergeMethod::Rebase) => {
-                ("Rebasing and merging", "Rebased and merged", "merge")
-            }
+            Action::Merge {
+                method: MergeMethod::Squash,
+                ..
+            } => ("Squashing and merging", "Squashed and merged", "merge"),
+            Action::Merge {
+                method: MergeMethod::Merge,
+                ..
+            } => ("Merging", "Merged", "merge"),
+            Action::Merge {
+                method: MergeMethod::Rebase,
+                ..
+            } => ("Rebasing and merging", "Rebased and merged", "merge"),
             Action::SetDraft(true) => (
                 "Converting to a draft:",
                 "Converted to a draft:",
