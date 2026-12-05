@@ -64,6 +64,8 @@ pub struct Facts {
     /// Where `hl` belongs and what's there; `None` when the `hemlock` on
     /// `PATH` isn't this binary.
     pub short_name: Result<Option<(PathBuf, shortname::Status)>>,
+    /// Where viewers' control sockets go, made and checked private.
+    pub control_dir: Result<PathBuf>,
     /// Whether `gh` is installed and logged in; `None` when the pulls
     /// feature is off, so doctor didn't ask.
     pub gh: Option<Result<(), ForgeError>>,

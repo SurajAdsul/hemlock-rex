@@ -6,7 +6,7 @@
 
 use super::client::Rex;
 use super::ids::{BlockId, SessionId};
-use crate::paths::Dirs;
+use crate::paths::control_dir;
 use crate::view::control::{self, Request};
 use anyhow::{Result, bail};
 use clap::ValueEnum;
@@ -42,9 +42,9 @@ fn reach(socket: &Path, request: &Request) -> Reached {
 }
 
 pub fn run(block: BlockId, session: Option<SessionId>, what: Tell) -> Result<()> {
-    let state = Dirs::from_env()?.state;
+    let dir = control_dir()?;
     let request = what.request();
-    if let Reached::Answered(answer) = reach(&control::socket_path(&state, &block), &request) {
+    if let Reached::Answered(answer) = reach(&control::socket_path(&dir, &block), &request) {
         return answer;
     }
     let rex = Rex::locate()?;
@@ -61,8 +61,7 @@ pub fn run(block: BlockId, session: Option<SessionId>, what: Tell) -> Result<()>
         .iter()
         .filter(|b| b.id != block && tab.is_some() && b.window == tab)
     {
-        if let Reached::Answered(answer) = reach(&control::socket_path(&state, &other.id), &request)
-        {
+        if let Reached::Answered(answer) = reach(&control::socket_path(&dir, &other.id), &request) {
             answer?;
             return rex.focus_block(&session, &other.id);
         }

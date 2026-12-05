@@ -3,7 +3,7 @@
 use super::{Facts, Installed, PluginFile, RexState, Server, command_word};
 use crate::config::load_plan;
 use crate::forge::github::GitHub;
-use crate::paths::{Dirs, invoked_binary, is_executable, rex_init_lua, same_file};
+use crate::paths::{Dirs, control_dir, invoked_binary, is_executable, rex_init_lua, same_file};
 use crate::rex::client::Rex;
 use crate::rex::install::{ManagedBlock, plugin_files, read_block, read_or_empty};
 use crate::shortname;
@@ -41,6 +41,7 @@ impl Facts {
         });
         let gh = pulls_on.then(|| GitHub::new().auth_status());
         Ok(Facts {
+            control_dir: control_dir(),
             gh,
             short_name,
             init_lua,

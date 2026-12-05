@@ -4,9 +4,10 @@
 Reads only: the repo view lists cli/cli (a temp git repo whose origin is
 https://github.com/cli/cli), the queue view lists the logged-in account's
 PRs. Creates its own session (labelled hemlock-e2e-pulls), checks what the
-panes show, and destroys it. Uses a temp HEMLOCK_HOME under /tmp (a socket
-path must stay under 104 bytes), and puts fake pbcopy and open first on
-PATH, so the clipboard and the browser are never touched.
+panes show, and destroys it. Uses a temp HEMLOCK_HOME, and puts fake pbcopy
+and open first on PATH, so the clipboard and the browser are never touched.
+Viewers' control sockets go where real ones do, /tmp/hemlock-<uid>, one per
+block, removed when each viewer quits.
 
     python3 scripts/e2e-pulls.py [path/to/hemlock]
 """
@@ -268,7 +269,7 @@ def placement(session, idle, busy):
           result.returncode == 0 and listed(shown) and "Nothing matches" not in shown
           and fg["foreground"]["name"] in ("hl", "hemlock") and len(blocks(session)) == before,
           (result.stderr, shown[:400], fg["foreground"]["name"]))
-    socket = os.path.join(HOME, "state/control", idle + ".sock")
+    socket = os.path.join(os.path.realpath("/tmp"), f"hemlock-{os.geteuid()}", idle + ".sock")
     check("the viewer listens on its control socket", os.path.exists(socket), socket)
     quit_viewer(session, idle)
     check("the socket is removed when the viewer quits", not os.path.exists(socket))

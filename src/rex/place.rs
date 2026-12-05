@@ -8,7 +8,7 @@ use super::client::panes::{Process, Split};
 use super::doctor::{command_word, shell_quote};
 use super::ids::{BlockId, SessionId};
 use crate::config::{Config, Placement};
-use crate::paths::{Dirs, invoked_binary, same_file};
+use crate::paths::{Dirs, control_dir, invoked_binary, same_file};
 use crate::view::control::{self, Request};
 use anyhow::Result;
 use serde_json::json;
@@ -98,8 +98,14 @@ pub fn run(
         .foreground
         .unwrap_or_default();
     let place = choose(placement, &foreground, || {
-        let socket = control::socket_path(&dirs.state, &block);
-        control::send(&socket, &Request::Open(args.clone())).is_ok()
+        control_dir()
+            .and_then(|dir| {
+                control::send(
+                    &control::socket_path(&dir, &block),
+                    &Request::Open(args.clone()),
+                )
+            })
+            .is_ok()
     });
     let command = || command(&bin, &args);
     let layout = || {

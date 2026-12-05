@@ -246,7 +246,7 @@ Toggling views or states runs the same steps for the new scope.
 
 **Placement and control:**
 1. ⇧⌘G runs `hemlock rex place <block> pulls -- pr`.
-2. If the pane runs a HemLock viewer, `place` sends `open pr` over that viewer's control socket (`~/.local/state/hemlock/control/<block>.sock`). If the pane is at a shell prompt, it types `hemlock pr`, or the binary's full path when the `hemlock` on `PATH` is another file (never `hl`, which an alias or Homebrew's log viewer may own). If the pane is busy, it splits right.
+2. If the pane runs a HemLock viewer, `place` sends `open pr` over that viewer's control socket (`/tmp/hemlock-<uid>/<block>.sock`, the same whatever the environment). If the pane is at a shell prompt, it types `hemlock pr`, or the binary's full path when the `hemlock` on `PATH` is another file (never `hl`, which an alias or Homebrew's log viewer may own). If the pane is busy, it splits right.
 3. ⇧⌘A runs `hemlock rex tell <focused block> ask`. The binary, not the Lua, finds the viewer: it tells the focused pane, else each other pane in that tab until one's control socket answers, and focuses that pane. The viewer opens its ask box on the current line or selection. With no viewer in the tab, the action fails with "open hl diff first", which Rex shows.
 
 ## Storage additions
@@ -255,7 +255,7 @@ Toggling views or states runs the same steps for the new scope.
 ~/.cache/hemlock/pulls/<scope>-<state>.json      last listing, shown first
 ~/.local/state/hemlock/comments/<key-hash>.json  diff comments
 ~/.local/state/hemlock/agent-routes.json         {origin key: {block, at}} for continuity
-~/.local/state/hemlock/control/<block>.sock      a running viewer's control socket
+/tmp/hemlock-<uid>/<block>.sock                  a running viewer's control socket (mode 700 folder)
 ~/.config/hemlock/config.toml                    [pulls] default_view, order, open, hide;
                                                  [diff] layout; [agents] cli
 ```
