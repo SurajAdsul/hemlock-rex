@@ -44,9 +44,10 @@ Goal: an ideal pull request workflow inside Rex that any developer can use, fill
 
 7. **Diff review (2026-12-05).** The diff viewer is for reading and discussing changes, not an agent sign-off step. It keeps leaf's viewing and navigation (side-by-side and inline layouts, folded unchanged runs with the enclosing function, file list, outline, viewed marks, wrap and sideways scroll) and its **comments**: line and selection comments, file notes and a whole-change note, persisted across runs, listable as JSON for tools, and postable to GitHub on a PR. It adds **ask the agent**: select a line or range, press a key (⇧⌘A in Rex, `@` in the viewer), type a question, and HemLock pastes the code with its file, lines and source (PR, branch, working tree) plus the question into a **running agent pane**, chosen as in roadmap item 8 (choose agent pane). No verdict dialog, no `--wait` hand-off.
 
+8. **Shortcuts (2026-12-05).** Direct chords for the daily actions: `⌘'` prompts (existing), `⇧⌘G` PRs and issues, `⇧⌘D` diff review of the working tree, `⇧⌘A` ask the agent about the selection (the same key leaf uses, so leaf users keep the habit). Less-used features get no default key and live in the Rex palette. Every key is changeable in `config.toml`, and doctor reports clashes (Rex only reports keys bound in config; the Mac app's own menu shortcuts aren't listed, so each default is also checked by pressing it before release).
+
 ## Open questions
 
-8. Shortcuts: which keys open PRs/issues and diff review (leaf binds none by default).
 9. Start work: where worktrees go and how they're named; which agent runs there; cleaning up when the PR merges.
 10. Send to agent: the prompt templates for review comments and failing checks; whether they live in the prompt library.
 11. Hosts: GitHub only, or also GitLab / Forgejo (leaf's binary has Forgejo support).
