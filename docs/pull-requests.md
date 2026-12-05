@@ -1,4 +1,4 @@
-# HemLock pull requests — design in progress
+# HemLock pull requests, issues and diff review — design
 
 Goal: an ideal pull request workflow inside Rex that any developer can use, filling the gaps `leaf pr` leaves. That means: no per-repo list, no at-a-glance CI and review state in the list, and no way to start local or agent work from a PR.
 
@@ -55,6 +55,8 @@ Goal: an ideal pull request workflow inside Rex that any developer can use, fill
 
     The same built-in-plus-override pattern should apply to any feature that ships prompt wording, so deleting a file never breaks a feature.
 
+11. **Hosts (2026-12-05).** GitHub first, through the `gh` CLI (no token handling in HemLock). The host sits behind one interface (list, view, checks and logs, comment, review, merge) so GitLab (`glab`) or Forgejo/Gitea can be added later without changing the UI, grouping or actions.
+
 ## Open questions
 
-11. Hosts: GitHub only, or also GitLab / Forgejo (leaf's binary has Forgejo support).
+None left from the first round. Next: an architecture sketch (types, modules, the host interface, the shared diff viewer) and a phased build plan.

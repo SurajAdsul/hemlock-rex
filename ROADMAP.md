@@ -62,6 +62,10 @@ Suggested build order: agent inbox, send output to agent, ports panel, project t
 
 **Open questions:** how this sits next to Rex's own session restore; whether to offer "save the current layout to the file".
 
+## Pull requests, issues and diff review (2026-12-05)
+
+HemLock replaces `leaf pr` and leaf's diff viewer: repo view by default, needs-you grouping, CI / review / comments / size in every row, full leaf PR and issue actions, a shared diff viewer with comments and ask-the-agent, and start-work-in-a-worktree and send-to-agent actions. Design and decisions: `docs/pull-requests.md`. Depends on item 8 (choose agent pane).
+
 ## Chosen from leaf (2026-12-05)
 
 Easy pieces taken from leaf (`~/.config/rex/plugins/leaf`, `leaf --help`). leaf's large features (browser, simulators, reader, whiteboard, voices, diff/plan/PR review) are left to leaf.
