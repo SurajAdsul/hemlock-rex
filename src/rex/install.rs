@@ -297,7 +297,7 @@ mod tests {
     fn read_block_returns_what_install_wrote() {
         for (dir, bin) in [
             ("/c/plugins/hemlock", "/bin/hemlock"),
-            ("/Users/a \"b\"/rex/plugins/hemlock", "/x\\y/tab\there"),
+            ("/Users/a \"b\"/rex/plugins/hemlock", "/x\\y/tab\t9"),
         ] {
             let config = splice(USER, &managed_block(Path::new(dir), Path::new(bin))).unwrap();
             assert_eq!(
