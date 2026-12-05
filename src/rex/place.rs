@@ -75,7 +75,8 @@ pub fn run(
         None => rex.session_of(&block)?,
     };
     let dirs = Dirs::from_env()?;
-    let placement = Config::load(&dirs.config_file)?.pulls.open;
+    let feature = label.strip_prefix("hemlock:").unwrap_or(label);
+    let placement = Config::load(&dirs.config_file)?.placement(feature);
     let bin = invoked_binary()?;
     let foreground = rex
         .process(&session, &block)?

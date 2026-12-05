@@ -10,6 +10,10 @@
 //! order = "needs-you"     # or "updated"
 //! open = "smart"          # or "popup", "tab", "split"
 //! hide = []               # send-to-agent actions to leave out of the menu
+//!
+//! [diff]
+//! open = "smart"          # where ⇧⌘D opens hl diff, as [pulls] open
+//! layout = "split"        # or "inline"
 //! ```
 
 pub mod cmd;
@@ -27,6 +31,27 @@ pub struct Config {
     pub features: BTreeMap<String, FeatureConfig>,
     #[serde(default)]
     pub pulls: PullsConfig,
+    #[serde(default)]
+    pub diff: DiffConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiffConfig {
+    #[serde(default)]
+    pub open: Placement,
+    #[serde(default)]
+    pub layout: DiffLayout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiffLayout {
+    /// Old and new side by side.
+    #[default]
+    Split,
+    /// One column, removed lines above added ones.
+    Inline,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -97,6 +122,15 @@ fn keys<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Option<Strin
 }
 
 impl Config {
+    /// Where a feature's palette action opens its viewer.
+    pub fn placement(&self, feature: &str) -> Placement {
+        match feature {
+            "pulls" => self.pulls.open,
+            "diff" => self.diff.open,
+            _ => Placement::default(),
+        }
+    }
+
     /// A missing file means every default.
     pub fn load(path: &Path) -> Result<Config> {
         match std::fs::read_to_string(path) {
@@ -266,6 +300,23 @@ mod tests {
         );
         assert!(Config::parse("[pulls]\nopen = \"window\"\n").is_err());
         assert!(Config::parse("[pulls]\nsort = \"updated\"\n").is_err());
+    }
+
+    #[test]
+    fn each_feature_has_its_own_placement() {
+        let config = Config::parse(
+            "[pulls]\nopen = \"tab\"\n[diff]\nopen = \"popup\"\nlayout = \"inline\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.placement("pulls"), Placement::Tab);
+        assert_eq!(config.placement("diff"), Placement::Popup);
+        assert_eq!(config.diff.layout, DiffLayout::Inline);
+        let defaults = Config::default();
+        assert_eq!(
+            (defaults.placement("diff"), defaults.diff.layout),
+            (Placement::Smart, DiffLayout::Split)
+        );
+        assert!(Config::parse("[diff]\nlayout = \"unified\"\n").is_err());
     }
 
     #[test]

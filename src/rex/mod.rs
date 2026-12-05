@@ -44,7 +44,8 @@ pub enum Cmd {
     #[command(hide = true)]
     Place {
         block: BlockId,
-        /// The label of a pane or tab this opens.
+        /// The label of a pane or tab this opens, `hemlock:<feature>`; the
+        /// feature's `open` setting in config.toml decides where.
         label: String,
         /// The pane's session; looked up when left out.
         #[arg(long)]
