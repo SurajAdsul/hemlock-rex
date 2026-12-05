@@ -84,29 +84,8 @@ fn is_shell(process: &Process) -> bool {
 fn top_shell(processes: &Processes, job: Option<&Job>) -> bool {
     processes.foreground.as_ref().is_some_and(is_shell)
         && !processes.ancestors.iter().any(is_shell)
-        && job.is_some_and(|job| job.alone() && job.leader_process().is_some_and(interactive))
-}
-
-/// Flags that only choose a login or interactive shell and which startup
-/// files it reads. Anything else, such as `-c`, `-s` or a script, gives the
-/// shell something to run in place of its prompt.
-const INTERACTIVE_FLAGS: &[&str] = &[
-    "--login",
-    "--interactive",
-    "--norc",
-    "--noprofile",
-    "--no-rcs",
-    "--no-globalrcs",
-    "--no-config",
-];
-
-fn interactive(shell: &Member) -> bool {
-    shell.args().iter().all(|arg| {
-        INTERACTIVE_FLAGS.contains(&arg.as_str())
-            || arg
-                .strip_prefix('-')
-                .is_some_and(|flags| !flags.is_empty() && flags.chars().all(|c| "ilfd".contains(c)))
-    })
+        && job
+            .is_some_and(|job| job.alone() && job.leader_process().is_some_and(Member::interactive))
 }
 
 /// The pane's shell is at its prompt: its own interactive shell, with a
@@ -322,6 +301,7 @@ mod tests {
                 .map(|(i, line)| Member {
                     pid: 10 + u32::try_from(i).unwrap(),
                     ppid: if i == 0 { 1 } else { 10 },
+                    name: String::new(),
                     words: line.split(' ').map(str::to_owned).collect(),
                 })
                 .collect(),

@@ -150,6 +150,7 @@ struct Probe {
     block: BlockInfo,
     status: Result<Option<ProgramStatus>>,
     processes: Result<Processes>,
+    raw: Result<bool>,
 }
 
 fn session_candidates(
@@ -174,15 +175,17 @@ fn session_candidates(
             .map(|b| {
                 let status = s.spawn(|| rex.program_status(&session.id, &b.id));
                 let processes = s.spawn(|| rex.process(&session.id, &b.id));
-                (b, status, processes)
+                let raw = s.spawn(|| rex.reads_keys(&session.id, &b.id));
+                (b, status, processes, raw)
             })
             .collect();
         let probes: Vec<Probe> = probes
             .into_iter()
-            .map(|(b, status, processes)| Probe {
+            .map(|(b, status, processes, raw)| Probe {
                 block: (*b).clone(),
                 status: join(status),
                 processes: join(processes),
+                raw: join(raw),
             })
             .collect();
         (join(view), probes)
@@ -198,7 +201,10 @@ fn session_candidates(
         .into_iter()
         .filter_map(|p| {
             let processes = p.processes.ok()?;
-            let detected = detect(p.status.ok().flatten(), &processes, |pid| jobs.remove(&pid))?;
+            let raw = p.raw.unwrap_or(false);
+            let detected = detect(p.status.ok().flatten(), &processes, raw, |pid| {
+                jobs.remove(&pid)
+            })?;
             Some((p.block, detected))
         })
         .collect();
@@ -244,34 +250,51 @@ pub(super) fn agent_in(
     session: &SessionId,
     block: &BlockId,
 ) -> Result<Option<Detected>> {
-    let (status, processes) = std::thread::scope(|s| {
+    let (status, processes, raw) = std::thread::scope(|s| {
         let status = s.spawn(|| rex.program_status(session, block));
         let processes = s.spawn(|| rex.process(session, block));
-        (join(status), join(processes))
+        let raw = s.spawn(|| rex.reads_keys(session, block));
+        (join(status), join(processes), join(raw))
     });
-    Ok(detect(status?, &processes?, |pid| {
+    Ok(detect(status?, &processes?, raw?, |pid| {
         Job::read(&[pid]).remove(&pid)
     }))
 }
 
-/// A pane runs an agent CLI only when a process in its foreground job is
+/// A pane runs an agent CLI only when the terminal is in raw mode (`raw`:
+/// Rex's input_mode isn't canonical) and a process in its foreground job is
 /// that CLI by its own name: the foreground process Rex names (the job's
 /// leader), or else one the leader started (`job`), as under a wrapper
-/// script; either reads the keys while it runs. The status a
-/// program reported proves nothing: Rex keeps it after the program exits,
-/// and names as its owner the job's leader at the time, which a wrapper
-/// outlives (it `exec`s a shell, reads a line, or forwards keys to a shell
-/// elsewhere). So the status only says what state the agent is in, and
-/// only while its owner is still the leader and it names the same CLI.
+/// script. Every agent's interface reads keys raw; a CLI in print mode
+/// (`claude -p`) never reads the terminal and leaves it canonical, as does
+/// a shell running a command, so whatever is typed waits for the shell.
+/// An interactive shell's job members are command substitutions and key
+/// bindings, never an agent it wraps. The status a program reported proves
+/// nothing: Rex keeps it after the program exits, and names as its owner
+/// the job's leader at the time, which a wrapper outlives (it `exec`s a
+/// shell, reads a line, or forwards keys to a shell elsewhere). So the
+/// status only says what state the agent is in, and only while its owner
+/// is still the leader and it names the same CLI.
 fn detect(
     status: Option<ProgramStatus>,
     processes: &Processes,
+    raw: bool,
     job: impl FnOnce(u32) -> Option<Job>,
 ) -> Option<Detected> {
+    if !raw {
+        return None;
+    }
     let fg = processes.foreground.as_ref()?;
     let cli = match App::from_process(fg.script.as_deref(), fg.argv0.as_deref(), Some(&fg.name)) {
         App::Agent(cli) => cli,
-        _ => job_agent(&job(fg.pid?)?)?,
+        app => {
+            let job = job(fg.pid?)?;
+            let leader = job.leader_process()?;
+            if app == App::Shell && leader.interactive() {
+                return None;
+            }
+            job_agent(&job)?
+        }
     };
     let status = status.filter(|s| {
         s.owner
@@ -540,16 +563,21 @@ mod tests {
         }
     }
 
-    /// A job as `ps` lists it: (pid, ppid, command line), leader first.
+    /// A job as `ps` lists it: (pid, ppid, command line), leader first,
+    /// each started under its executable's own name.
     fn job(members: &[(u32, u32, &str)]) -> Job {
         Job {
             leader: members[0].0,
             members: members
                 .iter()
-                .map(|&(pid, ppid, line)| Member {
-                    pid,
-                    ppid,
-                    words: line.split(' ').map(str::to_owned).collect(),
+                .map(|&(pid, ppid, line)| {
+                    let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+                    Member {
+                        pid,
+                        ppid,
+                        name: words[0].rsplit('/').next().unwrap().to_owned(),
+                        words,
+                    }
                 })
                 .collect(),
         }
@@ -562,13 +590,14 @@ mod tests {
         detected_in(status, processes, None)
     }
 
-    /// `job`: what `ps` shows in the foreground's process group.
+    /// `job`: what `ps` shows in the foreground's process group. The
+    /// terminal is in raw mode, as an agent's interface puts it.
     fn detected_in(
         status: Option<ProgramStatus>,
         processes: &Processes,
         job: Option<Job>,
     ) -> Option<(&str, String, bool)> {
-        detect(status, processes, |_| job).map(|d| {
+        detect(status, processes, true, |_| job).map(|d| {
             (
                 d.cli.name,
                 d.cwd.unwrap().display().to_string(),
@@ -715,6 +744,61 @@ mod tests {
             assert_eq!(detected_in(reported(), &wrapper, Some(job)), None, "{why}");
         }
         assert_eq!(detected_in(reported(), &wrapper, None), None, "ps failed");
+    }
+
+    #[test]
+    fn a_terminal_in_canonical_mode_never_has_an_agent_reading_it() {
+        // `claude -p` typed at the prompt, and under `bash -c`: print mode
+        // never reads the terminal, so the shell gets whatever is typed.
+        let at_prompt = Processes {
+            foreground: Some(process(10, "2.1.337", "claude", "/w/web")),
+            ..Processes::default()
+        };
+        assert!(detect(None, &at_prompt, false, |_| None).is_none());
+        let wrapper = Processes {
+            foreground: Some(process(30, "bash", "bash", "/w/web")),
+            ..Processes::default()
+        };
+        let print = || {
+            Some(job(&[
+                (30, 5, "bash -c claude -p summarize; echo done"),
+                (31, 30, "claude -p summarize"),
+            ]))
+        };
+        assert!(detect(None, &wrapper, false, |_| print()).is_none());
+        assert!(detect(None, &wrapper, true, |_| print()).is_some());
+    }
+
+    #[test]
+    fn an_interactive_shells_job_never_holds_its_agent() {
+        // `x=$(claude -p …)` at the pane's own zsh: the substitution's child
+        // runs in zsh's job.
+        let zsh = Processes {
+            foreground: Some(process(5, "zsh", "zsh", "/w/web")),
+            ..Processes::default()
+        };
+        for leader in ["/bin/zsh -f -i", "-zsh"] {
+            let substitution = job(&[(5, 1, leader), (6, 5, "claude -p summarize")]);
+            assert_eq!(
+                detected_in(None, &zsh, Some(substitution)),
+                None,
+                "{leader}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shell_started_under_an_agents_name_is_a_shell() {
+        let wrapper = Processes {
+            foreground: Some(process(30, "bash", "bash", "/w/web")),
+            ..Processes::default()
+        };
+        let mut disguised = job(&[
+            (30, 5, "bash -c (exec -a claude bash); true"),
+            (31, 30, "claude"),
+        ]);
+        disguised.members[1].name = "bash".into();
+        assert_eq!(detected_in(None, &wrapper, Some(disguised)), None);
     }
 
     #[test]

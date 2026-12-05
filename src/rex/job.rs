@@ -1,7 +1,7 @@
 //! A pane's foreground job as `ps` shows it: every process in one process
-//! group, with its parent and command line. Rex's `process` names the job's
-//! leader and its ancestors; what else runs in the job, and the arguments a
-//! shell was started with, come from here.
+//! group, with its parent, executable and command line. Rex's `process`
+//! names the job's leader and its ancestors; what else runs in the job, and
+//! the arguments a shell was started with, come from here.
 
 use crate::agent::clis::App;
 use std::collections::HashMap;
@@ -18,6 +18,9 @@ pub struct Job {
 pub struct Member {
     pub pid: u32,
     pub ppid: u32,
+    /// The executable's file name, as the kernel recorded it at exec, the
+    /// way Rex names a process: `bash` for a bash started as `claude`.
+    pub name: String,
     /// Its command line split at spaces, as `ps` joins the arguments with
     /// them: argv0 first. A path with a space in it splits too, which can
     /// only make a process unrecognised, never recognised as another.
@@ -29,13 +32,18 @@ const INTERPRETERS: &[&str] = &["node", "nodejs", "bun", "deno", "ruby", "perl"]
 
 impl Job {
     /// The jobs `leaders` lead, from one `ps` run. A pid that leads no
-    /// process group, or whose `ps` failed, has no entry.
+    /// process group, or whose `ps` failed, has no entry; a process that
+    /// exited before its name was read is left out.
     pub fn read(leaders: &[u32]) -> HashMap<u32, Job> {
         if leaders.is_empty() {
             return HashMap::new();
         }
         let mut ps = Command::new("ps");
         ps.args(["-o", "pid=,ppid=,pgid=,args="]);
+        // With COMMAND_MODE=legacy, macOS `ps -g` takes no argument and
+        // lists only group leaders, so a busy job would look like its
+        // leader alone.
+        ps.env_remove("COMMAND_MODE");
         // macOS selects by process group; elsewhere `-g` means something
         // else, so list everything and keep the groups asked for.
         if cfg!(target_os = "macos") {
@@ -50,7 +58,7 @@ impl Job {
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
-        parse(&out, leaders)
+        parse(&out, leaders, exe_name)
     }
 
     pub fn leader_process(&self) -> Option<&Member> {
@@ -108,13 +116,56 @@ impl Member {
             .map(String::as_str)
     }
 
-    /// The program, as agent detection names it.
+    /// The program, as agent detection names it: a shell's executable is a
+    /// shell whatever its argv0.
     pub fn app(&self) -> App {
-        App::from_process(self.script(), Some(self.argv0()), None)
+        App::from_process(self.script(), Some(self.argv0()), Some(&self.name))
+    }
+
+    /// Started with no command or script to run: only flags that choose a
+    /// login or interactive shell and which startup files it reads. Anything
+    /// else, such as `-c`, `-s` or a script, gives a shell something to run
+    /// in place of its prompt.
+    pub fn interactive(&self) -> bool {
+        self.args().iter().all(|arg| {
+            INTERACTIVE_FLAGS.contains(&arg.as_str())
+                || arg.strip_prefix('-').is_some_and(|flags| {
+                    !flags.is_empty() && flags.chars().all(|c| "ilfd".contains(c))
+                })
+        })
     }
 }
 
-fn parse(out: &str, leaders: &[u32]) -> HashMap<u32, Job> {
+const INTERACTIVE_FLAGS: &[&str] = &[
+    "--login",
+    "--interactive",
+    "--norc",
+    "--noprofile",
+    "--no-rcs",
+    "--no-globalrcs",
+    "--no-config",
+];
+
+/// The executable's name for `pid`, as Rex reads it; `None` once it exited.
+#[cfg(target_os = "macos")]
+fn exe_name(pid: u32) -> Option<String> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut buf = [0u8; 256];
+    // SAFETY: proc_name writes at most 256 bytes, `buf`'s size, into `buf`
+    // and returns how many it wrote, or 0 on failure.
+    let len = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), 256) };
+    let len = usize::try_from(len).ok().filter(|&n| n > 0)?;
+    Some(String::from_utf8_lossy(&buf[..len]).into_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn exe_name(pid: u32) -> Option<String> {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(comm.trim_end().to_owned())
+}
+
+/// `name` gives each process's executable name.
+fn parse(out: &str, leaders: &[u32], name: impl Fn(u32) -> Option<String>) -> HashMap<u32, Job> {
     let mut jobs: HashMap<u32, Job> = HashMap::new();
     for line in out.lines() {
         let mut words = line.split_whitespace();
@@ -125,6 +176,9 @@ fn parse(out: &str, leaders: &[u32]) -> HashMap<u32, Job> {
         if !leaders.contains(&pgid) {
             continue;
         }
+        let Some(name) = name(pid) else {
+            continue;
+        };
         jobs.entry(pgid)
             .or_insert_with(|| Job {
                 leader: pgid,
@@ -134,6 +188,7 @@ fn parse(out: &str, leaders: &[u32]) -> HashMap<u32, Job> {
             .push(Member {
                 pid,
                 ppid,
+                name,
                 words: words.map(str::to_owned).collect(),
             });
     }
@@ -153,12 +208,30 @@ mod tests {
   203     1   200 sleep 601
   300   100   300 node --no-warnings /opt/homebrew/bin/codex
   301   300   300 /opt/lib/codex/bin/codex-aarch64
+  204   200   200 sleep 602
+  400   100   400 claude
   999     1   999 not asked for
 ";
 
+    /// The executable names: 204 exited before its name was read, 400 is a
+    /// bash started as `claude`.
+    fn name(pid: u32) -> Option<String> {
+        let name = match pid {
+            100 => "zsh",
+            200 | 400 => "bash",
+            201 => "Python",
+            202 | 203 => "sleep",
+            300 => "node",
+            301 => "codex-aarch64",
+            999 => "x",
+            _ => return None,
+        };
+        Some(name.to_owned())
+    }
+
     #[test]
     fn reads_each_group_asked_for_with_its_members() {
-        let jobs = parse(PS, &[100, 200, 300, 400]);
+        let jobs = parse(PS, &[100, 200, 300, 500], name);
         assert_eq!(jobs.len(), 3);
         assert!(jobs[&100].alone());
         assert_eq!(jobs[&200].members.len(), 4);
@@ -175,12 +248,12 @@ mod tests {
                 "-i"
             ]
         );
-        assert!(!jobs.contains_key(&400) && !jobs.contains_key(&999));
+        assert!(!jobs.contains_key(&500) && !jobs.contains_key(&999));
     }
 
     #[test]
     fn a_process_left_behind_by_one_that_exited_isnt_started_by_the_leader() {
-        let jobs = parse(PS, &[200]);
+        let jobs = parse(PS, &[200], name);
         let started: Vec<u32> = jobs[&200]
             .started_by_leader()
             .iter()
@@ -190,8 +263,8 @@ mod tests {
     }
 
     #[test]
-    fn names_an_interpreter_by_its_script_and_anything_else_by_argv0() {
-        let jobs = parse(PS, &[200, 300]);
+    fn names_a_shell_by_its_executable_an_interpreter_by_its_script_else_by_argv0() {
+        let jobs = parse(PS, &[200, 300, 400], name);
         let app = |pid: u32| {
             jobs.values()
                 .flat_map(|j| &j.members)
@@ -205,9 +278,11 @@ mod tests {
         assert_eq!(app(202), App::Other("sleep".into()));
         assert_eq!(app(300), agent("codex"));
         assert_eq!(app(301), App::Other("codex-aarch64".into()));
+        assert_eq!(app(400), App::Shell, "a shell whatever its argv0");
         let inline = Member {
             pid: 1,
             ppid: 0,
+            name: "python3".into(),
             words: ["python3", "-c", "import pty; pty.spawn(['zsh'])"]
                 .map(str::to_owned)
                 .into(),
