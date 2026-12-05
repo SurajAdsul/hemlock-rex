@@ -29,10 +29,16 @@ pub const FEATURE: Feature = Feature {
         name: "open",
         default_key: Some("shift+cmd+g"),
     }],
-    checks: &[Check {
-        name: "gh",
-        run: check_gh,
-    }],
+    checks: &[
+        Check {
+            name: "gh",
+            run: check_gh,
+        },
+        Check {
+            name: "pulls-hide",
+            run: check_hide,
+        },
+    ],
     menu: Some(MenuEntry {
         title: "Pull requests",
         subtitle: "PRs and issues for this repo or your queue",
@@ -61,6 +67,51 @@ fn check_gh(facts: &Facts) -> Outcome {
             found: format!("couldn't check gh's login: {err}"),
             fix: "gh auth status".to_owned(),
         },
+    }
+}
+
+fn check_hide(facts: &Facts) -> Outcome {
+    hide_outcome(&facts.dirs)
+}
+
+/// Every id `[pulls] hide` names is a send action, so a typo doesn't
+/// silently hide nothing. Reads the prompt library without seeding it.
+pub fn hide_outcome(dirs: &Dirs) -> Outcome {
+    let Ok(config) = Config::load(&dirs.config_file) else {
+        return Outcome::Skip("needs a config.toml that parses (see plan)".to_owned());
+    };
+    let prompts = crate::prompts::store::read_all(&dirs.prompts)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(_, prompt)| prompt.ok())
+        .collect();
+    let library = crate::prompts::store::Library {
+        prompts,
+        usage: Default::default(),
+    };
+    let hide = &config.pulls.hide;
+    let unknown = send::unknown_hidden(&library, &config.pulls);
+    if unknown.is_empty() {
+        return Outcome::Pass(if hide.is_empty() {
+            "[pulls] hide is empty".to_owned()
+        } else {
+            format!("[pulls] hide leaves out {}", hide.join(", "))
+        });
+    }
+    let known: Vec<String> = send::actions(&library, &Default::default())
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    Outcome::Warn {
+        found: format!(
+            "[pulls] hide names {}, which no send action has, so it hides nothing; the actions are {}",
+            unknown.join(", "),
+            known.join(", ")
+        ),
+        fix: format!(
+            "${{EDITOR:-vi}} {}",
+            crate::rex::doctor::shell_quote(&dirs.config_file.to_string_lossy())
+        ),
     }
 }
 
@@ -175,6 +226,50 @@ pub fn run(args: PrArgs, open_in_viewer: fn(&[String]) -> Result<Vec<Effect>>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_hide_id_warns_and_a_known_one_passes() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(home.path());
+        assert!(matches!(hide_outcome(&dirs), Outcome::Pass(s) if s == "[pulls] hide is empty"));
+        std::fs::create_dir_all(dirs.config_file.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&dirs.prompts).unwrap();
+        std::fs::write(
+            dirs.prompts.join("pr-explain.md"),
+            "---\ntags: [pr]\n---\nExplain {{pr.title}}.",
+        )
+        .unwrap();
+        std::fs::write(
+            &dirs.config_file,
+            "[pulls]\nhide = [\"fix-failing-check\", \"pr-explain\"]\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            hide_outcome(&dirs),
+            Outcome::Pass(s) if s == "[pulls] hide leaves out fix-failing-check, pr-explain"
+        ));
+        std::fs::write(
+            &dirs.config_file,
+            "[pulls]\nhide = [\"fix-failing-checks\", \"pr-explain\"]\n",
+        )
+        .unwrap();
+        let Outcome::Warn { found, .. } = hide_outcome(&dirs) else {
+            panic!("a warning");
+        };
+        assert_eq!(
+            found,
+            "[pulls] hide names fix-failing-checks, which no send action has, so it hides \
+             nothing; the actions are address-review-comments, fix-failing-check, pr-explain"
+        );
+    }
+
+    #[test]
+    fn the_hide_check_reads_the_library_without_seeding_it() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(home.path());
+        hide_outcome(&dirs);
+        assert!(!dirs.prompts.exists());
+    }
 
     fn item(s: &str) -> Target {
         let (repo, n) = s.split_once('#').unwrap();

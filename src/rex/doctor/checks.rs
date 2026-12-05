@@ -492,6 +492,7 @@ mod tests {
                 "keys",
                 "short-name",
                 "gh",
+                "pulls-hide",
                 "prompts-library"
             ]
         );

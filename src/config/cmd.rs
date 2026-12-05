@@ -85,7 +85,14 @@ struct CheckReport<'a> {
 
 fn check(dirs: &Dirs, json: bool) -> Result<ExitCode> {
     let path = &dirs.config_file;
-    let (ok, found, fix) = match plan_outcome(&load_plan(path), path) {
+    let outcome = match plan_outcome(&load_plan(path), path) {
+        Outcome::Pass(found) => match crate::pulls::hide_outcome(dirs) {
+            warn @ Outcome::Warn { .. } => warn,
+            _ => Outcome::Pass(found),
+        },
+        other => other,
+    };
+    let (ok, found, fix) = match outcome {
         Outcome::Pass(found) => (true, found, None),
         Outcome::Warn { found, fix } | Outcome::Fail { found, fix } => (false, found, Some(fix)),
         Outcome::Skip(found) => (false, found, None),

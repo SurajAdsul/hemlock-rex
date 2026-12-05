@@ -260,6 +260,18 @@ pub fn actions(lib: &Library, config: &PullsConfig) -> Vec<SendAction> {
         .collect()
 }
 
+/// The ids `[pulls] hide` names that no send action has, so they hide
+/// nothing.
+pub fn unknown_hidden(lib: &Library, config: &PullsConfig) -> Vec<String> {
+    let known = actions(lib, &PullsConfig::default());
+    config
+        .hide
+        .iter()
+        .filter(|id| !known.iter().any(|a| &a.id == *id))
+        .cloned()
+        .collect()
+}
+
 /// The action's text for this PR. `{{branch}}` is the PR's branch; the
 /// other builtins resolve as they do for a paste.
 pub fn render(action: &SendAction, pr: &PrContext) -> String {
