@@ -47,6 +47,23 @@ fn decide(placement: Placement, pane: Pane) -> Place {
     }
 }
 
+/// Where to open the viewer. Only smart placement asks a viewer already in
+/// the pane to switch (`switch`, true when it did); a configured placement
+/// opens somewhere new and leaves that viewer showing what it shows.
+fn choose(placement: Placement, foreground: &Process, switch: impl FnOnce() -> bool) -> Place {
+    if placement != Placement::Smart {
+        return decide(placement, Pane::Busy);
+    }
+    let pane = if is_hemlock(foreground) {
+        if switch() { Pane::Viewer } else { Pane::Busy }
+    } else if is_shell(foreground) {
+        Pane::AtPrompt
+    } else {
+        Pane::Busy
+    };
+    decide(placement, pane)
+}
+
 fn is_shell(process: &Process) -> bool {
     crate::agent::clis::is_shell(&process.name)
 }
@@ -78,17 +95,10 @@ pub fn run(
         .process(&session, &block)?
         .foreground
         .unwrap_or_default();
-    let pane = if is_hemlock(&foreground) {
+    let place = choose(placement, &foreground, || {
         let socket = control::socket_path(&dirs.state, &block);
-        match control::send(&socket, &Request::Open(args.clone())) {
-            Ok(()) => Pane::Viewer,
-            Err(_) => Pane::Busy,
-        }
-    } else if is_shell(&foreground) {
-        Pane::AtPrompt
-    } else {
-        Pane::Busy
-    };
+        control::send(&socket, &Request::Open(args.clone())).is_ok()
+    });
     let command = || command(&bin, &args);
     let layout = || {
         json!({ "block": {
@@ -97,7 +107,7 @@ pub fn run(
             "options": { "command": command(), "cwd": foreground.cwd },
         }})
     };
-    match decide(placement, pane) {
+    match place {
         Place::Switched => rex.focus_block(&session, &block),
         Place::Type => {
             // ctrl+u first, so anything half typed at the prompt doesn't
@@ -185,6 +195,26 @@ mod tests {
             assert_eq!(decide(Placement::Popup, pane), Place::Popup);
             assert_eq!(decide(Placement::Tab, pane), Place::Tab);
         }
+    }
+
+    #[test]
+    fn only_smart_placement_asks_a_running_viewer_to_switch() {
+        let viewer = Process {
+            name: "hemlock".into(),
+            ..Process::default()
+        };
+        let untouched = || -> bool { panic!("asked the viewer to switch") };
+        assert_eq!(
+            choose(Placement::Split, &viewer, untouched),
+            Place::SplitRight
+        );
+        assert_eq!(choose(Placement::Popup, &viewer, untouched), Place::Popup);
+        assert_eq!(choose(Placement::Tab, &viewer, untouched), Place::Tab);
+        assert_eq!(choose(Placement::Smart, &viewer, || true), Place::Switched);
+        assert_eq!(
+            choose(Placement::Smart, &viewer, || false),
+            Place::SplitRight
+        );
     }
 
     #[test]
