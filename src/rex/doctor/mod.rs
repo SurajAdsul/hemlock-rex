@@ -17,10 +17,11 @@ use crate::config::Plan;
 use crate::features::{FEATURES, Feature};
 use crate::forge::ForgeError;
 use crate::paths::Dirs;
+use crate::paths::{find_on_path, same_file};
 use crate::shortname;
 use anyhow::{Result, bail};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What one check found.
 pub enum Outcome {
@@ -194,6 +195,16 @@ pub fn render(report: &Report) -> String {
         }
     }
     out
+}
+
+/// `bin` as a command to type: `hemlock` when that's what `PATH` finds,
+/// else its full path. Never `hl`, which another program or an alias may
+/// own in the user's shell.
+pub fn command_word(bin: &Path) -> String {
+    match find_on_path("hemlock".as_ref()) {
+        Some(found) if same_file(&found, bin) => "hemlock".to_owned(),
+        _ => shell_quote(&bin.to_string_lossy()),
+    }
 }
 
 /// `s` as one shell word, quoted only when it needs to be.

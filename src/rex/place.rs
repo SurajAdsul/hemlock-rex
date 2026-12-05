@@ -5,11 +5,10 @@
 
 use super::client::Rex;
 use super::client::panes::{Process, Split};
-use super::doctor::shell_quote;
+use super::doctor::{command_word, shell_quote};
 use super::ids::{BlockId, SessionId};
 use crate::config::{Config, Placement};
-use crate::paths::{Dirs, find_on_path, invoked_binary, same_file};
-use crate::shortname;
+use crate::paths::{Dirs, invoked_binary, same_file};
 use crate::view::control::{self, Request};
 use anyhow::Result;
 use serde_json::json;
@@ -120,10 +119,11 @@ pub fn run(
                     .new_split(&session, &block, Split::Right, layout(), true)
                     .map(drop);
             }
-            // ctrl+u first, so anything half typed at the prompt doesn't
-            // run glued to the command; zsh keeps it for ctrl+y.
+            // ctrl+e then ctrl+u first, so anything half typed at the
+            // prompt, after the cursor too, doesn't run glued to the
+            // command; zsh keeps it for ctrl+y.
             let typed = typed_command(&bin, &args);
-            rex.write(&session, &block, &format!("\x15{typed}\r"))?;
+            rex.write(&session, &block, &format!("\x05\x15{typed}\r"))?;
             rex.focus_block(&session, &block)
         }
         Place::SplitRight => rex
@@ -166,22 +166,9 @@ fn command(bin: &Path, args: &[String]) -> Vec<String> {
     argv
 }
 
-/// The command line typed at a prompt: `hl pr` when `hl` is this binary,
-/// else its full path. `hemlock rex install` puts the `hl` link beside the
-/// `hemlock` the user's `PATH` finds, so a link there counts, even though
-/// this process (started by Rex) may have a shorter `PATH`.
+/// The command line typed at a prompt, such as `hemlock pr`.
 fn typed_command(bin: &Path, args: &[String]) -> String {
-    let short = find_on_path("hl".as_ref()).is_some_and(|hl| same_file(&hl, bin))
-        || bin.parent().is_some_and(|dir| {
-            bin.file_name() == Some("hemlock".as_ref())
-                && shortname::check(dir) == shortname::Status::Linked
-        });
-    let name = if short {
-        "hl".to_owned()
-    } else {
-        shell_quote(&bin.to_string_lossy())
-    };
-    let words: Vec<String> = std::iter::once(name)
+    let words: Vec<String> = std::iter::once(command_word(bin))
         .chain(args.iter().map(|a| shell_quote(a)))
         .collect();
     words.join(" ")
@@ -248,15 +235,15 @@ mod tests {
     }
 
     #[test]
-    fn hl_is_typed_when_its_link_sits_beside_hemlock() {
+    fn the_typed_command_is_never_the_short_name() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("hemlock");
         std::fs::write(&bin, "").unwrap();
-        let args = vec!["pr".to_owned()];
-        assert_eq!(typed_command(&bin, &args), format!("{} pr", bin.display()));
         std::os::unix::fs::symlink("hemlock", dir.path().join("hl")).unwrap();
-        assert_eq!(typed_command(&bin, &args), "hl pr");
-        let spaced = vec!["pr".to_owned(), "a b".to_owned()];
-        assert_eq!(typed_command(&bin, &spaced), "hl pr 'a b'");
+        let args = vec!["pr".to_owned(), "a b".to_owned()];
+        assert_eq!(
+            typed_command(&bin, &args),
+            format!("{} pr 'a b'", bin.display())
+        );
     }
 }
