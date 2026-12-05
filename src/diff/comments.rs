@@ -190,9 +190,8 @@ impl Review {
     }
 
     /// Adds a comment and returns its id: the time in milliseconds, so
-    /// comments other viewers of the diff add don't take the same id, and
-    /// small enough that `hl comments --json` readers parsing numbers as
-    /// doubles (jq, JavaScript) keep it exact.
+    /// other viewers' comments don't take it, and small enough that a
+    /// double holds it exactly for `hl comments --json` readers.
     pub fn add(&mut self, target: Target, body: String, now: jiff::Timestamp) -> u64 {
         let next = self.comments.iter().map(|c| c.id).max().unwrap_or(0) + 1;
         let id = u64::try_from(now.as_millisecond()).unwrap_or(0).max(next);
