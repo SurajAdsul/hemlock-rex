@@ -46,8 +46,12 @@ Goal: an ideal pull request workflow inside Rex that any developer can use, fill
 
 8. **Shortcuts (2026-12-05).** Direct chords for the daily actions: `⌘'` prompts (existing), `⇧⌘G` PRs and issues, `⇧⌘D` diff review of the working tree, `⇧⌘A` ask the agent about the selection (the same key leaf uses, so leaf users keep the habit). Less-used features get no default key and live in the Rex palette. Every key is changeable in `config.toml`, and doctor reports clashes (Rex only reports keys bound in config; the Mac app's own menu shortcuts aren't listed, so each default is also checked by pressing it before release).
 
+9. **Start work (2026-12-05).**
+   - **Where:** a git worktree **beside the repo**, named `<repo>-pr-<n>` (for example `~/code/api-pr-409`), on the PR's head branch. If that PR already has a worktree, HemLock reuses it and focuses its pane. The location is configurable.
+   - **What runs there:** the **agent set in `config.toml`** (for example `[pulls] agent = "claude"`), or a plain shell when none is set; the other choice is one key away. The pane is labelled with the PR (`api#409`).
+   - **Cleanup:** by default HemLock **offers** it: the list marks merged or closed PRs that still have a worktree, and one key removes the worktree and closes its pane. A config option switches to **automatic** cleanup once the PR is merged or closed (for example `[pulls] cleanup = "offer" | "auto"`). Both refuse a worktree with uncommitted or unpushed work and say what's left.
+
 ## Open questions
 
-9. Start work: where worktrees go and how they're named; which agent runs there; cleaning up when the PR merges.
 10. Send to agent: the prompt templates for review comments and failing checks; whether they live in the prompt library.
 11. Hosts: GitHub only, or also GitLab / Forgejo (leaf's binary has Forgejo support).
