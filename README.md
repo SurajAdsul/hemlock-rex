@@ -36,12 +36,19 @@ Press ⌘' in a local Rex pane. Press ⌘' again to close the picker.
 | Key | Action |
 |---|---|
 | type | Search titles, ids, tags and prompt text |
+| Ctrl+U | Clear the search, or the field in the variable form |
+| Ctrl+W, Alt+Backspace | Delete the last word of the search or the field |
 | ↑ ↓ | Move the selection |
+| PageUp PageDown | Move the selection by a page |
+| Home End | Select the first or the last prompt |
 | Enter | Paste the prompt |
 | Shift+Enter, Ctrl+S, Alt+Enter | Paste the prompt, then press Enter in the pane |
 | 1 to 9 | Paste the prompt pinned to that slot (when the search is empty) |
 | Ctrl+E | Edit the selected prompt in `$EDITOR` |
 | Ctrl+N | Write a new prompt in `$EDITOR` |
+| Ctrl+Y | Duplicate the selected prompt as `<id>-copy` and open the copy in `$EDITOR` |
+| Ctrl+P | Pin the selected prompt to the lowest free slot, or unpin it |
+| Ctrl+D | Delete the selected prompt (asks first) |
 | Esc | Close the picker, or leave the variable form |
 
 Prompts for the program in the pane rank first. Prompts you use often and recently rank next. When you search, prompts whose title, id or tags match rank above prompts that match only in their text, which must contain each word you type.

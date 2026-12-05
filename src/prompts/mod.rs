@@ -197,6 +197,7 @@ fn paste(dirs: &Dirs, id: PromptId, session: SessionId, block: BlockId) -> Resul
         target: &target,
         builtins: &builtins,
         now: now(),
+        page: 1,
     };
     if let (_, Effect::Deliver(paste)) = choose(prompt, prompt.submit, &cx) {
         return match paste::deliver(&rex, &target, &paste.text, &paste.keys) {

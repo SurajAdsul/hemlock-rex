@@ -1,7 +1,7 @@
 //! The picker's event loop: terminal keys into the reducer, effects out.
 
 use super::state::{Change, Context, Effect, Event, Paste, Screen, choose, select, update};
-use super::view::{draw, draw_undelivered};
+use super::view::{draw, draw_undelivered, page_size};
 use crate::paths::Dirs;
 use crate::prompts::model::PromptId;
 use crate::prompts::paste::{Target, Undelivered, deliver};
@@ -26,6 +26,8 @@ struct Session {
     lib: Library,
     builtins: Builtins,
     warning: Option<String>,
+    /// The list's height when last drawn.
+    page: usize,
 }
 
 impl Session {
@@ -40,6 +42,7 @@ impl Session {
             lib,
             builtins,
             warning: warnings.into_iter().next(),
+            page: 1,
         })
     }
 
@@ -57,6 +60,7 @@ impl Session {
             target: &self.target,
             builtins: &self.builtins,
             now: now(),
+            page: self.page,
         }
     }
 
@@ -154,8 +158,12 @@ fn event_loop(
         }
         // Redraws on every terminal event, a resize included.
         let ev = loop {
-            terminal
-                .draw(|frame| draw(frame, &screen, &session.cx(), session.warning.as_deref()))?;
+            let mut page = session.page;
+            terminal.draw(|frame| {
+                page = page_size(frame.area());
+                draw(frame, &screen, &session.cx(), session.warning.as_deref());
+            })?;
+            session.page = page;
             if let Some(ev) = translate(event::read()?) {
                 break ev;
             }
@@ -248,6 +256,9 @@ fn translate(ev: event::Event) -> Option<Event> {
         KeyCode::Char('d') if ctrl => Event::Delete,
         KeyCode::Char('p') if ctrl => Event::Pin,
         KeyCode::Char('y') if ctrl => Event::Duplicate,
+        KeyCode::Char('u') if ctrl => Event::ClearLine,
+        KeyCode::Char('w') if ctrl => Event::DeleteWord,
+        KeyCode::Backspace if ctrl || alt => Event::DeleteWord,
         KeyCode::Char('c') if ctrl => Event::Esc,
         KeyCode::Char(c) if !ctrl && !alt => Event::Char(c),
         KeyCode::Esc => Event::Esc,
@@ -256,6 +267,11 @@ fn translate(ev: event::Event) -> Option<Event> {
         KeyCode::Down => Event::Down,
         KeyCode::Tab => Event::Tab,
         KeyCode::BackTab => Event::BackTab,
-        _ => return None,
+        KeyCode::PageUp => Event::PageUp,
+        KeyCode::PageDown => Event::PageDown,
+        KeyCode::Home => Event::Home,
+        KeyCode::End => Event::End,
+        KeyCode::Modifier(_) => return None,
+        _ => Event::Other,
     })
 }

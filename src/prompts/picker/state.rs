@@ -66,6 +66,16 @@ pub enum Event {
     Delete,
     Pin,
     Duplicate,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    /// Clear the search box or the form field: ctrl+u.
+    ClearLine,
+    /// Delete the word before the cursor: ctrl+w.
+    DeleteWord,
+    /// Any other key; only "press any key" screens act on it.
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +109,8 @@ pub struct Context<'a> {
     pub target: &'a Target,
     pub builtins: &'a Builtins,
     pub now: i64,
+    /// How many rows the list shows, for PageUp and PageDown.
+    pub page: usize,
 }
 
 impl Screen {
@@ -188,6 +200,33 @@ fn browse(mut state: Browse, ev: Event, cx: &Context) -> (Screen, Effect) {
             state.selected = (state.selected + 1).min(last);
             Effect::None
         }
+        (Event::PageUp, _) => {
+            state.selected = state.selected.saturating_sub(cx.page);
+            Effect::None
+        }
+        (Event::PageDown, _) => {
+            state.selected = (state.selected + cx.page).min(last);
+            Effect::None
+        }
+        (Event::Home, _) => {
+            state.selected = 0;
+            Effect::None
+        }
+        (Event::End, _) => {
+            state.selected = last;
+            Effect::None
+        }
+        (Event::ClearLine, _) => {
+            state.query.clear();
+            state.selected = 0;
+            Effect::None
+        }
+        (Event::DeleteWord, _) => {
+            delete_word(&mut state.query);
+            state.selected = 0;
+            Effect::None
+        }
+        (Event::Other, _) => Effect::None,
         (Event::Enter, Some(prompt)) => return choose(prompt, prompt.submit, cx),
         (Event::SubmitEnter, Some(prompt)) => return choose(prompt, true, cx),
         (Event::Edit, Some(prompt)) => Effect::Change(Change::Edit(prompt.id.clone())),
@@ -249,7 +288,18 @@ fn fill(
         Event::Enter => return finish(prompt, &fields, submit, cx),
         Event::SubmitEnter => return finish(prompt, &fields, true, cx),
         Event::Esc => return (Screen::browse(), Effect::None),
-        Event::Edit | Event::New | Event::Delete | Event::Pin | Event::Duplicate => {}
+        Event::ClearLine => fields[focus].1.clear(),
+        Event::DeleteWord => delete_word(&mut fields[focus].1),
+        Event::Edit
+        | Event::New
+        | Event::Delete
+        | Event::Pin
+        | Event::Duplicate
+        | Event::PageUp
+        | Event::PageDown
+        | Event::Home
+        | Event::End
+        | Event::Other => {}
     }
     (
         Screen::Fill {
@@ -260,6 +310,15 @@ fn fill(
         },
         Effect::None,
     )
+}
+
+/// Drops the last word and the spaces after it, as ctrl+w does in a shell.
+fn delete_word(text: &mut String) {
+    let kept = text
+        .trim_end()
+        .trim_end_matches(|c: char| !c.is_whitespace())
+        .len();
+    text.truncate(kept);
 }
 
 /// Picking a prompt: its form if it has variables, else straight to paste.
@@ -369,6 +428,7 @@ mod tests {
                     target: &self.target,
                     builtins: &self.builtins,
                     now: 0,
+                    page: 2,
                 };
                 (self.screen, effect) = update(self.screen.clone(), *ev, &cx);
                 if let Effect::Change(change) = &effect {
@@ -398,6 +458,7 @@ mod tests {
                     target: &self.target,
                     builtins: &self.builtins,
                     now: 0,
+                    page: 2,
                 };
                 self.screen = select(self.screen.clone(), id, &cx);
             }
@@ -424,6 +485,7 @@ mod tests {
                 target: &self.target,
                 builtins: &self.builtins,
                 now: 0,
+                page: 2,
             };
             let shown = visible(&state.query, &cx);
             shown
@@ -728,6 +790,67 @@ mod tests {
         };
         assert_eq!(p.press(&[Event::Enter]), Effect::None, "the key is used up");
         assert_eq!(p.screen, under);
+    }
+
+    #[test]
+    fn page_keys_and_home_end_move_within_the_list() {
+        // Unsearched: review, fix, ls; a page is two rows here.
+        let mut p = Picker::new(true);
+        p.press(&[Event::PageDown]);
+        assert_eq!(p.selected_id().as_deref(), Some("ls"));
+        p.press(&[Event::PageDown]);
+        assert_eq!(p.selected_id().as_deref(), Some("ls"), "stops at the end");
+        p.press(&[Event::PageUp]);
+        assert_eq!(p.selected_id().as_deref(), Some("review"));
+        p.press(&[Event::End]);
+        assert_eq!(p.selected_id().as_deref(), Some("ls"));
+        p.press(&[Event::Home]);
+        assert_eq!(p.selected_id().as_deref(), Some("review"));
+    }
+
+    #[test]
+    fn ctrl_u_clears_and_ctrl_w_deletes_a_word() {
+        let mut p = Picker::new(true);
+        p.typing("fix the  ");
+        p.press(&[Event::DeleteWord]);
+        assert_eq!(
+            p.screen,
+            Screen::Browse(Browse {
+                query: "fix ".into(),
+                selected: 0
+            })
+        );
+        p.press(&[Event::DeleteWord, Event::DeleteWord]);
+        assert_eq!(p.screen, Screen::browse());
+        p.typing("list");
+        p.press(&[Event::Down, Event::ClearLine]);
+        assert_eq!(p.screen, Screen::browse());
+
+        p.typing("fix test");
+        p.press(&[Event::Enter]);
+        p.typing("two words");
+        p.press(&[Event::DeleteWord, Event::Tab]);
+        p.typing("gone");
+        p.press(&[Event::ClearLine]);
+        p.typing("lib.rs");
+        let Screen::Fill { fields, .. } = &p.screen else {
+            panic!("expected the form, got {:?}", p.screen)
+        };
+        let values: Vec<_> = fields.iter().map(|(_, v)| v.as_str()).collect();
+        assert_eq!(values, ["two ", "lib.rs"], "the same keys edit form fields");
+    }
+
+    #[test]
+    fn other_keys_do_nothing_but_close_a_failure_screen() {
+        let mut p = Picker::new(true);
+        assert_eq!(p.press(&[Event::Other]), Effect::None);
+        assert_eq!(p.screen, Screen::browse());
+        p.screen = Screen::Failed(Undelivered {
+            reason: "the pane has closed".into(),
+            text: String::new(),
+            copied: true,
+        });
+        assert_eq!(p.press(&[Event::Other]), Effect::Quit);
     }
 
     #[test]

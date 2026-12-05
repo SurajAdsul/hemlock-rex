@@ -101,6 +101,7 @@ def ctrl(c):
 
 
 ENTER = key("enter", code=13)
+END_KEY, HOME_KEY, PAGE_UP, PAGE_DOWN = key("end"), key("home"), key("page_up"), key("page_down")
 SHIFT_ENTER = key("enter", mods="shift", code=13)
 ESC = key("escape", code=27)
 
@@ -310,6 +311,26 @@ def library_changes(session, target):
     typing(session, popup, "never picked")
     shown = screen(session, popup)
     check("an unused prompt's preview says so", "never used" in shown, shown[-600:])
+    press(session, popup, ctrl("w"))
+    shown = screen(session, popup)
+    check("^w deletes the last word of the search", "│> never " in shown, shown[:400])
+    press(session, popup, ctrl("u"))
+    shown = screen(session, popup)
+    check("^u clears the search", "│>  " in shown and "Review this branch" in shown, shown[:400])
+    press(session, popup, ESC)
+    wait_closed(session, popup)
+
+    # The list reads: Review this branch, Explain an error, Recent commits,
+    # Never picked, and a page holds all four. ^d's question names the
+    # selected prompt without changing anything; n backs out.
+    popup = open_picker(session, target)
+    for keys, want, name in (((END_KEY,), "Never picked", "end"), ((HOME_KEY,), "Review this branch", "home"),
+                             ((PAGE_DOWN,), "Never picked", "page down"),
+                             ((PAGE_UP,), "Review this branch", "page up")):
+        press(session, popup, *keys, ctrl("d"))
+        shown = screen(session, popup)
+        check(f"{name} moves the selection", f"Delete '{want}'? y/n" in shown, shown[-600:])
+        typing(session, popup, "n")
     press(session, popup, ESC)
     wait_closed(session, popup)
     os.remove(prompt_file("unused"))

@@ -60,7 +60,7 @@ fn footer_line(screen: &Screen, warning: Option<&str>) -> Line<'static> {
         (_, Screen::Notice { message, .. }) => Line::from(message.clone()).fg(Color::Yellow),
         (Some(w), _) => Line::from(w.to_owned()).fg(Color::Yellow),
         (None, Screen::Browse(_)) => {
-            hint("enter paste · ⇧enter/^s paste+submit · 1-9 pinned · ^e edit · ^n new · esc quit")
+            hint("⏎ paste · ⇧⏎ submit · ^e edit · ^n new · ^y dup · ^p pin · ^d del · esc quit")
         }
         (None, Screen::Fill { .. }) => {
             hint("tab next field · enter next/paste · ⇧enter/^s paste+submit · esc back")
@@ -114,8 +114,23 @@ fn tilde(path: &str) -> String {
     }
 }
 
-fn browse(frame: &mut Frame, area: Rect, query: &str, selected: usize, cx: &Context) {
+/// The search box, the list and the preview.
+fn browse_areas(area: Rect) -> [Rect; 3] {
     let [search, rest] = Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).areas(area);
+    let [list, preview] =
+        Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(rest);
+    [search, list, preview]
+}
+
+/// How many rows the list shows in a frame of this size.
+pub fn page_size(area: Rect) -> usize {
+    let [_, body, _] = frame_areas(area);
+    let [_, list, _] = browse_areas(body);
+    usize::from(list.height.saturating_sub(2)).max(1)
+}
+
+fn browse(frame: &mut Frame, area: Rect, query: &str, selected: usize, cx: &Context) {
+    let [search, list_area, preview_area] = browse_areas(area);
     frame.render_widget(
         Paragraph::new(format!("> {query}")).block(Block::bordered()),
         search,
@@ -123,8 +138,6 @@ fn browse(frame: &mut Frame, area: Rect, query: &str, selected: usize, cx: &Cont
     frame.set_cursor_position((search.x + 3 + query.chars().count() as u16, search.y + 1));
 
     let shown = visible(query, cx);
-    let [list_area, preview_area] =
-        Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(rest);
     let items: Vec<ListItem> = shown
         .iter()
         .map(|p| {
