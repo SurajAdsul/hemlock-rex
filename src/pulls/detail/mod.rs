@@ -1,0 +1,822 @@
+//! The Detail screen: one PR or issue in tabs (Summary, Timeline, Comments,
+//! Checks, Code) and every action on it.
+
+mod draw;
+
+use crate::forge::{
+    self, Action, CheckGroup, CheckJob, CloseReason, DetailKind, EventKind, ForgeError, IssueRow,
+    IssueState, ItemRef, MergeMethod, PrRow, PrState, RepoId, ReviewState, Thread,
+};
+use crate::view::app::{Done, Effect, Job, Screen};
+use crate::view::input::{self, Input};
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
+use ratatui::text::Line;
+use std::cell::Cell;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Summary,
+    Timeline,
+    Comments,
+    Checks,
+    Code,
+}
+
+const PR_TABS: [Tab; 5] = [
+    Tab::Summary,
+    Tab::Timeline,
+    Tab::Comments,
+    Tab::Checks,
+    Tab::Code,
+];
+const ISSUE_TABS: [Tab; 3] = [Tab::Summary, Tab::Timeline, Tab::Comments];
+
+impl Tab {
+    fn index(self) -> usize {
+        PR_TABS.iter().position(|&t| t == self).unwrap_or(0)
+    }
+}
+
+/// The list row a Detail was opened from, so the header paints before the
+/// full item arrives.
+#[derive(Debug, Clone)]
+pub enum Seed {
+    Pr(PrRow),
+    Issue(IssueRow),
+}
+
+/// One fetched value: kept while a refresh runs, with the last error.
+#[derive(Debug)]
+struct Load<T> {
+    value: Option<T>,
+    loading: bool,
+    error: Option<ForgeError>,
+}
+
+impl<T> Default for Load<T> {
+    fn default() -> Load<T> {
+        Load {
+            value: None,
+            loading: false,
+            error: None,
+        }
+    }
+}
+
+impl<T: Clone> Load<T> {
+    fn finish(&mut self, result: &Result<T, ForgeError>) {
+        self.loading = false;
+        match result {
+            Ok(value) => {
+                self.value = Some(value.clone());
+                self.error = None;
+            }
+            Err(err) => self.error = Some(err.clone()),
+        }
+    }
+}
+
+/// A job's steps and log, opened from the Checks tab.
+#[derive(Debug)]
+struct LogView {
+    group: String,
+    run: Option<u64>,
+    job: CheckJob,
+    log: Load<String>,
+    scroll: Cell<usize>,
+    /// Scrolled to the first error, or the end, once the log arrived.
+    placed: Cell<bool>,
+}
+
+/// What the keys do right now: browse, or answer a prompt.
+#[derive(Debug)]
+enum Mode {
+    Browse,
+    Help,
+    Choose { title: String, options: Vec<Choice> },
+    Confirm { question: String, action: Action },
+    Compose { what: Compose, input: Input },
+}
+
+#[derive(Debug, Clone)]
+struct Choice {
+    key: char,
+    label: String,
+    then: Box<Mode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Compose {
+    Comment,
+    Approve,
+    RequestChanges,
+    Reply { thread: String, place: String },
+    Quote { author: String, body: String },
+}
+
+impl Clone for Mode {
+    fn clone(&self) -> Mode {
+        match self {
+            Mode::Browse => Mode::Browse,
+            Mode::Help => Mode::Help,
+            Mode::Choose { title, options } => Mode::Choose {
+                title: title.clone(),
+                options: options.clone(),
+            },
+            Mode::Confirm { question, action } => Mode::Confirm {
+                question: question.clone(),
+                action: action.clone(),
+            },
+            Mode::Compose { what, input } => Mode::Compose {
+                what: what.clone(),
+                input: input.clone(),
+            },
+        }
+    }
+}
+
+/// A comment on the Comments tab: a review thread, or something said on
+/// the conversation.
+#[derive(Debug, Clone, Copy)]
+enum Entry<'a> {
+    Thread(&'a Thread),
+    Said {
+        author: &'a str,
+        at: jiff::Timestamp,
+        body: &'a str,
+        url: Option<&'a str>,
+        review: Option<ReviewState>,
+    },
+}
+
+pub struct Detail {
+    item: ItemRef,
+    /// The repo of the folder `hl` runs in, for shorter copied commands.
+    here: Option<RepoId>,
+    seed: Option<Seed>,
+    /// Opened by `hl pr <n>` with nothing under it: going back quits.
+    root: bool,
+    detail: Load<forge::Detail>,
+    threads: Load<Vec<Thread>>,
+    checks: Load<Vec<CheckGroup>>,
+    tab: Tab,
+    scroll: [Cell<usize>; 5],
+    /// Lines the content area held when last drawn.
+    page: Cell<usize>,
+    /// The picked comment on the Comments tab.
+    pick: Option<usize>,
+    /// Scroll the picked comment into view at the next draw.
+    follow: Cell<bool>,
+    /// The picked job on the Checks tab, in display order.
+    job: usize,
+    log: Option<LogView>,
+    mode: Mode,
+    /// An action under way; one at a time.
+    busy: Option<Action>,
+}
+
+impl Detail {
+    pub fn new(
+        item: ItemRef,
+        seed: Option<Seed>,
+        here: Option<RepoId>,
+        root: bool,
+    ) -> (Detail, Vec<Effect>) {
+        let mut detail = Detail {
+            item,
+            here,
+            seed,
+            root,
+            detail: Load::default(),
+            threads: Load::default(),
+            checks: Load::default(),
+            tab: Tab::Summary,
+            scroll: Default::default(),
+            page: Cell::new(20),
+            pick: None,
+            follow: Cell::new(false),
+            job: 0,
+            log: None,
+            mode: Mode::Browse,
+            busy: None,
+        };
+        let effects = detail.reload();
+        (detail, effects)
+    }
+
+    /// Fetches the item, and its threads and checks unless it's known to be
+    /// an issue. All three run at once, so Summary paints when the item
+    /// arrives.
+    fn reload(&mut self) -> Vec<Effect> {
+        self.detail.loading = true;
+        let mut effects = vec![Effect::Fetch(Job::Detail(self.item.clone()))];
+        if self.is_pr() != Some(false) {
+            self.threads.loading = true;
+            self.checks.loading = true;
+            effects.push(Effect::Fetch(Job::Threads(self.item.clone())));
+            effects.push(Effect::Fetch(Job::Checks(self.item.clone())));
+        }
+        if let Some(view) = &mut self.log
+            && let Some(id) = view.job.id
+        {
+            view.log.loading = true;
+            effects.push(Effect::Fetch(Job::Log {
+                item: self.item.clone(),
+                job: id,
+            }));
+        }
+        effects
+    }
+
+    fn is_pr(&self) -> Option<bool> {
+        match (&self.detail.value, &self.seed) {
+            (Some(d), _) => Some(matches!(d.kind, DetailKind::Pr(_))),
+            (None, Some(Seed::Pr(_))) => Some(true),
+            (None, Some(Seed::Issue(_))) => Some(false),
+            (None, None) => None,
+        }
+    }
+
+    fn pr(&self) -> Option<&forge::PrDetail> {
+        match &self.detail.value.as_ref()?.kind {
+            DetailKind::Pr(pr) => Some(pr),
+            DetailKind::Issue(_) => None,
+        }
+    }
+
+    fn tabs(&self) -> &'static [Tab] {
+        match self.is_pr() {
+            Some(false) => &ISSUE_TABS,
+            _ => &PR_TABS,
+        }
+    }
+
+    fn url(&self) -> String {
+        match (&self.detail.value, &self.seed) {
+            (Some(d), _) => d.url.clone(),
+            (None, Some(Seed::Pr(row))) => row.url.clone(),
+            (None, Some(Seed::Issue(row))) => row.url.clone(),
+            (None, None) => format!(
+                "https://github.com/{}/issues/{}",
+                self.item.repo, self.item.number
+            ),
+        }
+    }
+
+    /// `#7` in its own repo, `owner/repo#7` elsewhere.
+    fn number(&self) -> String {
+        if self.here.as_ref() == Some(&self.item.repo) {
+            format!("#{}", self.item.number)
+        } else {
+            self.item.to_string()
+        }
+    }
+
+    fn entries(&self) -> Vec<Entry<'_>> {
+        let threads = self.threads.value.as_deref().unwrap_or_default();
+        let open = threads.iter().filter(|t| !t.resolved).map(Entry::Thread);
+        let resolved = threads.iter().filter(|t| t.resolved).map(Entry::Thread);
+        let said = self
+            .detail
+            .value
+            .iter()
+            .flat_map(|d| &d.timeline)
+            .filter_map(|e| match &e.kind {
+                EventKind::Comment { body, url } => Some(Entry::Said {
+                    author: &e.actor,
+                    at: e.at,
+                    body,
+                    url: Some(url),
+                    review: None,
+                }),
+                EventKind::Review { state, body } if !body.trim().is_empty() => Some(Entry::Said {
+                    author: &e.actor,
+                    at: e.at,
+                    body,
+                    url: None,
+                    review: Some(*state),
+                }),
+                _ => None,
+            });
+        open.chain(said).chain(resolved).collect()
+    }
+
+    fn jobs(&self) -> Vec<(&CheckGroup, &CheckJob)> {
+        self.checks
+            .value
+            .iter()
+            .flatten()
+            .flat_map(|g| g.jobs.iter().map(move |j| (g, j)))
+            .collect()
+    }
+
+    fn scroll(&self) -> &Cell<usize> {
+        match (&self.log, self.tab) {
+            (Some(view), Tab::Checks) => &view.scroll,
+            _ => &self.scroll[self.tab.index()],
+        }
+    }
+
+    fn scroll_by(&self, delta: isize) {
+        let cell = self.scroll();
+        cell.set(cell.get().saturating_add_signed(delta));
+    }
+
+    fn switch_tab(&mut self, step: isize) {
+        let tabs = self.tabs();
+        let at = tabs.iter().position(|&t| t == self.tab).unwrap_or(0) as isize;
+        let to = (at + step).rem_euclid(tabs.len() as isize) as usize;
+        self.tab = tabs[to];
+    }
+
+    fn pick_by(&mut self, step: isize) {
+        let count = self.entries().len();
+        self.tab = Tab::Comments;
+        if count == 0 {
+            return;
+        }
+        let to = match self.pick {
+            None if step > 0 => 0,
+            None => count - 1,
+            Some(at) => (at as isize + step).clamp(0, count as isize - 1) as usize,
+        };
+        self.pick = Some(to);
+        self.follow.set(true);
+    }
+
+    fn act(&mut self, action: Action) -> Vec<Effect> {
+        self.mode = Mode::Browse;
+        self.busy = Some(action.clone());
+        vec![Effect::Fetch(Job::Act {
+            item: self.item.clone(),
+            action,
+        })]
+    }
+
+    fn confirm(&mut self, question: String, action: Action) -> Vec<Effect> {
+        self.mode = Mode::Confirm { question, action };
+        vec![]
+    }
+
+    fn compose(&mut self, what: Compose) -> Vec<Effect> {
+        self.mode = Mode::Compose {
+            what,
+            input: Input::default(),
+        };
+        vec![]
+    }
+
+    /// The key's action, unless the item hasn't loaded, another action is
+    /// running, or the key doesn't apply to this kind of item.
+    fn action_key(&mut self, c: char) -> Vec<Effect> {
+        if let Some(busy) = &self.busy {
+            return say(format!(
+                "{} {} — one action at a time",
+                busy.words().0,
+                self.number()
+            ));
+        }
+        let Some(detail) = &self.detail.value else {
+            return say("Still loading…".to_owned());
+        };
+        let n = self.number();
+        match (&detail.kind, c) {
+            (_, 'c') => self.compose(Compose::Comment),
+            (DetailKind::Pr(pr), 'm') => match pr.state {
+                PrState::Open if pr.merge_methods.is_empty() => {
+                    warn("This repo allows no merge method".to_owned())
+                }
+                PrState::Open => {
+                    let options = pr
+                        .merge_methods
+                        .iter()
+                        .map(|&method| Choice {
+                            key: match method {
+                                MergeMethod::Squash => 's',
+                                MergeMethod::Merge => 'm',
+                                MergeMethod::Rebase => 'r',
+                            },
+                            label: method.label().to_owned(),
+                            then: Box::new(Mode::Confirm {
+                                question: format!("{} {n} into {}?", method.label(), pr.base),
+                                action: Action::Merge(method),
+                            }),
+                        })
+                        .collect();
+                    self.mode = Mode::Choose {
+                        title: format!("Merge {n} into {}", pr.base),
+                        options,
+                    };
+                    vec![]
+                }
+                state => say(format!("{n} is already {}", pr_state_word(state))),
+            },
+            (DetailKind::Pr(pr), 'x') => match pr.state {
+                PrState::Open => self.confirm(format!("Close {n}?"), Action::Close),
+                PrState::Closed => self.confirm(format!("Reopen {n}?"), Action::Reopen),
+                PrState::Merged => say(format!("{n} is merged; it can't be closed")),
+            },
+            (DetailKind::Issue(IssueState::Open), 'x') => {
+                let choice = |key, label: &str, reason| Choice {
+                    key,
+                    label: label.to_owned(),
+                    then: Box::new(Mode::Confirm {
+                        question: format!("Close {n} as {}?", label.to_lowercase()),
+                        action: Action::CloseIssue(reason),
+                    }),
+                };
+                self.mode = Mode::Choose {
+                    title: format!("Close {n}"),
+                    options: vec![
+                        choice('c', "Completed", CloseReason::Completed),
+                        choice('n', "Not planned", CloseReason::NotPlanned),
+                    ],
+                };
+                vec![]
+            }
+            (DetailKind::Issue(_), 'x') => self.confirm(format!("Reopen {n}?"), Action::Reopen),
+            (DetailKind::Pr(pr), 'r') if self.tab == Tab::Checks => self.rerun(pr.state),
+            (DetailKind::Pr(pr), 'r') => match (pr.state, pr.draft) {
+                (PrState::Open, true) => self.confirm(
+                    format!("Mark {n} ready for review?"),
+                    Action::SetDraft(false),
+                ),
+                (PrState::Open, false) => {
+                    self.confirm(format!("Convert {n} to a draft?"), Action::SetDraft(true))
+                }
+                (state, _) => say(format!("{n} is {}", pr_state_word(state))),
+            },
+            (DetailKind::Pr(pr), 'a' | 'A') if pr.state != PrState::Open => {
+                say(format!("{n} is {}", pr_state_word(pr.state)))
+            }
+            (DetailKind::Pr(_), 'a') => self.compose(Compose::Approve),
+            (DetailKind::Pr(_), 'A') => self.compose(Compose::RequestChanges),
+            (DetailKind::Issue(_), 'm' | 'r' | 'a' | 'A') => {
+                say("Issues can be commented on, closed or reopened".to_owned())
+            }
+            _ => vec![],
+        }
+    }
+
+    /// Re-runs the failed jobs of the picked job's workflow run, or of the
+    /// only run that failed.
+    fn rerun(&mut self, state: PrState) -> Vec<Effect> {
+        if state != PrState::Open {
+            return say(format!("{} is {}", self.number(), pr_state_word(state)));
+        }
+        let picked = match &self.log {
+            Some(view) => Some((view.group.clone(), view.run)),
+            None => self
+                .jobs()
+                .get(self.job)
+                .map(|(g, _)| (g.name.clone(), g.run)),
+        };
+        let Some((name, run)) = picked else {
+            return say("No checks to re-run".to_owned());
+        };
+        let Some(run) = run else {
+            return say(format!(
+                "{name} isn't a GitHub Actions run, so it can't be re-run here"
+            ));
+        };
+        let failed = self
+            .checks
+            .value
+            .iter()
+            .flatten()
+            .find(|g| g.run == Some(run))
+            .is_some_and(|g| {
+                g.jobs.iter().any(|j| {
+                    matches!(
+                        j.outcome,
+                        forge::Outcome::Failed | forge::Outcome::Cancelled
+                    )
+                })
+            });
+        if !failed {
+            return say(format!("Nothing failed in {name}"));
+        }
+        self.confirm(
+            format!("Re-run the failed jobs of {name}?"),
+            Action::RerunFailed { run },
+        )
+    }
+
+    fn reply(&mut self) -> Vec<Effect> {
+        let at = self.pick.unwrap_or(0);
+        let picked = self.entries().get(at).map(|e| match e {
+            Entry::Thread(t) => Compose::Reply {
+                thread: t.id.clone(),
+                place: t.place(),
+            },
+            Entry::Said { author, body, .. } => Compose::Quote {
+                author: author.to_string(),
+                body: body.to_string(),
+            },
+        });
+        match picked {
+            Some(what) => {
+                self.pick = Some(at);
+                self.compose(what)
+            }
+            None => say("No comments to reply to; c writes one".to_owned()),
+        }
+    }
+
+    fn open_log(&mut self) -> Vec<Effect> {
+        let Some((group, job)) = self.jobs().get(self.job).map(|&(g, j)| (g, j.clone())) else {
+            return vec![];
+        };
+        let mut log = Load::default();
+        let mut effects = vec![];
+        match job.id {
+            Some(id) if group.run.is_some() => {
+                log.loading = true;
+                effects.push(Effect::Fetch(Job::Log {
+                    item: self.item.clone(),
+                    job: id,
+                }));
+            }
+            _ => {
+                log.error = Some(ForgeError::Failed(
+                    "GitHub keeps this check's details outside Actions; o opens them".to_owned(),
+                ))
+            }
+        }
+        self.log = Some(LogView {
+            group: group.name.clone(),
+            run: group.run,
+            job,
+            log,
+            scroll: Cell::new(0),
+            placed: Cell::new(false),
+        });
+        effects
+    }
+
+    /// The link `o` opens: the picked job or comment, else the item.
+    fn link(&self) -> String {
+        match self.tab {
+            Tab::Checks => {
+                let job = match &self.log {
+                    Some(view) => view.job.url.clone(),
+                    None => self.jobs().get(self.job).and_then(|(_, j)| j.url.clone()),
+                };
+                job.unwrap_or_else(|| format!("{}/checks", self.url()))
+            }
+            Tab::Comments => {
+                let picked = self.pick.and_then(|at| match self.entries().get(at)? {
+                    Entry::Thread(t) => t.comments.first().map(|c| c.url.clone()),
+                    Entry::Said { url, .. } => url.map(str::to_owned),
+                });
+                picked.unwrap_or_else(|| self.url())
+            }
+            Tab::Code => format!("{}/files", self.url()),
+            _ => self.url(),
+        }
+    }
+
+    fn copy(&self, c: char) -> Vec<Effect> {
+        let copy = |text: String, what: &str| {
+            vec![Effect::Copy {
+                text,
+                what: what.to_owned(),
+            }]
+        };
+        match (c, self.is_pr()) {
+            ('y', Some(true)) => {
+                let repo = if self.here.as_ref() == Some(&self.item.repo) {
+                    String::new()
+                } else {
+                    format!(" -R {}", self.item.repo)
+                };
+                copy(
+                    format!("gh pr checkout {}{repo}", self.item.number),
+                    "the checkout command",
+                )
+            }
+            ('y' | 'Y', _) => copy(self.url(), "link"),
+            ('n', _) => copy(self.number(), "number"),
+            _ => vec![],
+        }
+    }
+
+    fn browse_key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let page = self.page.get().max(1) as isize;
+        let in_jobs = self.tab == Tab::Checks && self.log.is_none();
+        match key.code {
+            KeyCode::Char('c') if ctrl => return vec![Effect::Quit],
+            KeyCode::Char('d') if ctrl => self.scroll_by(page / 2),
+            KeyCode::Char('u') if ctrl => self.scroll_by(-page / 2),
+            KeyCode::Esc | KeyCode::Char('q') => {
+                if self.tab == Tab::Checks && self.log.take().is_some() {
+                    return vec![];
+                }
+                return vec![if self.root { Effect::Quit } else { Effect::Pop }];
+            }
+            KeyCode::Left | KeyCode::BackTab => self.switch_tab(-1),
+            KeyCode::Right | KeyCode::Tab => self.switch_tab(1),
+            KeyCode::Char(d @ '1'..='5') => {
+                if let Some(&tab) = self.tabs().get(d as usize - '1' as usize) {
+                    self.tab = tab;
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') if in_jobs => self.job = self.job.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') if in_jobs => {
+                self.job = (self.job + 1).min(self.jobs().len().saturating_sub(1));
+            }
+            KeyCode::Up | KeyCode::Char('k') => self.scroll_by(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.scroll_by(1),
+            KeyCode::PageUp | KeyCode::Char('b') => self.scroll_by(-page),
+            KeyCode::PageDown | KeyCode::Char(' ') => self.scroll_by(page),
+            KeyCode::Home | KeyCode::Char('g') => self.scroll().set(0),
+            KeyCode::End | KeyCode::Char('G') => self.scroll().set(usize::MAX / 2),
+            KeyCode::Char(']') => self.pick_by(1),
+            KeyCode::Char('[') => self.pick_by(-1),
+            KeyCode::Enter => match self.tab {
+                Tab::Comments => return self.reply(),
+                Tab::Checks if self.log.is_none() => return self.open_log(),
+                Tab::Code => return vec![Effect::OpenBrowser(self.link())],
+                _ => {}
+            },
+            KeyCode::Char('o') => return vec![Effect::OpenBrowser(self.link())],
+            KeyCode::Char(c @ ('y' | 'Y' | 'n')) => return self.copy(c),
+            KeyCode::Char('R') => return self.reload(),
+            KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char(c @ ('m' | 'x' | 'r' | 'a' | 'A' | 'c')) => return self.action_key(c),
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn submit(&mut self, what: Compose, text: String) -> Vec<Effect> {
+        let body = text.trim().to_owned();
+        let action = match what {
+            Compose::Approve => Action::Approve {
+                body: (!body.is_empty()).then_some(body),
+            },
+            _ if body.is_empty() => {
+                return warn("Nothing to send: write something first, or esc to cancel".into());
+            }
+            Compose::Comment => Action::Comment { body },
+            Compose::RequestChanges => Action::RequestChanges { body },
+            Compose::Reply { thread, .. } => Action::Reply { thread, body },
+            Compose::Quote { body: quoted, .. } => {
+                let quoted: Vec<String> = quoted.trim().lines().map(|l| format!("> {l}")).collect();
+                Action::Comment {
+                    body: format!("{}\n\n{body}", quoted.join("\n")),
+                }
+            }
+        };
+        self.act(action)
+    }
+}
+
+fn say(text: String) -> Vec<Effect> {
+    vec![Effect::Say(text)]
+}
+
+fn warn(text: String) -> Vec<Effect> {
+    vec![Effect::Warn(text)]
+}
+
+fn pr_state_word(state: PrState) -> &'static str {
+    match state {
+        PrState::Open => "open",
+        PrState::Closed => "closed",
+        PrState::Merged => "merged",
+    }
+}
+
+impl Screen for Detail {
+    fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return vec![Effect::Quit];
+        }
+        match std::mem::replace(&mut self.mode, Mode::Browse) {
+            Mode::Browse => self.browse_key(key),
+            Mode::Help => vec![],
+            Mode::Choose { title, options } => {
+                let picked = match key.code {
+                    KeyCode::Char(c) => options.iter().find(|o| o.key == c),
+                    _ => None,
+                };
+                match (picked, key.code) {
+                    (Some(choice), _) => self.mode = (*choice.then).clone(),
+                    (None, KeyCode::Esc | KeyCode::Char('q')) => {}
+                    (None, _) => self.mode = Mode::Choose { title, options },
+                }
+                vec![]
+            }
+            Mode::Confirm { question, action } => match key.code {
+                KeyCode::Enter | KeyCode::Char('y') => self.act(action),
+                KeyCode::Esc | KeyCode::Char('n' | 'q') => vec![],
+                _ => {
+                    self.mode = Mode::Confirm { question, action };
+                    vec![]
+                }
+            },
+            Mode::Compose { what, mut input } => match input.key(key) {
+                input::Outcome::Editing => {
+                    self.mode = Mode::Compose { what, input };
+                    vec![]
+                }
+                input::Outcome::Cancel => vec![],
+                input::Outcome::Submit => {
+                    let text = input.text().to_owned();
+                    let effects = self.submit(what.clone(), text);
+                    if self.busy.is_none() {
+                        self.mode = Mode::Compose { what, input };
+                    }
+                    effects
+                }
+            },
+        }
+    }
+
+    fn paste(&mut self, text: &str) -> Vec<Effect> {
+        if let Mode::Compose { input, .. } = &mut self.mode {
+            input.paste(text);
+        }
+        vec![]
+    }
+
+    fn done(&mut self, done: &Done) -> Vec<Effect> {
+        match done {
+            Done::Detail { item, result } if *item == self.item => {
+                self.detail.finish(result);
+                let issue = matches!(
+                    &self.detail.value,
+                    Some(d) if matches!(d.kind, DetailKind::Issue(_))
+                );
+                if issue {
+                    self.threads = Load::default();
+                    self.checks = Load::default();
+                    if !self.tabs().contains(&self.tab) {
+                        self.tab = Tab::Summary;
+                    }
+                }
+            }
+            Done::Threads { item, result } if *item == self.item => {
+                if self.is_pr() != Some(false) {
+                    self.threads.finish(result);
+                }
+            }
+            Done::Checks { item, result } if *item == self.item => {
+                if self.is_pr() != Some(false) {
+                    self.checks.finish(result);
+                    self.job = self.job.min(self.jobs().len().saturating_sub(1));
+                }
+            }
+            Done::Log { item, job, result } if *item == self.item => {
+                if let Some(view) = &mut self.log
+                    && view.job.id == Some(*job)
+                {
+                    view.log.finish(result);
+                }
+            }
+            Done::Acted {
+                item,
+                action,
+                result,
+            } if *item == self.item => {
+                self.busy = None;
+                let (_, did, attempt) = action.words();
+                let n = self.number();
+                return match result {
+                    Ok(()) => {
+                        let mut effects = vec![Effect::Say(format!("{did} {n}"))];
+                        effects.extend(self.reload());
+                        effects
+                    }
+                    Err(err) => {
+                        if let Action::RerunFailed { .. } = action {
+                            return warn(format!("Couldn't {attempt} {n}'s checks: {err}"));
+                        }
+                        warn(format!("Couldn't {attempt} {n}: {err}"))
+                    }
+                };
+            }
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn draw(&self, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
+        draw::draw(self, frame, area, now);
+    }
+
+    fn status(&self, _now: jiff::Timestamp) -> Line<'static> {
+        draw::status(self)
+    }
+
+    fn keys(&self) -> Line<'static> {
+        draw::keys(self)
+    }
+}
+
+#[cfg(test)]
+mod tests;

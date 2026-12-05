@@ -190,6 +190,9 @@ mod tests {
         assert_eq!(cursor, (2, 2));
         input.key(key(KeyCode::Home));
         assert_eq!(input.rows(4).1, (0, 2));
-        assert_eq!(typed("abcd").rows(4), (vec!["abcd".into(), String::new()], (0, 1)));
+        assert_eq!(
+            typed("abcd").rows(4),
+            (vec!["abcd".into(), String::new()], (0, 1))
+        );
     }
 }

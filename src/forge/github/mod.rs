@@ -2,6 +2,9 @@
 
 mod detail;
 pub mod gh;
+
+#[cfg(test)]
+pub use detail::log as log_text;
 mod parse;
 mod query;
 
@@ -649,6 +652,17 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "… 2000 earlier lines not shown");
         assert_eq!(lines.last(), Some(&"line 4999"));
+    }
+
+    #[test]
+    fn the_patch_is_gh_pr_diff_uncoloured() {
+        let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
+        let (github, replay) = replay(Replay::ok(diff));
+        assert_eq!(github.patch(&cli_item(7)).unwrap(), diff);
+        assert_eq!(
+            replay.args.lock().unwrap()[0],
+            ["pr", "diff", "7", "-R", "cli/cli", "--color", "never"]
+        );
     }
 
     /// What each action sends: `gh` arguments, and the JSON on stdin.

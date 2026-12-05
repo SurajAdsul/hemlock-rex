@@ -30,7 +30,7 @@ enum Cmd {
     #[command(subcommand)]
     Rex(rex::Cmd),
     /// PRs and issues for this repo, or your queue outside one; a number,
-    /// owner/repo#number or link opens that PR or issue on GitHub.
+    /// owner/repo#number or link opens that PR or issue.
     Pr(pulls::PrArgs),
     /// Pick a prompt to type at this pane's prompt, or manage the library.
     Prompts(prompts::PromptsArgs),

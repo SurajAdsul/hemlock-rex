@@ -230,6 +230,13 @@ impl fmt::Display for ForgeError {
 
 impl std::error::Error for ForgeError {}
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "patch: the diff viewer's PR source (phase 4) reads it"
+    )
+)]
 pub trait Forge: Send + Sync {
     /// One call to the host, so a listing is one round trip.
     fn list(&self, scope: &Scope, state: ItemState) -> Result<Listing, ForgeError>;

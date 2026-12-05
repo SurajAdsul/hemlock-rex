@@ -1,6 +1,7 @@
 //! The List screen: a repo's PRs and issues or your queue, open or closed,
 //! grouped by what needs you, with type-to-filter.
 
+use super::detail::{Detail, Seed};
 use super::section::{Section, group};
 use crate::config::{Order, PullsConfig, View};
 use crate::forge::{
@@ -216,6 +217,23 @@ impl List {
         Some((entry.item()?.clone(), entry.url()?.to_owned()))
     }
 
+    /// Pushes the selected row's Detail, seeded with the row so its header
+    /// paints at once.
+    fn open_detail(&self) -> Vec<Effect> {
+        let entries = self.entries();
+        let Some(entry) = self.selected_index(&entries).map(|i| &entries[i]) else {
+            return vec![];
+        };
+        let (item, seed) = match entry {
+            Entry::Header(..) => return vec![],
+            Entry::Pr(pr) => (pr.item.clone(), Seed::Pr((*pr).clone())),
+            Entry::Issue(issue) => (issue.item.clone(), Seed::Issue((*issue).clone())),
+        };
+        let (detail, mut effects) = Detail::new(item, Some(seed), self.repo.clone(), false);
+        effects.insert(0, Effect::Push(Box::new(detail)));
+        effects
+    }
+
     fn delete_word(&mut self) {
         let kept = self.filter.trim_end().rfind(' ').map_or(0, |i| i + 1);
         self.filter.truncate(kept);
@@ -284,6 +302,13 @@ impl Screen for List {
                     .into_iter()
                     .collect();
             }
+            KeyCode::Char('o') if ctrl => {
+                return self
+                    .current()
+                    .map(|(_, url)| Effect::OpenBrowser(url))
+                    .into_iter()
+                    .collect();
+            }
             KeyCode::Char('u') if ctrl => self.filter.clear(),
             KeyCode::Char('w') if ctrl => self.delete_word(),
             KeyCode::Backspace if ctrl || alt => self.delete_word(),
@@ -314,13 +339,7 @@ impl Screen for List {
                 self.selected = None;
                 return self.ensure();
             }
-            KeyCode::Enter => {
-                return self
-                    .current()
-                    .map(|(_, url)| Effect::OpenBrowser(url))
-                    .into_iter()
-                    .collect();
-            }
+            KeyCode::Enter => return self.open_detail(),
             _ => {}
         }
         vec![]
@@ -466,6 +485,7 @@ impl Screen for List {
         };
         let mut keys = vec![
             "⏎ open".to_owned(),
+            "^o browser".to_owned(),
             "↑↓ move".to_owned(),
             format!("←→ {tab}"),
             format!("tab {state}"),
@@ -983,10 +1003,15 @@ mod tests {
     }
 
     #[test]
-    fn enter_opens_and_ctrl_keys_copy_the_selected_row() {
+    fn enter_opens_the_detail_and_ctrl_keys_open_or_copy_the_selected_row() {
         let mut list = loaded(vec![row(1), row(2)]);
         list.key(key(KeyCode::Down));
         let effects = list.key(key(KeyCode::Enter));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Push(_), Effect::Fetch(Job::Detail(item)), ..] if item.number == 1),
+            "{effects:?}"
+        );
+        let effects = list.key(ctrl('o'));
         assert!(
             matches!(effects.as_slice(), [Effect::OpenBrowser(url)] if url == "https://github.com/cli/cli/pull/1"),
             "{effects:?}"
@@ -1010,7 +1035,7 @@ mod tests {
             200,
         );
         list.done(&done(refreshed, false));
-        let effects = list.key(key(KeyCode::Enter));
+        let effects = list.key(ctrl('o'));
         assert!(matches!(effects.as_slice(), [Effect::OpenBrowser(url)] if url.ends_with("/2")));
     }
 

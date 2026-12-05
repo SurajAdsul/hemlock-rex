@@ -261,15 +261,25 @@ impl Action {
     pub fn words(&self) -> (&'static str, &'static str, &'static str) {
         match self {
             Action::Approve { .. } => ("Approving", "Approved", "approve"),
-            Action::RequestChanges { .. } => {
-                ("Requesting changes on", "Requested changes on", "request changes on")
-            }
+            Action::RequestChanges { .. } => (
+                "Requesting changes on",
+                "Requested changes on",
+                "request changes on",
+            ),
             Action::Comment { .. } => ("Commenting on", "Commented on", "comment on"),
             Action::Reply { .. } => ("Replying on", "Replied on", "reply on"),
-            Action::Merge(MergeMethod::Squash) => ("Squashing and merging", "Squashed and merged", "merge"),
+            Action::Merge(MergeMethod::Squash) => {
+                ("Squashing and merging", "Squashed and merged", "merge")
+            }
             Action::Merge(MergeMethod::Merge) => ("Merging", "Merged", "merge"),
-            Action::Merge(MergeMethod::Rebase) => ("Rebasing and merging", "Rebased and merged", "merge"),
-            Action::SetDraft(true) => ("Converting to a draft:", "Converted to a draft:", "convert to a draft"),
+            Action::Merge(MergeMethod::Rebase) => {
+                ("Rebasing and merging", "Rebased and merged", "merge")
+            }
+            Action::SetDraft(true) => (
+                "Converting to a draft:",
+                "Converted to a draft:",
+                "convert to a draft",
+            ),
             Action::SetDraft(false) => ("Marking ready:", "Marked ready for review:", "mark ready"),
             Action::Close => ("Closing", "Closed", "close"),
             Action::CloseIssue(CloseReason::Completed) => {

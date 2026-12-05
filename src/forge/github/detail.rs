@@ -406,8 +406,11 @@ fn event(node: &Value) -> Result<Option<Event>> {
         ),
         other => {
             let kind = match other {
-                "ReviewRequestedEvent" => EventKind::ReviewRequested {
-                    reviewer: Actor::name(raw.requested_reviewer),
+                "ReviewRequestedEvent" => match raw.requested_reviewer {
+                    Some(reviewer) => EventKind::ReviewRequested {
+                        reviewer: Actor::name(Some(reviewer)),
+                    },
+                    None => return Ok(None),
                 },
                 "LabeledEvent" | "UnlabeledEvent" => EventKind::Labeled {
                     label: raw.label.map(|l| l.name).unwrap_or_default(),

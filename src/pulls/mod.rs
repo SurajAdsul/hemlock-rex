@@ -2,6 +2,7 @@
 //! your queue.
 
 pub mod cache;
+pub mod detail;
 pub mod list;
 pub mod section;
 
@@ -115,22 +116,16 @@ fn item_from_url(url: &str) -> Result<ItemRef> {
 }
 
 impl Target {
-    /// GitHub sends `/issues/<n>` on to `/pull/<n>` for a PR, so one link
-    /// form serves both.
-    fn url(&self, here: Option<&RepoId>) -> Result<String> {
-        let item = match self {
-            Target::Item(item) => item.clone(),
-            Target::Number(number) => ItemRef {
+    fn item(self, here: Option<&RepoId>) -> Result<ItemRef> {
+        match self {
+            Target::Item(item) => Ok(item),
+            Target::Number(number) => Ok(ItemRef {
                 repo: here
                     .context("this folder isn't in a GitHub repo; name one: owner/repo#number")?
                     .clone(),
-                number: *number,
-            },
-        };
-        Ok(format!(
-            "https://github.com/{}/issues/{}",
-            item.repo, item.number
-        ))
+                number,
+            }),
+        }
     }
 }
 
@@ -139,32 +134,31 @@ fn repo_here() -> Option<RepoId> {
     RepoLoc::find(&cwd).ok().flatten()?.repo
 }
 
-/// The effects that show `args` in a viewer: the list, or a PR opened on
-/// GitHub. A running viewer's control socket uses this too.
+/// The effects that show `args` in a viewer: the list, or one PR or issue.
+/// A running viewer's control socket uses this too.
 pub fn open(args: PrArgs) -> Result<Vec<Effect>> {
     let here = repo_here();
-    match args.target {
-        Some(target) => Ok(vec![Effect::OpenBrowser(target.url(here.as_ref())?)]),
+    let (screen, mut effects): (Box<dyn app::Screen>, _) = match args.target {
+        Some(target) => {
+            let item = target.item(here.as_ref())?;
+            let (detail, effects) = detail::Detail::new(item, None, here, true);
+            (Box::new(detail), effects)
+        }
         None => {
             let config = Config::load(&Dirs::from_env()?.config_file)?;
-            let (list, mut effects) = list::List::new(here, &config.pulls);
-            effects.insert(0, Effect::Replace(Box::new(list)));
-            Ok(effects)
+            let (list, effects) = list::List::new(here, &config.pulls);
+            (Box::new(list), effects)
         }
-    }
+    };
+    effects.insert(0, Effect::Replace(screen));
+    Ok(effects)
 }
 
-/// `hl pr`: the list in this terminal, or a PR or issue opened on GitHub.
+/// `hl pr`: the list in this terminal, or one PR or issue.
 pub fn run(args: PrArgs, open_in_viewer: fn(&[String]) -> Result<Vec<Effect>>) -> Result<()> {
-    if let Some(target) = &args.target {
-        let url = target.url(repo_here().as_ref())?;
-        crate::view::app::open_browser(&url)?;
-        println!("Opened {url}");
-        return Ok(());
-    }
     let mut effects = open(args)?;
     let Effect::Replace(screen) = effects.remove(0) else {
-        unreachable!("the list opens with a Replace");
+        unreachable!("open starts with a Replace");
     };
     let env = Env {
         forge: Arc::new(GitHub::new()),
@@ -222,14 +216,12 @@ mod tests {
     #[test]
     fn a_bare_number_needs_a_repo() {
         let cli: RepoId = "cli/cli".parse().unwrap();
-        assert_eq!(
-            Target::Number(5).url(Some(&cli)).unwrap(),
-            "https://github.com/cli/cli/issues/5"
-        );
-        assert!(Target::Number(5).url(None).is_err());
-        assert_eq!(
-            item("a/b#3").url(Some(&cli)).unwrap(),
-            "https://github.com/a/b/issues/3"
-        );
+        let want = ItemRef {
+            repo: cli.clone(),
+            number: 5,
+        };
+        assert_eq!(Target::Number(5).item(Some(&cli)).unwrap(), want);
+        assert!(Target::Number(5).item(None).is_err());
+        assert_eq!(item("a/b#3").item(Some(&cli)).unwrap().to_string(), "a/b#3");
     }
 }

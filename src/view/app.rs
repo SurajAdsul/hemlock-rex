@@ -77,12 +77,21 @@ impl std::fmt::Debug for Effect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
     /// The cached listing at once, if there is one, then a fresh one.
-    List { scope: Scope, state: ItemState },
+    List {
+        scope: Scope,
+        state: ItemState,
+    },
     Detail(ItemRef),
     Threads(ItemRef),
     Checks(ItemRef),
-    Log { item: ItemRef, job: u64 },
-    Act { item: ItemRef, action: Action },
+    Log {
+        item: ItemRef,
+        job: u64,
+    },
+    Act {
+        item: ItemRef,
+        action: Action,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +172,7 @@ pub struct Env {
 }
 
 enum Msg {
-    Done(Done),
+    Done(Box<Done>),
     Control(Incoming),
 }
 
@@ -339,7 +348,7 @@ impl App {
             {
                 let _ = cache::store(&cache_dir, listing);
             }
-            let _ = tx.send(Msg::Done(done));
+            let _ = tx.send(Msg::Done(Box::new(done)));
         });
         effects
     }
