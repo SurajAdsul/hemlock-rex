@@ -64,7 +64,7 @@ Suggested build order: agent inbox, send output to agent, ports panel, project t
 
 ## Pull requests, issues and diff review (2026-12-05)
 
-HemLock replaces `leaf pr` and leaf's diff viewer: repo view by default, needs-you grouping, CI / review / comments / size in every row, full leaf PR and issue actions, a shared diff viewer with comments and ask-the-agent, and start-work-in-a-worktree and send-to-agent actions. Design and decisions: `docs/pull-requests.md`. Depends on item 8 (choose agent pane).
+HemLock replaces `leaf pr` and leaf's diff viewer: repo view by default, needs-you grouping, CI / review / comments / size in every row, full leaf PR and issue actions, a shared diff viewer with comments and ask-the-agent, and send-to-agent actions (no worktree management; agents handle worktrees). Design and decisions: `docs/pull-requests.md`. Depends on item 8 (choose agent pane).
 
 ## Chosen from leaf (2026-12-05)
 

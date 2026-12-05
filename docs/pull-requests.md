@@ -33,8 +33,7 @@ Goal: an ideal pull request workflow inside Rex that any developer can use, fill
    - **Review and merge:** approve, request changes, comment, reply quoting a comment, merge (squash / merge commit / rebase), ready or draft, close or reopen, re-run checks.
    - **Hand-off and copy:** open on GitHub, copy link / number / checkout command.
 
-   On top of that, the things leaf can't do:
-   - **Start work locally:** check out the PR's branch in a new git worktree and open a pane there (shell or agent), labelled with the PR; or check it out in the current pane.
+   On top of that, what leaf can't do:
    - **Send to agent:** send the unresolved review comments, or a failing check's log, to an agent pane with a ready prompt.
 5. **Issues too (2026-12-05).** Yes, for parity: PRs and issues, with the issue actions leaf has (comment, reply, close as completed / not planned, reopen, open on GitHub, copy link).
 
@@ -46,12 +45,15 @@ Goal: an ideal pull request workflow inside Rex that any developer can use, fill
 
 8. **Shortcuts (2026-12-05).** Direct chords for the daily actions: `⌘'` prompts (existing), `⇧⌘G` PRs and issues, `⇧⌘D` diff review of the working tree, `⇧⌘A` ask the agent about the selection (the same key leaf uses, so leaf users keep the habit). Less-used features get no default key and live in the Rex palette. Every key is changeable in `config.toml`, and doctor reports clashes (Rex only reports keys bound in config; the Mac app's own menu shortcuts aren't listed, so each default is also checked by pressing it before release).
 
-9. **Start work (2026-12-05).**
-   - **Where:** a git worktree **beside the repo**, named `<repo>-pr-<n>` (for example `~/code/api-pr-409`), on the PR's head branch. If that PR already has a worktree, HemLock reuses it and focuses its pane. The location is configurable.
-   - **What runs there:** the **agent set in `config.toml`** (for example `[pulls] agent = "claude"`), or a plain shell when none is set; the other choice is one key away. The pane is labelled with the PR (`api#409`).
-   - **Cleanup:** by default HemLock **offers** it: the list marks merged or closed PRs that still have a worktree, and one key removes the worktree and closes its pane. A config option switches to **automatic** cleanup once the PR is merged or closed (for example `[pulls] cleanup = "offer" | "auto"`). Both refuse a worktree with uncommitted or unpushed work and say what's left.
+9. **No worktree management (2026-12-05, replaces the earlier "start work" decision).** HemLock does not create, track or clean up worktrees. Agents can do that themselves (Claude Code can create and enter a worktree; any agent can run `git worktree add`). HemLock's job is to get the right context to the right agent pane: send to agent includes the repo, PR number and title, **branch**, and the comments or failing log, and the built-in wording can suggest checking out the branch or using a worktree (teams can change that wording, see 10).
 
-10. **Send to agent prompts (2026-12-05).** The PR actions' wording (**Address review comments**, **Fix failing check**) ships **built into the binary**, so the actions always work. "Customize" copies one into the prompt library (for example `pr-fix-failing-check.md`); a library prompt with that id overrides the built-in. Deleting the copy reverts to the built-in wording; hiding an action from the menu is a deliberate config option (for example `[pulls] hide = ["fix-failing-check"]`). Upgrades improve the built-in wording for everyone who hasn't customized it. Any library prompt tagged `pr` also appears in the send menu and can use PR variables such as `{{pr.repo}}`, `{{pr.number}}`, `{{pr.title}}`, `{{pr.branch}}`, `{{pr.comments}}` (unresolved threads with file:line) and `{{pr.failed_log}}` (the failing job's log tail). The target is the PR's worktree pane when it has one, otherwise the running agent pane chosen as in roadmap item 8.
+   **Which agent pane receives a send or an ask** (same as leaf, whose default reads "the focused one first, else one in the same tab", and which was seen reaching an agent in another tab of the same session):
+   1. the focused pane, if it runs an agent;
+   2. otherwise an agent pane in the same tab;
+   3. otherwise an agent pane in another tab of the same session, most recently used first;
+   4. none, or several it can't choose between: ask (roadmap item 8, choose agent pane), which can also pin one.
+
+10. **Send to agent prompts (2026-12-05).** The PR actions' wording (**Address review comments**, **Fix failing check**) ships **built into the binary**, so the actions always work. "Customize" copies one into the prompt library (for example `pr-fix-failing-check.md`); a library prompt with that id overrides the built-in. Deleting the copy reverts to the built-in wording; hiding an action from the menu is a deliberate config option (for example `[pulls] hide = ["fix-failing-check"]`). Upgrades improve the built-in wording for everyone who hasn't customized it. Any library prompt tagged `pr` also appears in the send menu and can use PR variables such as `{{pr.repo}}`, `{{pr.number}}`, `{{pr.title}}`, `{{pr.branch}}`, `{{pr.comments}}` (unresolved threads with file:line) and `{{pr.failed_log}}` (the failing job's log tail). The target is the agent pane chosen by the rule in 9.
 
     The same built-in-plus-override pattern should apply to any feature that ships prompt wording, so deleting a file never breaks a feature.
 
