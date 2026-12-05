@@ -1,3 +1,4 @@
+mod clipboard;
 mod config;
 mod features;
 mod menu;

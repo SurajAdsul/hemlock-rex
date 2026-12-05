@@ -2,8 +2,8 @@
 
 use super::client::Rex;
 use super::ids::{BlockId, SessionId};
+use crate::clipboard;
 use crate::prompts::model::App;
-use crate::prompts::vars::copy_to_clipboard;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -167,7 +167,7 @@ pub fn deliver(rex: &Rex, target: &Target, text: &str, keys: &str) -> Result<(),
         return Err(Undelivered {
             reason: short_reason(&err),
             text: text.to_owned(),
-            copied: copy_to_clipboard(text).is_ok(),
+            copied: clipboard::copy(text).is_ok(),
         });
     }
     // The text has landed; a pane that won't take focus changes nothing.
