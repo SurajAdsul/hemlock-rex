@@ -90,9 +90,9 @@ Built on branch `upgrade-config`. `path` also shows Rex's `init.lua` and the plu
 
 ### 8. Choose agent pane
 
-**What:** `hemlock agents` picks which agent CLI receives HemLock's sends; the default is "any agent pane": the focused one, then one in the same tab, then any in this session. When the chosen CLI has no pane open, HemLock starts it in a split beside, already asked. `HEMLOCK_AGENT_PANE` pins one pane. Copies leaf's routing (`src/agent.rs`); full rule in `docs/pull-requests.md` decision 9. Used by send output to agent, the PR actions and ask the agent.
+**What:** routes every send and ask to the right agent pane. It ranks panes by continuity (the pane this repo last used), then repo match (same worktree, then same repo), then place (tab, session, other session), then readiness and recency. It never pastes into an agent that is waiting on you, and it shows the target before sending, with Tab to change it. With no agent open, it starts the chosen CLI beside you, already asked. `hemlock agents` chooses the CLI and `HEMLOCK_AGENT_PANE` pins a pane. The full rule, and how it improves on leaf's, is in `docs/pull-requests.md` decision 9. Used by send output to agent, the PR actions and ask the agent.
 
-**Pieces:** `session.list_blocks`, `process` per pane for detection (probed), `program_status.updated_at` for ordering, `new_split` to start an agent, Rex's palette picker (`rex.ui.pick`, below). **Size:** small.
+**Pieces:** `session.list` / `list_blocks`, `program_status` (`app`, `state`, `updated_at`; probed) and `process` (`cwd`, names; probed) per pane, `git rev-parse` for repo match, `new_split` to start an agent, Rex's palette picker (`rex.ui.pick`, below). **Size:** small to medium.
 
 ### 9. `hemlock agent setup`
 

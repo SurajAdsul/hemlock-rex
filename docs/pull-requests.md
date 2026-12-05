@@ -47,14 +47,34 @@ Goal: an ideal pull request workflow inside Rex that any developer can use, fill
 
 9. **No worktree management (2026-12-05, replaces the earlier "start work" decision).** HemLock does not create, track or clean up worktrees. Agents can do that themselves (Claude Code can create and enter a worktree; any agent can run `git worktree add`). HemLock's job is to get the right context to the right agent pane: send to agent includes the repo, PR number and title, **branch**, and the comments or failing log, and the built-in wording can suggest checking out the branch or using a worktree (teams can change that wording, see 10).
 
-   **Which agent pane receives a send or an ask.** This matches leaf (`src/agent.rs`, `find_rex` / `best_candidate` / `deliver_rex`, read 2026-12-05 at github.com/DeepanshuMishraa/leaf):
-   1. **Pinned pane.** `HEMLOCK_AGENT_PANE` (leaf: `LEAF_AGENT_PANE`) names a pane id, or its suffix. If that pane isn't open, HemLock stops with an error and doesn't fall through to the next steps.
-   2. **Candidates.** Every terminal pane in **this session**, in any tab, except HemLock's own pane. A pane counts as an agent pane when its `process` (foreground, then child, then ancestors; script, argv0, path or name) matches a known agent CLI. Leaf knows about 20 (claude, codex, opencode, gemini, agy, cursor-agent, grok, pi, copilot, amp, aider, goose, crush, droid, qwen, kilo, cline, auggie, …) plus any configured in its config. Other sessions are never searched.
-   3. **Ranking.** The focused pane of the active tab comes first, then a pane in the same tab as HemLock, then any other candidate. This last tier is how an ask from a new tab reaches an agent running in another tab. Within a tier, leaf takes the first pane Rex lists. HemLock instead orders by most recent activity (`program_status.updated_at`), a deliberate improvement.
-   4. **Chosen agent CLI** (roadmap item 8, `hemlock agents`, like `leaf agents`). When one is chosen, only panes running that CLI count. If none is open, HemLock starts it in a split to the right, unfocused, in the current directory, with the prompt as its first message (leaf passes per-CLI flags, for example `opencode --prompt` and `gemini -i`).
-   5. **Nothing found.** HemLock copies the text to the clipboard and says so, as leaf does.
+   **Which agent pane receives a send or an ask (2026-12-05, revised the same day to improve on leaf).**
 
-   Delivery is a bracketed paste with an inner `ESC[201~` stripped, then Enter outside the paste so the agent submits it. That is the same paste the prompt picker uses. Leaf never asks which pane to use; it always picks one by the rules above. Pinning a pane and choosing a CLI cover the cases where its pick is wrong.
+   *What leaf does* (`src/agent.rs` `find_rex` / `best_candidate` / `deliver_rex` at github.com/DeepanshuMishraa/leaf): it takes the `LEAF_AGENT_PANE` pane if set. Otherwise it considers every pane in this session whose process name matches one of about 20 agent CLIs, and ranks them: the focused pane, then the same tab, then any. A tie goes to the first pane Rex lists. With an agent CLI picked and none open, leaf starts that CLI beside you, already asked. With nothing found, it copies to the clipboard.
+
+   *Where that goes wrong:*
+   - **It ignores the repo.** With agents in `api` and `web` open, an ask about `web`'s diff can reach the `api` agent.
+   - **It ignores the agent's state.** It pastes and presses Enter into an agent that is showing a permission prompt or asking a question, so the Enter can approve or answer something you never saw.
+   - **No continuity.** Two asks in a row can reach different agents, because the result depends on focus and list order, so one conversation splits across panes.
+   - **The focused tier rarely applies.** When you ask from the viewer, the focused pane is the viewer itself, which is excluded.
+   - **Silent ties and a silent result.** You learn which agent got the text only by looking.
+   - **It stops at the session.** An agent working on the same repo in another session isn't considered.
+
+   *HemLock's rule.* The **origin** is the repo and branch the ask or send is about: the viewer's diff source, the PR's repo and head branch, or the source pane's directory.
+
+   1. **Candidates.** Terminal panes where Rex's `program_status` reports an agent `app` (Rex's own detection, e.g. `claude-code`), plus panes whose `process` matches a known agent CLI, for CLIs Rex doesn't detect. HemLock's own pane is excluded, and so is any pane that isn't running the chosen CLI, if one is chosen (`hemlock agents`). HemLock gathers this session first and looks at other sessions only when step 3 needs them.
+   2. **Safety filter.** A pane whose state is `waiting`, `input`, `question` or `blocked` is waiting on you, so HemLock never pastes there. If such a pane would have won, HemLock says so ("claude in tab 2 is waiting for your answer") and offers to jump to it.
+   3. **Ranking**, compared in order:
+      1. **Continuity:** the pane this origin last sent to, recorded per session and repo, and per PR for PR sends, while it is still open and still in that repo.
+      2. **Repo match:** the agent's directory is in the same worktree as the origin, or on the PR's head branch; then the same repo in another worktree (same `git rev-parse --git-common-dir`); then the same GitHub repo by remote, for PRs viewed from the queue; then an unrelated directory.
+      3. **Place:** the same tab, then the same session, then another session. Another session counts only with a repo match.
+      4. **Readiness:** `idle` or `done` before `working`. A working agent queues the text, but you wait longer for the answer.
+      5. **Recency:** the newest `program_status.updated_at`.
+   4. **Always visible, rarely asked.** The ask box and the send menu show the target before sending (`→ claude · tab 2 · web (feature-x)`), and Tab cycles through the ranked candidates. One-shot actions show a picker only on a real tie, when two panes match on continuity, repo and place. The answer is remembered and becomes the continuity target.
+   5. **No candidate.** HemLock starts the chosen CLI in a split to the right of the origin pane, in the repo's top folder, with the text as its first message. If no CLI is chosen yet, it asks once from the installed CLIs and remembers. HemLock copies to the clipboard only when it can't start an agent, or isn't running in Rex. It doesn't create worktrees; the prompt carries the branch, and the agent decides.
+   6. **Pinning.** `HEMLOCK_AGENT_PANE` pins one pane. If that pane is closed or waiting on you, HemLock reports it and doesn't fall back to another pane.
+   7. **Delivery.** Right before writing, HemLock reads the state again so a prompt that just appeared isn't answered. It then sends a bracketed paste with any inner `ESC[201~` stripped, and Enter outside the paste. Afterwards it confirms `Sent to claude · tab 2 · web`, with a key to jump there.
+
+   Gathering takes about two Rex calls per pane at about 10 ms each, run in parallel. Measure this on a real session before release; if it shows when the ask box opens, cache the candidate list while the box is open.
 
 10. **Send to agent prompts (2026-12-05).** The PR actions' wording (**Address review comments**, **Fix failing check**) ships **built into the binary**, so the actions always work. "Customize" copies one into the prompt library (for example `pr-fix-failing-check.md`); a library prompt with that id overrides the built-in. Deleting the copy reverts to the built-in wording; hiding an action from the menu is a deliberate config option (for example `[pulls] hide = ["fix-failing-check"]`). Upgrades improve the built-in wording for everyone who hasn't customized it. Any library prompt tagged `pr` also appears in the send menu and can use PR variables such as `{{pr.repo}}`, `{{pr.number}}`, `{{pr.title}}`, `{{pr.branch}}`, `{{pr.comments}}` (unresolved threads with file:line) and `{{pr.failed_log}}` (the failing job's log tail). The target is the agent pane chosen by the rule in 9.
 
