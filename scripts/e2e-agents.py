@@ -445,7 +445,7 @@ def start_beside(a, b):
     check("with no candidate, the chosen CLI starts in a new pane beside the origin",
           out.returncode == 0 and len(new) == 1 and new[0].get("label") == "claude", (out.stdout, out.stderr, blocks))
     check("…already asked: the text is its first message", bool(started)
-          and started["argv"] == ["plan (in {}, on branch main):\n\n```\nWrite the plan.\n```".format(REPO["C"])],
+          and started["argv"] == ["--", "plan (in {}, on branch main):\n\n```\nWrite the plan.\n```".format(REPO["C"])],
           started)
     check("…in the repo's top folder", bool(started) and started["cwd"] == REPO["C"], started)
     check("…and says so", out.stdout.strip() == "Started claude beside you, already asked · repoC", out.stdout)
