@@ -91,6 +91,15 @@ def setup():
     gh("repo", "clone", SANDBOX, CLONE, "--", "-q")
 
 
+
+def own_target(screen):
+    """The `→ claude` target line, when it names a pane in this throwaway
+    session; another session's pane reads "tab N of <session>". Enter is
+    pressed only then, so a test whose fake agent went unrecognised can't
+    deliver to a real pane that works in a sandbox clone."""
+    line = next((l.strip() for l in screen.splitlines() if "→ claude" in l), "")
+    return line if line and not re.search(r"tab \d+ of ", line) else ""
+
 def worktree(branch):
     path = os.path.join(TMP, f"wt-{branch}")
     subprocess.run(["git", "-C", CLONE, "worktree", "add", "-q", path, branch], check=True,
@@ -357,8 +366,11 @@ def pr_structure_and_ask(pane, decoy, on_multiply, on_shout):
     pane.wait_for("src/app.rs:9", 5)
     pane.keys(["@"])
     target = pane.wait(lambda s: "→ claude" in s, 30)
-    line = next((l.strip() for l in target.splitlines() if "→ claude" in l), "")
+    line = own_target(target)
     check("@ in a PR's diff aims at the agent on the PR's head branch", "wt-shout-trim" in line, target[-600:])
+    if not line:
+        pane.keys(["\x1b"], settle=0.3)
+        return
     pane.keys([*"Why trim?", "\r"], settle=0.05)
     deadline = time.time() + 10
     while time.time() < deadline and "\x1b[201~" not in on_shout.read():
@@ -390,6 +402,11 @@ def send(pane, number, action, agent):
         return menu, ""
     pane.keys([index.group(1)])
     target = pane.wait(lambda s: "→ claude" in s, 30)
+    if not own_target(target):
+        check(f"the send for #{number} aims at a claude pane in the test session", False, target[-600:])
+        pane.keys(["\x1b"], settle=0.3)
+        pane.quit()
+        return target, ""
     pane.keys(["\r"])
     received = ""
     deadline = time.time() + 10
