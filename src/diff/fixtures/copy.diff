@@ -1,0 +1,4 @@
+diff --git a/lib.rs b/lib_copy.rs
+similarity index 100%
+copy from lib.rs
+copy to lib_copy.rs

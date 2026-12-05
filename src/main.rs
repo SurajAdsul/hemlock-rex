@@ -1,5 +1,6 @@
 mod clipboard;
 mod config;
+mod diff;
 mod features;
 mod forge;
 mod git;
