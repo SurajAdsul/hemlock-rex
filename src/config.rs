@@ -1,0 +1,180 @@
+//! `~/.config/hemlock/config.toml`, parsed once, and the plan Lua asks for.
+//!
+//! ```toml
+//! [features.prompts]
+//! enabled = true
+//! keys = { open = "cmd+shift+p", paste = "" }   # "" unbinds
+//! ```
+
+use crate::features::Feature;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub features: BTreeMap<String, FeatureConfig>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeatureConfig {
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+    /// Action name to key; `None` unbinds the action's default key.
+    #[serde(default, deserialize_with = "keys")]
+    pub keys: BTreeMap<String, Option<String>>,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+fn keys<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Option<String>>, D::Error> {
+    let raw = BTreeMap::<String, String>::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .map(|(action, key)| (action, Some(key).filter(|k| !k.is_empty())))
+        .collect())
+}
+
+impl Config {
+    /// A missing file means every default.
+    pub fn load(path: &Path) -> Result<Config> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Config::parse(&text).with_context(|| format!("reading {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Config> {
+        Ok(toml::from_str(text)?)
+    }
+}
+
+/// What the Lua loader registers: the enabled features and each action's key.
+#[derive(Debug, Serialize)]
+pub struct Plan {
+    pub features: Vec<PlannedFeature>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlannedFeature {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub actions: Vec<PlannedAction>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlannedAction {
+    pub name: &'static str,
+    /// The Rex action name, such as `hemlock_prompts_open`.
+    pub action: String,
+    pub key: Option<String>,
+}
+
+/// Merges the user's overrides into the defaults. A key set for an action a
+/// feature doesn't have is an error, so a typo doesn't silently do nothing;
+/// a feature this binary doesn't know is skipped.
+pub fn plan(features: &[Feature], config: &Config) -> Result<Plan> {
+    let mut planned = Vec::new();
+    for feature in features {
+        let user = config.features.get(feature.id);
+        if user.is_some_and(|u| !u.enabled) {
+            continue;
+        }
+        if let Some(user) = user {
+            for name in user.keys.keys() {
+                if !feature.actions.iter().any(|a| a.name == name) {
+                    let known: Vec<_> = feature.actions.iter().map(|a| a.name).collect();
+                    bail!(
+                        "config.toml sets a key for {}.{name}, but {} has only: {}",
+                        feature.id,
+                        feature.id,
+                        known.join(", ")
+                    );
+                }
+            }
+        }
+        let actions = feature
+            .actions
+            .iter()
+            .map(|action| PlannedAction {
+                name: action.name,
+                action: feature.action_name(action),
+                key: match user.and_then(|u| u.keys.get(action.name)) {
+                    Some(over) => over.clone(),
+                    None => action.default_key.map(str::to_owned),
+                },
+            })
+            .collect();
+        planned.push(PlannedFeature { id: feature.id, title: feature.title, actions });
+    }
+    Ok(Plan { features: planned })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::{ActionSpec, Feature};
+
+    const DEMO: Feature = Feature {
+        id: "demo",
+        title: "Demo",
+        lua: "",
+        actions: &[
+            ActionSpec { name: "open", default_key: Some("cmd+'") },
+            ActionSpec { name: "paste", default_key: None },
+        ],
+    };
+
+    fn keys_of(plan: &Plan) -> Vec<(String, Option<String>)> {
+        plan.features[0].actions.iter().map(|a| (a.action.clone(), a.key.clone())).collect()
+    }
+
+    #[test]
+    fn no_config_gives_default_keys() {
+        let plan = plan(&[DEMO], &Config::default()).unwrap();
+        assert_eq!(
+            keys_of(&plan),
+            vec![
+                ("hemlock_demo_open".into(), Some("cmd+'".into())),
+                ("hemlock_demo_paste".into(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn config_rebinds_unbinds_and_disables() {
+        let config = Config::parse(
+            "[features.demo]\nkeys = { open = \"\", paste = \"cmd+shift+v\" }\n",
+        )
+        .unwrap();
+        let plan = plan(&[DEMO], &config).unwrap();
+        assert_eq!(
+            keys_of(&plan),
+            vec![
+                ("hemlock_demo_open".into(), None),
+                ("hemlock_demo_paste".into(), Some("cmd+shift+v".into())),
+            ]
+        );
+
+        let off = Config::parse("[features.demo]\nenabled = false\n").unwrap();
+        assert!(super::plan(&[DEMO], &off).unwrap().features.is_empty());
+    }
+
+    #[test]
+    fn a_key_for_an_unknown_action_is_an_error() {
+        let config = Config::parse("[features.demo]\nkeys = { opne = \"cmd+o\" }\n").unwrap();
+        assert!(plan(&[DEMO], &config).is_err());
+    }
+
+    #[test]
+    fn unknown_settings_are_rejected_at_parse() {
+        assert!(Config::parse("[features.demo]\nenable = false\n").is_err());
+    }
+}
