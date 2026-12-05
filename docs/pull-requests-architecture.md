@@ -234,9 +234,9 @@ Toggling views or states runs the same steps for the new scope.
 
 ## Phases
 
-Each phase ends with a release and a check against the real thing: a throwaway Rex session for the panes, and read-only live `gh` calls against a public repo. Parsers are tested against recorded GraphQL responses.
+All phases ship together in one release (decided 2026-12-05). Each phase is a build milestone: it ends committed on `main` after a check against the real thing, which means a throwaway Rex session for the panes and read-only live `gh` calls against a public repo. Parsers are tested against recorded GraphQL responses. The release happens once, after phase 5 and an end-to-end pass over every feature.
 
-0. **Groundwork (release with upgrade and config).**
+0. **Groundwork** (`upgrade` and `config`, already built, ship in the same release).
    - Move `prompts/paste.rs` to `rex/paste.rs` and add the Rex client methods.
    - Add the `hl` link and argv0 naming, `hl version`, and the bare-`hl` feature menu.
    - Check: install, `hl --help`, an `hl` collision, doctor.
