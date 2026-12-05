@@ -1946,7 +1946,6 @@ mod tests {
     /// `src/lib.rs` with an impl whose long method changes near its end,
     /// uncommitted, opened in a screen.
     fn rust_screen() -> (super::super::source::tests::TempRepo, DiffScreen) {
-        let repo = super::super::source::tests::TempRepo::new();
         let mut text = String::from(
             "use std::fmt;\n\nstruct Tints {\n    removed: u8,\n}\n\nimpl Tints {\n    fn new() -> Tints {\n",
         );
@@ -1954,9 +1953,21 @@ mod tests {
             writeln!(text, "        let v{i} = {i};").unwrap();
         }
         text.push_str("        let retries = 3;\n        Tints { removed: 0 }\n    }\n}\n");
-        repo.write("src/lib.rs", &text);
+        let changed = text.replace("retries = 3", "retries = 5");
+        repo_screen(&text, &changed, Mode::Split)
+    }
+
+    /// `src/lib.rs` committed as `old` and changed to `new`, opened in a
+    /// screen.
+    fn repo_screen(
+        old: &str,
+        new: &str,
+        mode: Mode,
+    ) -> (super::super::source::tests::TempRepo, DiffScreen) {
+        let repo = super::super::source::tests::TempRepo::new();
+        repo.write("src/lib.rs", old);
         repo.commit("init");
-        repo.write("src/lib.rs", &text.replace("retries = 3", "retries = 5"));
+        repo.write("src/lib.rs", new);
         let spec = Spec {
             source: Source::Uncommitted,
             paths: Vec::new(),
@@ -1967,7 +1978,7 @@ mod tests {
             spec,
             repo.path(),
             repo.path().join("state"),
-            Mode::Split,
+            mode,
             Theme::default(),
         );
         screen.done(&Done::Diff(DiffDone::Loaded {
@@ -2139,6 +2150,67 @@ mod tests {
         }
         press(&mut screen, KeyCode::Enter);
         assert_eq!(cursor_line(&screen), Some(8));
+    }
+
+    /// Three lines go from `fn a`, so `fn b`'s lines sit three lower on
+    /// the old side, where its first line then changes; inline, with the
+    /// lines from that removed one to the unchanged one after the added
+    /// one selected.
+    fn cross_side_selection() -> (super::super::source::tests::TempRepo, DiffScreen) {
+        let tail = "fn c() {\n    let w = 0;\n}\n";
+        let old = format!(
+            "fn a() {{\n    let x = 1;\n    let y = 2;\n    let z = 3;\n}}\n\nfn b() {{\n    let old = 1;\n    let keep = 2;\n}}\n{tail}"
+        );
+        let new =
+            format!("fn a() {{\n}}\n\nfn b() {{\n    let new = 1;\n    let keep = 2;\n}}\n{tail}");
+        let (repo, mut screen) = repo_screen(&old, &new, Mode::Inline);
+        screen.cursor = screen
+            .layout
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Code(c) if c.old.as_ref().is_some_and(|o| o.text.contains("let old"))))
+            .unwrap();
+        for c in "Vjj".chars() {
+            key(&mut screen, c);
+        }
+        (repo, screen)
+    }
+
+    #[test]
+    fn an_ask_from_a_removed_line_to_an_added_one_names_each_ends_side() {
+        let (repo, screen) = cross_side_selection();
+        let excerpt = screen.excerpt().unwrap();
+        let context = screen.context(0, &excerpt);
+        let origin = Origin {
+            cwd: repo.path(),
+            repo: None,
+            pr: None,
+            block: None,
+        };
+        let (title, text) = ask_text(&excerpt, context.as_ref(), &origin);
+        assert_eq!(
+            title,
+            "src/lib.rs old line 8 to new line 6 · uncommitted changes"
+        );
+        let want = format!(
+            "{title} (in {}):\n\n```\n-    let old = 1;\n+    let new = 1;\n     let keep = 2;\n```\n\nThey sit in `fn b()` (src/lib.rs lines 7-10, old side):\n\n```\nfn b() {{\n    let old = 1;\n    let keep = 2;\n}}\n```",
+            repo.path().display()
+        );
+        assert_eq!(text, want);
+    }
+
+    #[test]
+    fn a_copy_from_a_removed_line_to_an_added_one_names_each_ends_side() {
+        let (_repo, mut screen) = cross_side_selection();
+        let effects = press(&mut screen, KeyCode::Char('y'));
+        let [Effect::Copy { text, what }] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(what, "src/lib.rs:8 (old)-6");
+        assert_eq!(
+            text,
+            "src/lib.rs:8 (old)-6 (uncommitted changes)\n-    let old = 1;\n+    let new = 1;\n     let keep = 2;\n"
+        );
     }
 
     #[test]
