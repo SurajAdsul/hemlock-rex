@@ -1,5 +1,6 @@
 mod config;
 mod features;
+mod menu;
 mod paths;
 mod prompts;
 mod rex;
@@ -13,8 +14,9 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
+    /// With no command, a menu of features opens.
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -22,9 +24,8 @@ enum Cmd {
     /// Install, uninstall, or inspect HemLock's Rex plugin.
     #[command(subcommand)]
     Rex(rex::Cmd),
-    /// Use and manage the prompt library.
-    #[command(subcommand)]
-    Prompts(prompts::Cmd),
+    /// Pick a prompt to type at this pane's prompt, or manage the library.
+    Prompts(prompts::PromptsArgs),
     /// Show where HemLock's files are, check config.toml, or list keys.
     Config(config::cmd::ConfigArgs),
     /// Install the latest release the way HemLock was installed, then
@@ -41,14 +42,15 @@ fn main() -> ExitCode {
     let cli = Cli::from_arg_matches(&command.get_matches_mut())
         .unwrap_or_else(|e| e.format(&mut command).exit());
     let result = match cli.cmd {
-        Cmd::Version => {
+        None => menu::run().map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Version) => {
             print!("{}", command.render_version());
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Rex(cmd) => rex::run(cmd).map(|()| ExitCode::SUCCESS),
-        Cmd::Prompts(cmd) => prompts::run(cmd).map(|()| ExitCode::SUCCESS),
-        Cmd::Config(args) => config::cmd::run(args),
-        Cmd::Upgrade(args) => upgrade::run(args),
+        Some(Cmd::Rex(cmd)) => rex::run(cmd).map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Prompts(cmd)) => prompts::run(cmd).map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Config(args)) => config::cmd::run(args),
+        Some(Cmd::Upgrade(args)) => upgrade::run(args),
     };
     match result {
         Ok(code) => code,

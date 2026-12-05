@@ -280,6 +280,7 @@ mod tests {
         title: "Demo",
         lua: "",
         checks: &[],
+        menu: None,
         actions: &[
             ActionSpec {
                 name: "open",

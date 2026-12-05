@@ -29,7 +29,6 @@ pub struct Process {
     pub invoked_path: Option<PathBuf>,
 }
 
-/// The processes in a pane.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Processes {
     /// The shell at its prompt, or the command it runs.

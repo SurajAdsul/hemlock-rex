@@ -66,6 +66,29 @@ impl Target {
     }
 }
 
+impl Target {
+    /// The pane this process runs in, for a picker that types into the
+    /// shell waiting on it: that shell is the foreground's nearest
+    /// ancestor. zsh and fish read a bracketed paste from typeahead; other
+    /// shells get the text typed raw.
+    pub fn here(rex: &Rex, block: BlockId) -> Result<Target> {
+        let session = rex.session_of(&block)?;
+        let processes = rex.process(&session, &block)?;
+        let shell = processes.ancestors.into_iter().next().unwrap_or_default();
+        Ok(Target {
+            app: App::from_process(
+                shell.script.as_deref(),
+                shell.argv0.as_deref(),
+                Some(&shell.name),
+            ),
+            bracketed: matches!(shell.name.as_str(), "zsh" | "fish"),
+            cwd: std::env::current_dir().ok(),
+            session,
+            block,
+        })
+    }
+}
+
 fn join<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
     handle
         .join()

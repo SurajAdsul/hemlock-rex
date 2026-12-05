@@ -27,6 +27,8 @@ hemlock rex install
 
 This writes the plugin to `plugins/hemlock/` next to Rex's `init.lua`, adds one managed block to `init.lua`, and reloads Rex's config. Running it again replaces the block. To remove HemLock from Rex, run `hemlock rex uninstall`.
 
+It also links the short name `hl` to `hemlock`, in the folder where `PATH` finds `hemlock` (for Homebrew, `/opt/homebrew/bin`). If another program already owns `hl`, such as Homebrew's log viewer, HemLock leaves it alone and suggests `alias hl=hemlock`. Run `hl` on its own for a menu of HemLock's features.
+
 HemLock finds `init.lua` the way Rex does: `$REX_CONFIG`, then `$XDG_CONFIG_HOME/rex/init.lua`, then `~/.config/rex/init.lua`.
 
 ## Upgrade
@@ -118,6 +120,7 @@ Any other `{{name}}` is a field in a form that the picker shows before it pastes
 ### Commands
 
 ```sh
+hl prompts                        # pick a prompt here; it's typed at this pane's prompt
 hemlock prompts list [--json]     # list the library
 hemlock prompts new [<id>]        # create a prompt and open it in $EDITOR
 hemlock prompts edit <id>
@@ -171,7 +174,7 @@ Doctor checks the managed block in `init.lua`, the `hemlock` binary it runs, the
 
 A feature is one module, one row in a table, and one subcommand:
 
-1. Add `src/<feature>/mod.rs` with a `pub const FEATURE: Feature` that names its id, title, actions and default keys, `lua: include_str!("../../lua/<feature>.lua")`, and any `checks` that `hemlock rex doctor` runs while the feature is enabled.
+1. Add `src/<feature>/mod.rs` with a `pub const FEATURE: Feature` that names its id, title, actions and default keys, `lua: include_str!("../../lua/<feature>.lua")`, any `checks` that `hemlock rex doctor` runs while the feature is enabled, and a `menu` entry if bare `hl` should offer it.
 2. Write `lua/<feature>.lua`. Its `setup(opts)` receives `opts.bin` and `opts.actions`, a list of `{ name, action, key }`. Register each action with `rex.action` and bind its key when `key` isn't nil.
 3. Add `crate::<feature>::FEATURE` to `FEATURES` in `src/features.rs`.
 4. Add a variant to `Cmd` in `src/main.rs` for the feature's own commands.
@@ -184,7 +187,7 @@ A feature is one module, one row in a table, and one subcommand:
 cargo test
 cargo clippy --all-targets -- -D warnings
 sh scripts/check-rex-install.sh     # install into a throwaway Rex config, run `rex config check`, and break it for doctor
-python3 scripts/e2e-picker.py       # drive the picker in a throwaway Rex session
+python3 scripts/e2e-picker.py       # drive the picker, bare hl and hl prompts in a throwaway Rex session
 sh scripts/check-upgrade.sh         # hemlock upgrade against fake installs, with fake curl, brew and cargo
 ```
 

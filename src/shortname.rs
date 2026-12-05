@@ -106,9 +106,11 @@ pub fn link_on_path() {
         };
         let before = check(&dir);
         let after = ensure(&dir)?;
-        Ok((before != after || after != Status::Linked)
-            .then(|| describe(&dir, &after))
-            .flatten())
+        Ok(if before == Status::Linked {
+            None
+        } else {
+            describe(&dir, &after)
+        })
     });
     match outcome {
         Ok(Some(line)) => println!("{line}"),

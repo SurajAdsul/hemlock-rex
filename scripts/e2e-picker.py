@@ -244,6 +244,7 @@ def main():
         library_changes(session, bracketed)
 
         lua_toggle(session, bracketed)
+        in_pane(session)
     finally:
         rex("session.destroy", {"session_id": session})
     print("all passed" if not failures else f"{len(failures)} failed")
@@ -432,6 +433,58 @@ def lua_toggle(session, target):
     time.sleep(0.5)
     check("running the Lua action again closes it", second.returncode == 0 and not popup_blocks(session),
           second.stderr or popup_blocks(session))
+
+
+def wait_for(session, block, text, timeout=5.0):
+    """The pane's screen once it shows `text`, or the last screen seen."""
+    deadline = time.time() + timeout
+    while True:
+        shown = screen(session, block)
+        if text in shown or time.time() > deadline:
+            return shown
+        time.sleep(0.1)
+
+
+def in_pane(session):
+    """Bare hl opens the menu; Enter runs `hl prompts` in the same pane, whose
+    pick waits at zsh's prompt. Esc in `hl prompts` types nothing."""
+    hl_dir = os.path.join(TMP, "hl-bin")
+    os.makedirs(hl_dir)
+    os.symlink(BIN, os.path.join(hl_dir, "hl"))
+    zsh = ["/usr/bin/env", f"HEMLOCK_HOME={HOME}", f"PATH={hl_dir}:{PATH}", "PS1=e2e%# ",
+           "/bin/zsh", "-f", "-i"]
+    pane = rex("session.new_window", {"session_id": session, "layout": {"block": {
+        "flavor": SHELL, "label": "zsh", "options": {"shell": "none", "cwd": REPO, "command": zsh}}}})
+    pane = pane["block_ids"][0]
+    wait_for(session, pane, "e2e%")
+
+    rex("block.method", {"session_id": session, "block_id": pane, "method": "write", "args": {"data": "hl\r"}})
+    shown = wait_for(session, pane, "pick a prompt")
+    check("bare hl opens the feature menu", " HemLock " in shown and "Prompts" in shown, shown[:600])
+    press(session, pane, ENTER)
+    shown = wait_for(session, pane, "HemLock prompts")
+    check("enter in the menu runs the prompt picker in the same pane",
+          "HemLock prompts → shell" in shown, shown[:600])
+    typing(session, pane, "review")
+    press(session, pane, ENTER)
+    want = "e2e% Review the changes on branch e2e-branch in"
+    shown = wait_for(session, pane, want)
+    check("the chosen prompt waits at zsh's prompt", want in shown, shown[-600:])
+    fg = rex("block.method", {"session_id": session, "block_id": pane, "method": "process", "args": {}})
+    check("zsh is back in the foreground, the prompt not run",
+          fg["foreground"]["name"] == "zsh" and "command not found" not in shown, (fg["foreground"], shown[-400:]))
+    press(session, pane, ctrl("c"))
+    rex("block.method", {"session_id": session, "block_id": pane, "method": "write", "args": {"data": "clear\r"}})
+    time.sleep(0.3)
+
+    rex("block.method", {"session_id": session, "block_id": pane, "method": "write",
+                         "args": {"data": "hl prompts\r"}})
+    wait_for(session, pane, "HemLock prompts")
+    press(session, pane, ESC)
+    time.sleep(0.5)
+    shown = screen(session, pane)
+    last = [line for line in shown.splitlines() if line.strip()][-1]
+    check("esc in hl prompts leaves an empty prompt", last.strip() == "e2e%", shown[-400:])
 
 
 if __name__ == "__main__":

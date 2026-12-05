@@ -11,6 +11,15 @@ pub struct Feature {
     pub actions: &'static [ActionSpec],
     /// Extra `hemlock rex doctor` checks, run while the feature is enabled.
     pub checks: &'static [Check],
+    /// Its row in the menu bare `hl` opens; `None` keeps it out.
+    pub menu: Option<MenuEntry>,
+}
+
+pub struct MenuEntry {
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    /// What the menu runs this binary with.
+    pub args: &'static [&'static str],
 }
 
 pub struct ActionSpec {

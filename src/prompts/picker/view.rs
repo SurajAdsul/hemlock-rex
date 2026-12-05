@@ -83,7 +83,12 @@ pub fn draw_undelivered(frame: &mut Frame, undelivered: &Undelivered) {
     frame.render_widget(hint("any key closes"), footer);
 }
 
-fn hint(text: &str) -> Line<'static> {
+pub const SELECTED: Style = Style::new()
+    .bg(Color::DarkGray)
+    .fg(Color::White)
+    .add_modifier(Modifier::BOLD);
+
+pub fn hint(text: &str) -> Line<'static> {
     Line::from(text.to_owned()).fg(Color::DarkGray)
 }
 
@@ -153,12 +158,9 @@ fn browse(frame: &mut Frame, area: Rect, query: &str, selected: usize, cx: &Cont
             ListItem::new(Line::from(vec![slot, Span::raw(p.title.clone())]))
         })
         .collect();
-    let list = List::new(items).block(Block::bordered()).highlight_style(
-        Style::new()
-            .bg(Color::DarkGray)
-            .fg(Color::White)
-            .add_modifier(Modifier::BOLD),
-    );
+    let list = List::new(items)
+        .block(Block::bordered())
+        .highlight_style(SELECTED);
     let mut state = ListState::default().with_selected(current);
     frame.render_stateful_widget(list, list_area, &mut state);
 

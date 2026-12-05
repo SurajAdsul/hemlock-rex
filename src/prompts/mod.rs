@@ -7,14 +7,14 @@ pub mod store;
 pub mod template;
 pub mod vars;
 
-use crate::features::{ActionSpec, Feature};
+use crate::features::{ActionSpec, Feature, MenuEntry};
 use crate::paths::{Dirs, invoked_binary, invoked_name};
 use crate::rex::client::Rex;
 use crate::rex::doctor::{Check, Facts, Outcome, shell_quote};
 use crate::rex::ids::{BlockId, SessionId};
 use crate::rex::paste::{self, Target};
 use anyhow::{Context, Result, bail};
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use model::PromptId;
 use picker::state::{Context as PickerContext, Effect, choose};
 use serde::Serialize;
@@ -41,6 +41,11 @@ pub const FEATURE: Feature = Feature {
         name: "prompts-library",
         run: check_library,
     }],
+    menu: Some(MenuEntry {
+        title: "Prompts",
+        subtitle: "pick a prompt and type it at this pane's prompt",
+        args: &["prompts"],
+    }),
 };
 
 /// The library can be read and every prompt file in it parses. A file that
@@ -92,6 +97,15 @@ fn check_library(facts: &Facts) -> Outcome {
     }
 }
 
+#[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct PromptsArgs {
+    /// With no command, the picker opens in this pane and types the chosen
+    /// prompt at its prompt.
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
 #[derive(Subcommand)]
 pub enum Cmd {
     /// Run the picker popup for a pane (Rex's ⌘' action runs this).
@@ -134,8 +148,11 @@ pub enum Cmd {
     },
 }
 
-pub fn run(cmd: Cmd) -> Result<()> {
+pub fn run(args: PromptsArgs) -> Result<()> {
     let dirs = Dirs::from_env()?;
+    let Some(cmd) = args.cmd else {
+        return here();
+    };
     match cmd {
         Cmd::Pick {
             session,
@@ -179,6 +196,19 @@ pub fn run(cmd: Cmd) -> Result<()> {
             picker::run::show_undelivered(&undelivered)
         }
     }
+}
+
+/// The picker in this pane. The chosen prompt is written to the pane
+/// while the picker still holds the terminal, so it waits in the tty's
+/// input and the shell reads it at its next prompt.
+fn here() -> Result<()> {
+    let block: BlockId = std::env::var("REX_BLOCK")
+        .ok()
+        .and_then(|b| b.parse().ok())
+        .context("this isn't a Rex pane (REX_BLOCK isn't set); the picker types into the Rex pane it runs in")?;
+    let rex = Rex::locate()?;
+    let target = Target::here(&rex, block)?;
+    picker::run::pick(target, rex, None)
 }
 
 /// Pastes without the picker when nothing needs asking; otherwise opens
