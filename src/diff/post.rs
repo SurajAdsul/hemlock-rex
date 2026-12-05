@@ -76,24 +76,18 @@ impl Posts {
 
 fn anchor(target: &Target, head: &str) -> Anchor {
     match target {
-        Target::Line {
-            file,
-            side,
-            start,
-            end,
-            start_side,
-        } => {
-            let diff_side = |side: &Side| match side {
+        Target::Line { file, start, end } => {
+            let diff_side = |side| match side {
                 Side::Old => DiffSide::Old,
                 Side::New => DiffSide::New,
             };
             Anchor::Line {
                 commit: head.to_owned(),
                 path: file.clone(),
-                start_side: diff_side(start_side.as_ref().unwrap_or(side)),
-                start: *start,
-                side: diff_side(side),
-                end: *end,
+                start_side: diff_side(start.side),
+                start: start.no,
+                side: diff_side(end.side),
+                end: end.no,
             }
         }
         Target::File { file } => Anchor::File {

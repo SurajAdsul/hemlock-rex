@@ -17,13 +17,36 @@ pub enum Side {
     New,
 }
 
+/// A line of a file, numbered on one side of the diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineNo {
+    pub side: Side,
+    pub no: u32,
+}
+
 /// What a comment is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "on", rename_all = "lowercase")]
+#[serde(from = "TargetJson", into = "TargetJson")]
 pub enum Target {
-    /// Lines `start..=end` of a file, as GitHub counts them: `end` on
-    /// `side`, and `start` on `start_side` when that differs, for lines
-    /// from a removed one to an added one.
+    /// Lines `start..=end` of a file, as GitHub counts them; lines from a
+    /// removed one to an added one start on the old side and end on the
+    /// new.
+    Line {
+        file: String,
+        start: LineNo,
+        end: LineNo,
+    },
+    /// A note on a whole file.
+    File { file: String },
+    /// A note on the whole change.
+    Change,
+}
+
+/// `Target` as saved and as `hl comments --json` prints it: `end` on
+/// `side`, and `start` on `start_side` when that differs.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "on", rename_all = "lowercase")]
+enum TargetJson {
     Line {
         file: String,
         side: Side,
@@ -32,10 +55,62 @@ pub enum Target {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start_side: Option<Side>,
     },
-    /// A note on a whole file.
-    File { file: String },
-    /// A note on the whole change.
+    File {
+        file: String,
+    },
     Change,
+}
+
+impl From<TargetJson> for Target {
+    fn from(json: TargetJson) -> Target {
+        match json {
+            TargetJson::Line {
+                file,
+                side,
+                start,
+                end,
+                start_side,
+            } => Target::Line {
+                file,
+                start: LineNo {
+                    side: start_side.unwrap_or(side),
+                    no: start,
+                },
+                end: LineNo { side, no: end },
+            },
+            TargetJson::File { file } => Target::File { file },
+            TargetJson::Change => Target::Change,
+        }
+    }
+}
+
+impl From<Target> for TargetJson {
+    fn from(target: Target) -> TargetJson {
+        match target {
+            Target::Line { file, start, end } => TargetJson::Line {
+                file,
+                side: end.side,
+                start: start.no,
+                end: end.no,
+                start_side: (start.side != end.side).then_some(start.side),
+            },
+            Target::File { file } => TargetJson::File { file },
+            Target::Change => TargetJson::Change,
+        }
+    }
+}
+
+/// `app.rs:12-14`, `app.rs:12 (old)` or, from a removed line to an added
+/// one, `app.rs:12 (old)-15`.
+pub fn place(file: &str, start: LineNo, end: LineNo) -> String {
+    let old = |line: LineNo| if line.side == Side::Old { " (old)" } else { "" };
+    if start == end {
+        format!("{file}:{}{}", start.no, old(end))
+    } else if start.side == end.side {
+        format!("{file}:{}-{}{}", start.no, end.no, old(end))
+    } else {
+        format!("{file}:{}{}-{}{}", start.no, old(start), end.no, old(end))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,20 +193,7 @@ impl Comment {
     /// `app.rs:12-14`, `app.rs` or `whole change`.
     pub fn place(&self) -> String {
         match &self.target {
-            Target::Line {
-                file,
-                side,
-                start,
-                end,
-                start_side,
-            } => {
-                let old = |side: &Side| if *side == Side::Old { " (old)" } else { "" };
-                match start_side {
-                    Some(first) => format!("{file}:{start}{}-{end}{}", old(first), old(side)),
-                    None if start == end => format!("{file}:{start}{}", old(side)),
-                    None => format!("{file}:{start}-{end}{}", old(side)),
-                }
-            }
+            Target::Line { file, start, end } => place(file, *start, *end),
             Target::File { file } => file.clone(),
             Target::Change => "whole change".to_owned(),
         }
@@ -165,28 +227,32 @@ impl Review {
     }
 
     /// Saves this review merged with what's saved now, and takes in what
-    /// another viewer saved since.
+    /// another viewer saved since. Until the write lands, what was just
+    /// read counts as synced, so a failed save keeps every change of this
+    /// viewer's for the next one.
     pub fn save(&mut self, state: &Path) -> Result<()> {
         let saved = Review::load(state, &self.key)?;
-        let base = std::mem::take(&mut self.synced);
+        let base = std::mem::replace(&mut self.synced, saved.synced);
         let comments = std::mem::take(&mut self.comments);
         self.comments = merge(&base.comments, by_id(comments), by_id(saved.comments))
             .into_values()
             .collect();
         self.viewed = merge(&base.viewed, std::mem::take(&mut self.viewed), saved.viewed);
-        self.synced = Synced::of(self);
         let file = path(state, &self.key);
         if self.comments.is_empty() && self.viewed.is_empty() {
-            return match std::fs::remove_file(&file) {
+            match std::fs::remove_file(&file) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    Err(e).with_context(|| format!("removing {}", file.display()))
+                    return Err(e).with_context(|| format!("removing {}", file.display()));
                 }
-                _ => Ok(()),
-            };
+                _ => {}
+            }
+        } else {
+            let mut json = serde_json::to_vec_pretty(self)?;
+            json.push(b'\n');
+            write_atomic(&file, &json)?;
         }
-        let mut json = serde_json::to_vec_pretty(self)?;
-        json.push(b'\n');
-        write_atomic(&file, &json)
+        self.synced = Synced::of(self);
+        Ok(())
     }
 
     /// Adds a comment and returns its id: the time in milliseconds, so
@@ -283,10 +349,14 @@ mod tests {
         assert!(review.comments.is_empty());
         let line = Target::Line {
             file: "app.rs".into(),
-            side: Side::New,
-            start: 12,
-            end: 14,
-            start_side: None,
+            start: LineNo {
+                side: Side::New,
+                no: 12,
+            },
+            end: LineNo {
+                side: Side::New,
+                no: 14,
+            },
         };
         let id = review.add(line, "why 5?".into(), at("2026-12-06T10:00:00Z"));
         let change = review.add(
@@ -318,6 +388,28 @@ mod tests {
             (json["start"].as_u64(), json["end"].as_u64()),
             (Some(12), Some(14))
         );
+    }
+
+    #[test]
+    fn lines_from_a_removed_one_to_an_added_one_save_with_the_start_side() {
+        let target = Target::Line {
+            file: "app.rs".into(),
+            start: LineNo {
+                side: Side::Old,
+                no: 8,
+            },
+            end: LineNo {
+                side: Side::New,
+                no: 6,
+            },
+        };
+        let json = serde_json::to_value(&target).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"on": "line", "file": "app.rs", "side": "new",
+                               "start": 8, "end": 6, "start_side": "old"})
+        );
+        assert_eq!(serde_json::from_value::<Target>(json).unwrap(), target);
     }
 
     #[test]
@@ -357,6 +449,50 @@ mod tests {
         assert!(!review.is_viewed("a.rs", 2));
         assert!(!review.toggle_viewed("a.rs", 1));
         assert!(!review.is_viewed("a.rs", 1));
+    }
+
+    /// Makes the comments folder read-only, so a save there fails, as on
+    /// a full disk, until the returned guard drops.
+    fn unwritable(state: &Path) -> impl Drop {
+        use std::os::unix::fs::PermissionsExt;
+        struct Writable(PathBuf);
+        impl Drop for Writable {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+        let dir = dir(state);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        Writable(dir)
+    }
+
+    #[test]
+    fn a_comment_whose_save_failed_is_kept_by_the_next_save() {
+        let state = tempfile::tempdir().unwrap();
+        let mut review = Review::load(state.path(), "k").unwrap();
+        let id = review.add(Target::Change, "x".into(), at("2026-12-06T10:00:00Z"));
+        {
+            let _guard = unwritable(state.path());
+            assert!(review.save(state.path()).is_err());
+        }
+        review.save(state.path()).unwrap();
+        assert!(Review::load(state.path(), "k").unwrap().get(id).is_some());
+    }
+
+    #[test]
+    fn a_delete_whose_save_failed_stays_deleted_after_the_next_save() {
+        let state = tempfile::tempdir().unwrap();
+        let mut review = Review::load(state.path(), "k").unwrap();
+        let id = review.add(Target::Change, "x".into(), at("2026-12-06T10:00:00Z"));
+        review.save(state.path()).unwrap();
+        review.delete(id);
+        {
+            let _guard = unwritable(state.path());
+            assert!(review.save(state.path()).is_err());
+        }
+        review.save(state.path()).unwrap();
+        assert!(Review::load(state.path(), "k").unwrap().get(id).is_none());
     }
 
     #[test]

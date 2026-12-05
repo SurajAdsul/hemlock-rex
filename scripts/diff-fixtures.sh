@@ -11,6 +11,8 @@ mkdir -p "$out"
 cd "$tmp"
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# A hook or `git rebase --exec` exports these naming the real repo.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 git init -q -b main
 git config user.email fixtures@example.com
 git config user.name fixtures
