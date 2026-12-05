@@ -86,7 +86,8 @@ LIB = ("use std::fmt;\n\nstruct Tints {\n    removed: u8,\n}\n\nimpl Tints {\n  
        + "".join(f"        let v{i} = {i};\n" for i in range(30))
        + "        let retries = 3;\n        Tints { removed: 0 }\n    }\n}\n")
 
-# A fake agent: reports claude-code idle to Rex (OSC 7501) and logs stdin.
+# A fake agent, saved as `claude` so its process names the CLI as the real
+# one does: reports claude-code idle to Rex (OSC 7501) and logs stdin.
 FAKE_AGENT = r'''
 import os, select, sys, tty
 log = sys.argv[1]
@@ -139,7 +140,7 @@ def setup():
     git("add", "-A", cwd=STRUCT)
     git("commit", "-qm", "init", cwd=STRUCT)
     write(os.path.join(STRUCT, "src/lib.rs"), LIB.replace("retries = 3", "retries = 5"))
-    write(os.path.join(TMP, "fake_agent.py"), FAKE_AGENT)
+    write(os.path.join(TMP, "claude"), FAKE_AGENT)
 
 
 def rex(method, args):
@@ -394,7 +395,7 @@ def structure_and_ask(session):
                                       "side": "after", "focus": False, "layout": {"block": {
                                           "flavor": SHELL, "label": "fake-claude", "options": {
                                               "cwd": STRUCT,
-                                              "command": [sys.executable, os.path.join(TMP, "fake_agent.py"),
+                                              "command": [sys.executable, os.path.join(TMP, "claude"),
                                                           AGENT_LOG]}}}})["block_ids"][0]
     wait_for(session, agent, lambda s: "fake claude ready" in s)
     rex("session.focus_block", {"session_id": session, "block_id": pane})

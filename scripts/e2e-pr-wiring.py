@@ -17,7 +17,8 @@ the Code tab, send to agent, and posting comments.
   `hl diff` on sandbox #7 show up in `gh api .../pulls/7/comments` at
   their lines, then are deleted again so #7 keeps its two threads.
 
-A fake agent is a small Python program that reports a status to Rex with
+A fake agent is a small Python program, saved as `claude` so its process
+names the CLI as the real one does, that reports a status to Rex with
 OSC 7501 (app=claude-code) and logs every byte it reads; no real agent
 runs. HEMLOCK_HOME is a temp dir under /tmp, and fake pbcopy and open come
 first on PATH, so the config, state, clipboard and browser are never
@@ -51,7 +52,7 @@ HOME = os.path.join(TMP, "h")
 FAKEBIN = os.path.join(TMP, "bin")
 HLBIN = os.path.join(TMP, "hl-bin")
 AGENTS = os.path.join(TMP, "agents")
-FAKE_AGENT = os.path.join(AGENTS, "fake_agent.py")
+FAKE_AGENT = os.path.join(AGENTS, "claude")
 CLONE = os.path.join(TMP, "sandbox")
 PATH = f"{FAKEBIN}:{HLBIN}:{os.environ['PATH']}"
 GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
