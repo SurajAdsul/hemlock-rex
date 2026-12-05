@@ -64,8 +64,11 @@ fn choose(placement: Placement, foreground: &Process, switch: impl FnOnce() -> b
     decide(placement, pane)
 }
 
+/// A shell at its prompt. Rex names a shell running a script (`bash
+/// ./deploy.sh`) after the shell, with the script set: that one is busy,
+/// and could be reading an answer.
 fn is_shell(process: &Process) -> bool {
-    crate::agent::clis::is_shell(&process.name)
+    crate::agent::clis::is_shell(&process.name) && process.script.is_none()
 }
 
 fn is_hemlock(process: &Process) -> bool {
@@ -110,6 +113,13 @@ pub fn run(
     match place {
         Place::Switched => rex.focus_block(&session, &block),
         Place::Type => {
+            // The shell may have started a command since; then split.
+            let now = rex.process(&session, &block)?.foreground;
+            if !now.as_ref().is_some_and(is_shell) {
+                return rex
+                    .new_split(&session, &block, Split::Right, layout(), true)
+                    .map(drop);
+            }
             // ctrl+u first, so anything half typed at the prompt doesn't
             // run glued to the command; zsh keeps it for ctrl+y.
             let typed = typed_command(&bin, &args);
@@ -224,6 +234,15 @@ mod tests {
             ..Process::default()
         };
         assert!(is_shell(&named("zsh")) && is_shell(&named("bash")) && is_shell(&named("fish")));
+        let script = Process {
+            script: Some("./deploy.sh".into()),
+            ..named("bash")
+        };
+        assert!(!is_shell(&script));
+        assert_eq!(
+            choose(Placement::Smart, &script, || false),
+            Place::SplitRight
+        );
         assert!(!is_shell(&named("sleep")) && !is_shell(&named("claude")));
         assert!(is_hemlock(&named("hemlock")) && !is_hemlock(&named("zsh")));
     }
