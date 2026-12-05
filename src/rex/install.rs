@@ -340,7 +340,10 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         files.sort();
-        assert_eq!(files, ["init.lua", "prompts.lua", "pulls.lua"]);
+        assert_eq!(
+            files,
+            ["agents.lua", "init.lua", "prompts.lua", "pulls.lua"]
+        );
 
         uninstall(&init).unwrap();
         uninstall(&init).unwrap();

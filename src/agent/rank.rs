@@ -57,34 +57,24 @@ impl Candidate {
         }
     }
 
-    /// `tab 2`, or `tab 1 of api` for another session's pane.
-    pub fn whereabouts(&self) -> String {
-        match self.place {
-            Place::OtherSession => format!("tab {} of {}", self.pane.tab, self.pane.session_label),
-            _ => format!("tab {}", self.pane.tab),
+    /// The pane as delivery and the confirmation line name it.
+    pub fn target(&self) -> Target {
+        Target {
+            pane: self.pane.clone(),
+            name: self.cli.name.to_owned(),
+            whereabouts: match self.place {
+                Place::OtherSession => {
+                    format!("tab {} of {}", self.pane.tab, self.pane.session_label)
+                }
+                _ => format!("tab {}", self.pane.tab),
+            },
+            dir: self.dir.clone(),
         }
-    }
-
-    /// `claude · tab 2 · web (feature-x)`.
-    pub fn describe(&self) -> String {
-        let mut parts = vec![self.cli.name.to_owned(), self.whereabouts()];
-        parts.extend(self.dir.clone());
-        parts.join(" · ")
     }
 
     /// `claude in tab 2 is waiting for your answer`, for a blocked pane.
     pub fn waiting_line(&self) -> Option<String> {
-        let what = match self.waiting()? {
-            Wait::Question => "waiting for your answer",
-            Wait::Permission => "waiting for your permission",
-            Wait::Auth => "waiting for you to sign in",
-            Wait::Unknown => "waiting on you",
-        };
-        Some(format!(
-            "{} in {} is {what}",
-            self.cli.name,
-            self.whereabouts()
-        ))
+        Some(self.target().waiting_line(self.waiting()?))
     }
 
     fn readiness(&self) -> Readiness {
@@ -93,6 +83,36 @@ impl Candidate {
             Some(ProgramState::Blocked(_)) => Readiness::Blocked,
             _ => Readiness::Busy,
         }
+    }
+}
+
+/// A pane text can go to: a ranked candidate, or the pinned pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub pane: Pane,
+    /// The agent CLI, or the pinned pane's program.
+    pub name: String,
+    /// `tab 2`, or `tab 1 of api` for another session's pane.
+    pub whereabouts: String,
+    pub dir: Option<String>,
+}
+
+impl Target {
+    /// `claude · tab 2 · web (feature-x)`.
+    pub fn describe(&self) -> String {
+        let mut parts = vec![self.name.clone(), self.whereabouts.clone()];
+        parts.extend(self.dir.clone());
+        parts.join(" · ")
+    }
+
+    pub fn waiting_line(&self, wait: Wait) -> String {
+        let what = match wait {
+            Wait::Question => "waiting for your answer",
+            Wait::Permission => "waiting for your permission",
+            Wait::Auth => "waiting for you to sign in",
+            Wait::Unknown => "waiting on you",
+        };
+        format!("{} in {} is {what}", self.name, self.whereabouts)
     }
 }
 
@@ -122,6 +142,11 @@ pub enum Route {
 pub enum Why {
     /// The chosen CLI has no pane and HemLock can't start it.
     CantStart(&'static Cli),
+    NotInRex,
+    /// No CLI is chosen and none could be asked for.
+    NoCliChosen,
+    NoCliInstalled,
+    StartFailed(String),
 }
 
 impl std::fmt::Display for Why {
@@ -132,6 +157,14 @@ impl std::fmt::Display for Why {
                 "no {0} pane is open, and HemLock can't start {0}; open it first",
                 cli.name
             ),
+            Why::NotInRex => f.write_str("this isn't running in Rex, so there's no agent pane"),
+            Why::NoCliChosen => f.write_str(
+                "no agent pane is open and no agent CLI is chosen; choose one with `hl agents`",
+            ),
+            Why::NoCliInstalled => f.write_str(
+                "no agent pane is open, and no agent CLI HemLock can start is installed",
+            ),
+            Why::StartFailed(err) => write!(f, "couldn't start an agent: {err}"),
         }
     }
 }
@@ -484,13 +517,16 @@ mod tests {
         let mut c = cand("x", SameRepo, Place::SameSession, Blocked(Wait::Question));
         c.pane.tab = 2;
         c.dir = Some("web (feature-x)".into());
-        assert_eq!(c.describe(), "claude · tab 2 · web (feature-x)");
+        assert_eq!(c.target().describe(), "claude · tab 2 · web (feature-x)");
         assert_eq!(
             c.waiting_line().unwrap(),
             "claude in tab 2 is waiting for your answer"
         );
         c.place = Place::OtherSession;
-        assert_eq!(c.describe(), "claude · tab 2 of work · web (feature-x)");
+        assert_eq!(
+            c.target().describe(),
+            "claude · tab 2 of work · web (feature-x)"
+        );
         c.state = Some(Idle);
         assert_eq!(c.waiting_line(), None);
     }

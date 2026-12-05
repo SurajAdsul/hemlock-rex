@@ -35,6 +35,12 @@ enum Cmd {
     Pr(pulls::PrArgs),
     /// Pick a prompt to type at this pane's prompt, or manage the library.
     Prompts(prompts::PromptsArgs),
+    /// Ask the best agent pane about the text on stdin.
+    Ask(agent::AskArgs),
+    /// Send a file or stdin to the best agent pane.
+    Send(agent::SendArgs),
+    /// Choose the agent CLI that receives sends and asks.
+    Agents(agent::AgentsArgs),
     /// Show where HemLock's files are, check config.toml, or list keys.
     Config(config::cmd::ConfigArgs),
     /// Install the latest release the way HemLock was installed, then
@@ -59,6 +65,9 @@ fn main() -> ExitCode {
         Some(Cmd::Rex(cmd)) => rex::run(cmd).map(|()| ExitCode::SUCCESS),
         Some(Cmd::Pr(args)) => pulls::run(args, viewer_open).map(|()| ExitCode::SUCCESS),
         Some(Cmd::Prompts(cmd)) => prompts::run(cmd).map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Ask(args)) => agent::ask(args),
+        Some(Cmd::Send(args)) => agent::send(args),
+        Some(Cmd::Agents(args)) => agent::agents(args).map(|()| ExitCode::SUCCESS),
         Some(Cmd::Config(args)) => config::cmd::run(args),
         Some(Cmd::Upgrade(args)) => upgrade::run(args),
     };

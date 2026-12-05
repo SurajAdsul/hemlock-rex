@@ -28,7 +28,11 @@ pub struct ActionSpec {
     pub default_key: Option<&'static str>,
 }
 
-pub const FEATURES: &[Feature] = &[crate::pulls::FEATURE, crate::prompts::FEATURE];
+pub const FEATURES: &[Feature] = &[
+    crate::pulls::FEATURE,
+    crate::prompts::FEATURE,
+    crate::agent::FEATURE,
+];
 
 impl Feature {
     pub fn action_name(&self, action: &ActionSpec) -> String {

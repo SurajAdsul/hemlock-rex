@@ -412,6 +412,7 @@ mod tests {
                         "hemlock_pulls_open",
                         "hemlock_prompts_open",
                         "hemlock_prompts_paste",
+                        "hemlock_agents_choose",
                     ]
                     .map(String::from)
                     .to_vec(),

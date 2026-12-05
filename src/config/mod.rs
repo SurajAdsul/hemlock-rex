@@ -10,6 +10,9 @@
 //! order = "needs-you"     # or "updated"
 //! open = "smart"          # or "popup", "tab", "split"
 //! hide = []               # send-to-agent actions to leave out of the menu
+//!
+//! [agents]
+//! cli = "claude"          # only this CLI's panes receive sends; unset: any
 //! ```
 
 pub mod cmd;
@@ -27,6 +30,15 @@ pub struct Config {
     pub features: BTreeMap<String, FeatureConfig>,
     #[serde(default)]
     pub pulls: PullsConfig,
+    #[serde(default)]
+    pub agents: AgentsConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentsConfig {
+    /// The agent CLI that receives sends; overrides `hl agents --set`.
+    pub cli: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

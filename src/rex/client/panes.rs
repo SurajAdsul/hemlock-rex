@@ -16,6 +16,7 @@ use std::path::PathBuf;
 /// One process in a pane, as the terminal's `process` method reports it.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Process {
+    pub pid: Option<u32>,
     /// The executable's file name, such as `zsh`.
     pub name: String,
     /// As the process shows it now, such as `-zsh` for a login shell.
@@ -75,6 +76,9 @@ pub struct ProgramStatus {
     pub state: ProgramState,
     pub updated_at: jiff::Timestamp,
     pub msg: Option<String>,
+    /// The process that reported it. Rex keeps a status after its program
+    /// exits, so it's current only while this pid runs in the pane.
+    pub owner: Option<u32>,
 }
 
 /// The states Rex keeps for a program (OSC 7501).
@@ -126,6 +130,12 @@ struct StatusRecord {
     effective_app: Option<String>,
     msg: Option<String>,
     updated_at: String,
+    owner: Option<Owner>,
+}
+
+#[derive(Deserialize)]
+struct Owner {
+    pid: Option<u32>,
 }
 
 impl TryFrom<StatusRecord> for ProgramStatus {
@@ -140,6 +150,7 @@ impl TryFrom<StatusRecord> for ProgramStatus {
                 .parse()
                 .with_context(|| format!("reading the status time {:?}", r.updated_at))?,
             msg: r.msg,
+            owner: r.owner.and_then(|o| o.pid),
         })
     }
 }
@@ -351,6 +362,7 @@ mod tests {
             "2026-12-05T17:40:30.499755Z".parse().unwrap()
         );
         assert_eq!(status.msg, None);
+        assert_eq!(status.owner, Some(38122));
     }
 
     #[test]
@@ -403,7 +415,7 @@ mod tests {
     fn reads_foreground_child_and_ancestors() {
         let p: Processes = serde_json::from_value(fixture("process")).unwrap();
         let fg = p.foreground.unwrap();
-        assert_eq!(fg.name, "Python");
+        assert_eq!((fg.pid, fg.name.as_str()), (Some(58613), "Python"));
         assert_eq!(fg.script.as_deref(), Some("/Users/me/work/sleeper.py"));
         assert_eq!(fg.cwd, Some(PathBuf::from("/Users/me/work")));
         assert!(fg.invoked_path.is_some() && fg.path.is_some());
