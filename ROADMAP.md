@@ -90,9 +90,9 @@ Built on branch `upgrade-config`. `path` also shows Rex's `init.lua` and the plu
 
 ### 8. Choose agent pane
 
-**What:** pick which running agent pane (or which agent CLI, when none is running) receives HemLock's sends, with "any agent pane: the most recent one in this tab" as the default. Used by send output to agent and the agent inbox.
+**What:** `hemlock agents` picks which agent CLI receives HemLock's sends; the default is "any agent pane": the focused one, then one in the same tab, then any in this session. When the chosen CLI has no pane open, HemLock starts it in a split beside, already asked. `HEMLOCK_AGENT_PANE` pins one pane. Copies leaf's routing (`src/agent.rs`); full rule in `docs/pull-requests.md` decision 9. Used by send output to agent, the PR actions and ask the agent.
 
-**Pieces:** `program_status` and `process` per pane (probed), Rex's palette picker (`rex.ui.pick`, below). **Size:** small.
+**Pieces:** `session.list_blocks`, `process` per pane for detection (probed), `program_status.updated_at` for ordering, `new_split` to start an agent, Rex's palette picker (`rex.ui.pick`, below). **Size:** small.
 
 ### 9. `hemlock agent setup`
 
