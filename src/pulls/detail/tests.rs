@@ -327,9 +327,32 @@ fn draft_close_and_rerun_confirm_first() {
     press(&mut d, "r");
     let run = d.checks.value.as_ref().unwrap()[0].run.unwrap();
     assert!(
-        matches!(&d.mode, Mode::Confirm { question, .. } if question == "Re-run the failed jobs of Lint?")
+        matches!(&d.mode, Mode::Confirm { question, .. } if question == "Re-run the failed jobs of Lint on 0a4c026?")
     );
-    assert_eq!(acts(&press(&mut d, "\r")), [Action::RerunFailed { run }]);
+    assert_eq!(
+        acts(&press(&mut d, "\r")),
+        [Action::RerunFailed {
+            run,
+            head: HEAD.into()
+        }]
+    );
+}
+
+#[test]
+fn rerun_refuses_checks_from_another_commit_than_the_head() {
+    let mut d = pr();
+    if let Some(groups) = d.checks.value.as_mut() {
+        for group in groups {
+            group.commit = "1234567890abcdef1234567890abcdef12345678".into();
+        }
+    }
+    press(&mut d, "4");
+    let effects = press(&mut d, "r");
+    assert!(
+        matches!(effects.as_slice(), [Effect::Say(s)] if s == "Lint ran on 1234567, not the PR's head 0a4c026; press R to reload first"),
+        "{effects:?}"
+    );
+    assert!(matches!(d.mode, Mode::Browse));
 }
 
 #[test]
@@ -482,6 +505,7 @@ fn statuses_without_a_log_say_where_to_look() {
             CheckGroup {
                 name: "Statuses".into(),
                 run: None,
+                commit: HEAD.into(),
                 jobs: vec![CheckJob {
                     id: None,
                     name: "ci/external".into(),

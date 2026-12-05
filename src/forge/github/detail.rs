@@ -613,6 +613,10 @@ pub fn checks(data: &Value) -> Result<Vec<CheckGroup>> {
     else {
         return Ok(Vec::new());
     };
+    let oid = commit
+        .get("oid")
+        .and_then(Value::as_str)
+        .context("the head commit has no id")?;
     let suites: Vec<RawSuite> = match commit.pointer("/checkSuites/nodes") {
         Some(nodes) => Deserialize::deserialize(nodes)?,
         None => Vec::new(),
@@ -651,7 +655,12 @@ pub fn checks(data: &Value) -> Result<Vec<CheckGroup>> {
                         .collect(),
                 })
                 .collect();
-            CheckGroup { name, run, jobs }
+            CheckGroup {
+                name,
+                run,
+                commit: oid.to_owned(),
+                jobs,
+            }
         })
         .collect();
     let contexts: Vec<RawContext> = match commit.pointer("/status/contexts") {
@@ -662,6 +671,7 @@ pub fn checks(data: &Value) -> Result<Vec<CheckGroup>> {
         groups.push(CheckGroup {
             name: "Statuses".to_owned(),
             run: None,
+            commit: oid.to_owned(),
             jobs: contexts
                 .into_iter()
                 .map(|c| CheckJob {

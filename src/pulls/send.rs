@@ -430,11 +430,13 @@ mod tests {
                 CheckGroup {
                     name: "Other app".into(),
                     run: None,
+                    commit: "c0ffee".into(),
                     jobs: vec![job(1, Outcome::Failed)],
                 },
                 CheckGroup {
                     name: "ci".into(),
                     run: Some(9),
+                    commit: "c0ffee".into(),
                     jobs: vec![job(2, Outcome::Passed), job(3, Outcome::Failed)],
                 },
             ],

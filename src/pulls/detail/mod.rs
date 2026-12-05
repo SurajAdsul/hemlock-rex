@@ -457,7 +457,10 @@ impl Detail {
                 vec![]
             }
             (DetailKind::Issue(_), 'x') => self.confirm(format!("Reopen {n}?"), Action::Reopen),
-            (DetailKind::Pr(pr), 'r') if self.tab == Tab::Checks => self.rerun(pr.state),
+            (DetailKind::Pr(pr), 'r') if self.tab == Tab::Checks => {
+                let (state, head) = (pr.state, pr.head_oid.clone());
+                self.rerun(state, &head)
+            }
             (DetailKind::Pr(pr), 'r') => match (pr.state, pr.draft) {
                 (PrState::Open, true) => self.confirm(
                     format!("Mark {n} ready for review?"),
@@ -484,9 +487,9 @@ impl Detail {
         }
     }
 
-    /// Re-runs the failed jobs of the picked job's workflow run, or of the
-    /// only run that failed.
-    fn rerun(&mut self, state: PrState) -> Vec<Effect> {
+    /// Re-runs the failed jobs of the picked job's workflow run, if it ran
+    /// on `head`, the PR's head commit.
+    fn rerun(&mut self, state: PrState, head: &str) -> Vec<Effect> {
         if state != PrState::Open {
             return say(format!("{} is {}", self.number(), pr_state_word(state)));
         }
@@ -505,26 +508,37 @@ impl Detail {
                 "{name} isn't a GitHub Actions run, so it can't be re-run here"
             ));
         };
-        let failed = self
+        let Some(group) = self
             .checks
             .value
             .iter()
             .flatten()
             .find(|g| g.run == Some(run))
-            .is_some_and(|g| {
-                g.jobs.iter().any(|j| {
-                    matches!(
-                        j.outcome,
-                        forge::Outcome::Failed | forge::Outcome::Cancelled
-                    )
-                })
-            });
+        else {
+            return say(format!(
+                "{name} isn't on the PR's head; press R to reload first"
+            ));
+        };
+        if group.commit != head {
+            return say(format!(
+                "{name} ran on {}, not the PR's head {}; press R to reload first",
+                short(&group.commit),
+                short(head)
+            ));
+        }
+        let commit = group.commit.clone();
+        let failed = group.jobs.iter().any(|j| {
+            matches!(
+                j.outcome,
+                forge::Outcome::Failed | forge::Outcome::Cancelled
+            )
+        });
         if !failed {
             return say(format!("Nothing failed in {name}"));
         }
         self.confirm(
-            format!("Re-run the failed jobs of {name}?"),
-            Action::RerunFailed { run },
+            format!("Re-run the failed jobs of {name} on {}?", short(&commit)),
+            Action::RerunFailed { run, head: commit },
         )
     }
 
@@ -753,6 +767,11 @@ fn say(text: String) -> Vec<Effect> {
 
 fn warn(text: String) -> Vec<Effect> {
     vec![Effect::Warn(text)]
+}
+
+/// A commit's id as GitHub abbreviates it.
+fn short(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
 }
 
 fn pr_state_word(state: PrState) -> &'static str {

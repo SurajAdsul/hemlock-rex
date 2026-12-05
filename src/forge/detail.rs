@@ -157,6 +157,8 @@ pub struct CheckGroup {
     /// The GitHub Actions run, which can be re-run; `None` for statuses
     /// and other apps' checks.
     pub run: Option<u64>,
+    /// The full id of the commit it ran on.
+    pub commit: String,
     pub jobs: Vec<CheckJob>,
 }
 
@@ -258,9 +260,11 @@ pub enum Action {
     CloseIssue(CloseReason),
     /// Reopens a PR or an issue.
     Reopen,
-    /// Re-runs a workflow run's failed jobs.
+    /// Re-runs a workflow run's failed jobs. Refused unless `head`, the
+    /// commit the run is on, is still the PR's head.
     RerunFailed {
         run: u64,
+        head: String,
     },
 }
 

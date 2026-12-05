@@ -176,6 +176,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       commits(last: 1) { nodes { commit {
+        oid
         checkSuites(first: 50) { nodes {
           app { name }
           workflowRun { databaseId workflow { name } }

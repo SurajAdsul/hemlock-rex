@@ -157,11 +157,20 @@ impl Forge for GitHub {
                 &format!("repos/{repo}/issues/{n}"),
                 json!({ "state": "open" }),
             ),
-            Action::RerunFailed { run } => self.rest(
-                "POST",
-                &format!("repos/{repo}/actions/runs/{run}/rerun-failed-jobs"),
-                json!({}),
-            ),
+            Action::RerunFailed { run, head } => {
+                // The re-run API names only the run, so check the head first.
+                let pr = self
+                    .gh
+                    .rest("GET", &format!("repos/{repo}/pulls/{n}"), None)?;
+                if pr.pointer("/head/sha").and_then(Value::as_str) != Some(head) {
+                    return Err(ForgeError::HeadMoved);
+                }
+                self.rest(
+                    "POST",
+                    &format!("repos/{repo}/actions/runs/{run}/rerun-failed-jobs"),
+                    json!({}),
+                )
+            }
         }
     }
 }
@@ -893,18 +902,6 @@ mod tests {
                 vec!["api", "-X", "PATCH", "repos/o/r/issues/7", "--input", "-"],
                 json!({"state": "open"}),
             ),
-            (
-                Action::RerunFailed { run: 42 },
-                vec![
-                    "api",
-                    "-X",
-                    "POST",
-                    "repos/o/r/actions/runs/42/rerun-failed-jobs",
-                    "--input",
-                    "-",
-                ],
-                json!({}),
-            ),
         ];
         for (action, args, body) in cases {
             let (github, replay) = replay(Replay::ok("{}"));
@@ -943,6 +940,38 @@ mod tests {
             sent["variables"],
             json!({"thread": "PRRT_1", "body": "done"})
         );
+    }
+
+    /// The re-run API names only the run, so the PR's head is checked
+    /// first: a run on an older commit isn't re-run.
+    #[test]
+    fn a_rerun_goes_only_to_a_run_on_the_prs_head() {
+        let pr = ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number: 7,
+        };
+        let rerun = Action::RerunFailed {
+            run: 42,
+            head: "abc".into(),
+        };
+        let (github, sent) = replay(Replay::ok(r#"{"head":{"sha":"abc"}}"#));
+        github.act(&pr, &rerun).unwrap();
+        let args = sent.args.lock().unwrap();
+        assert_eq!(args[0], ["api", "-X", "GET", "repos/o/r/pulls/7"]);
+        assert_eq!(
+            args[1],
+            [
+                "api",
+                "-X",
+                "POST",
+                "repos/o/r/actions/runs/42/rerun-failed-jobs",
+                "--input",
+                "-"
+            ]
+        );
+        let (github, sent) = replay(Replay::ok(r#"{"head":{"sha":"def"}}"#));
+        assert_eq!(github.act(&pr, &rerun), Err(ForgeError::HeadMoved));
+        assert_eq!(sent.args.lock().unwrap().len(), 1, "nothing re-run");
     }
 
     /// Recorded from the sandbox repo: approving your own PR.
