@@ -1,0 +1,450 @@
+{
+  "exit": 1,
+  "reply": {
+    "data": {
+      "assigned": {
+        "nodes": []
+      },
+      "authored": {
+        "nodes": [
+          {
+            "additions": 3806,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "BagToad"
+            },
+            "baseRefName": "bagtoad/ma-06-explain-and-docs",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 128,
+            "headRefName": "bagtoad/ma-07-reset-edit-attribution",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15266,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add `gh auth identity edit`, `reset`, and opt-in per-identity Git attribution",
+            "updatedAt": "2026-12-05T19:29:59Z",
+            "url": "https://github.com/cli/cli/pull/15266",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 2282,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "BagToad"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 73,
+            "headRefName": "bagtoad/ma-01-authresolve",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15248,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add per-host account resolution and error-aware HTTP token resolver",
+            "updatedAt": "2026-12-05T17:41:01Z",
+            "url": "https://github.com/cli/cli/pull/15248",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 2787,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "BagToad"
+            },
+            "baseRefName": "bagtoad/ma-05-auth-use-cmd",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 145,
+            "headRefName": "bagtoad/ma-06-explain-and-docs",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15257,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add `gh auth use --explain` and `gh help multi-account` topic",
+            "updatedAt": "2026-12-05T17:40:35Z",
+            "url": "https://github.com/cli/cli/pull/15257",
+            "viewerLatestReview": null
+          }
+        ]
+      },
+      "refused": {
+        "collaborators": null
+      },
+      "reviewRequested": {
+        "nodes": [
+          {
+            "additions": 1,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "nitishhsinghhh"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "deletions": 1,
+            "headRefName": "fix/api-host-gateway-go127",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15251,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": []
+            },
+            "state": "OPEN",
+            "title": "Use golang:1.27 by default in api-host-gateway test runner",
+            "updatedAt": "2026-12-05T06:00:53Z",
+            "url": "https://github.com/cli/cli/pull/15251",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 15,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "dependabot"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 3,
+            "headRefName": "dependabot/go_modules/charm.land/glamour/v2-2.1.0",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15233,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": []
+            },
+            "state": "OPEN",
+            "title": "chore(deps): Bump charm.land/glamour/v2 from 2.0.2-0.20261015065741-010543cac1a0 to 2.1.0",
+            "updatedAt": "2026-12-04T14:24:17Z",
+            "url": "https://github.com/cli/cli/pull/15233",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 1,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "MingcongBai"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 1,
+            "headRefName": "upstream/new-linux-bin-arch",
+            "isDraft": true,
+            "mergeable": "MERGEABLE",
+            "number": 14044,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": []
+            },
+            "state": "OPEN",
+            "title": "ci: add Linux binary release for loong64, ppc64le, and riscv64",
+            "updatedAt": "2026-11-27T20:30:00Z",
+            "url": "https://github.com/cli/cli/pull/14044",
+            "viewerLatestReview": null
+          }
+        ]
+      },
+      "reviewed": {
+        "nodes": [
+          {
+            "additions": 3806,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "BagToad"
+            },
+            "baseRefName": "bagtoad/ma-06-explain-and-docs",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 128,
+            "headRefName": "bagtoad/ma-07-reset-edit-attribution",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15266,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add `gh auth identity edit`, `reset`, and opt-in per-identity Git attribution",
+            "updatedAt": "2026-12-05T19:29:59Z",
+            "url": "https://github.com/cli/cli/pull/15266",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 2282,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "BagToad"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 73,
+            "headRefName": "bagtoad/ma-01-authresolve",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15248,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add per-host account resolution and error-aware HTTP token resolver",
+            "updatedAt": "2026-12-05T17:41:01Z",
+            "url": "https://github.com/cli/cli/pull/15248",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 2787,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "BagToad"
+            },
+            "baseRefName": "bagtoad/ma-05-auth-use-cmd",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 145,
+            "headRefName": "bagtoad/ma-06-explain-and-docs",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15257,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add `gh auth use --explain` and `gh help multi-account` topic",
+            "updatedAt": "2026-12-05T17:40:35Z",
+            "url": "https://github.com/cli/cli/pull/15257",
+            "viewerLatestReview": null
+          }
+        ]
+      },
+      "viewer": {
+        "login": "hemlock-viewer"
+      }
+    },
+    "errors": [
+      {
+        "locations": [
+          {
+            "column": 69,
+            "line": 2
+          }
+        ],
+        "message": "You do not have permission to view repository collaborators.",
+        "path": [
+          "refused",
+          "collaborators"
+        ],
+        "type": "FORBIDDEN"
+      }
+    ]
+  }
+}

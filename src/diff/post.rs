@@ -81,16 +81,21 @@ fn anchor(target: &Target, head: &str) -> Anchor {
             side,
             start,
             end,
-        } => Anchor::Line {
-            commit: head.to_owned(),
-            path: file.clone(),
-            side: match side {
+            start_side,
+        } => {
+            let diff_side = |side: &Side| match side {
                 Side::Old => DiffSide::Old,
                 Side::New => DiffSide::New,
-            },
-            start: *start,
-            end: *end,
-        },
+            };
+            Anchor::Line {
+                commit: head.to_owned(),
+                path: file.clone(),
+                start_side: diff_side(start_side.as_ref().unwrap_or(side)),
+                start: *start,
+                side: diff_side(side),
+                end: *end,
+            }
+        }
         Target::File { file } => Anchor::File {
             commit: head.to_owned(),
             path: file.clone(),
@@ -185,8 +190,9 @@ mod tests {
             &Anchor::Line {
                 commit: "abc123".into(),
                 path: "app.rs".into(),
-                side: DiffSide::New,
+                start_side: DiffSide::New,
                 start: 2,
+                side: DiffSide::New,
                 end: 2,
             }
         );
@@ -242,6 +248,47 @@ mod tests {
         assert!(
             matches!(effects.last(), Some(Effect::Warn(w)) if w.contains("GitHub said: no")),
             "{effects:?}"
+        );
+    }
+
+    fn line(start_side: DiffSide, start: u32, side: DiffSide, end: u32) -> Anchor {
+        Anchor::Line {
+            commit: "abc123".into(),
+            path: "app.rs".into(),
+            start_side,
+            start,
+            side,
+            end,
+        }
+    }
+
+    #[test]
+    fn a_selection_posts_on_the_side_its_lines_are_on() {
+        let state = tempfile::tempdir().unwrap();
+        let mut screen = pr_screen(state.path());
+        // Inline rows: the header, a, -b, +B, c.
+        press(&mut screen, "i");
+        let effects = press(&mut screen, "jVjcunchanged and removed\x07");
+        assert_eq!(
+            post_of(&effects).unwrap().0,
+            &line(DiffSide::Old, 1, DiffSide::Old, 2)
+        );
+
+        let effects = press(&mut screen, "gjVjjjcacross the change\x07");
+        assert_eq!(
+            post_of(&effects).unwrap().0,
+            &line(DiffSide::New, 1, DiffSide::New, 3)
+        );
+    }
+
+    #[test]
+    fn a_selection_from_a_removed_to_an_added_line_starts_on_the_left() {
+        let state = tempfile::tempdir().unwrap();
+        let mut screen = pr_screen(state.path());
+        let effects = press(&mut screen, "ijjVjcboth sides\x07");
+        assert_eq!(
+            post_of(&effects).unwrap().0,
+            &line(DiffSide::Old, 2, DiffSide::New, 2)
         );
     }
 

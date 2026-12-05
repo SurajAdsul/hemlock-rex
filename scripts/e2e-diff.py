@@ -3,7 +3,8 @@
 
 Checks every source (uncommitted, staged, branch, base, range, revision,
 patch, a path filter), a rename, a binary file, an untracked file, changed
-word emphasis, a comment saved and listed by `hl comments --json`, an edit
+word emphasis, a comment saved and listed by `hl comments --json`, a
+selection folded away (G v h c), an edit
 appearing while the viewer is open with no key pressed, and ⇧⌘D placement
 through `rex do` with a temp REX_CONFIG. On a Rust file: syntax colours,
 a fold labelled with the real enclosing function, sticky scope headers, the
@@ -223,6 +224,7 @@ def main():
         sources(session, pane)
         reading(session, pane)
         comments(session, pane)
+        selection_relayout(session, pane)
         live_reload(session, pane)
         lua_action(session)
         structure_and_ask(session)
@@ -321,6 +323,21 @@ def comments(session, pane):
     send(session, pane, "G")
     shown = wait_for(session, pane, lambda s: "is this file needed?" in s, timeout=5)
     check("the comment is back on the next run", "▍ is this file needed?" in shown, shown)
+    quit_viewer(session, pane)
+
+
+def selection_relayout(session, pane):
+    """A selection whose rows fold away ends, rather than pointing past the rows."""
+    open_diff(session, pane, "")
+    send(session, pane, "G")
+    wait_for(session, pane, lambda s: "renamed without changes" in s, timeout=5)
+    send(session, pane, "v")
+    wait_for(session, pane, lambda s: "selecting" in s, timeout=5)
+    send(session, pane, "hc")
+    shown = wait_for(session, pane, lambda s: "comment on new.txt " in s or at_prompt(s), timeout=5)
+    check("G v h c: folding a selection away ends it, so c notes the file", "comment on new.txt " in shown,
+          shown[-600:])
+    send(session, pane, "\x1b")
     quit_viewer(session, pane)
 
 

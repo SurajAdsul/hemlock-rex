@@ -457,7 +457,9 @@ def post_comments(pane):
     pane.keys(["c", *body, "\x07"], settle=0.03)
     line = pane.wait_for("Posted the comment on src/app.rs:10", 20)
     pane.keys(["v", "j", "c", *f"e2e selection {STAMP}", "\x07"], settle=0.03)
-    selection = pane.wait_for("Posted the comment on src/app.rs:10-11", 20)
+    # Split view's row 10 holds the removed and the added line 10, so the
+    # selection runs from the removed one (LEFT) to added line 11 (RIGHT).
+    selection = pane.wait_for("Posted the comment on src/app.rs:10 (old)-11", 20)
     pane.keys(["m"])
     managed = pane.wait_for("✓ posted", 5)
     pane.keys(["\x1b"])
@@ -470,8 +472,9 @@ def post_comments(pane):
     check("ctrl+g posts a line comment on #7, shown in gh api at src/app.rs:10 RIGHT",
           "Posted the comment on src/app.rs:10" in line and one.get("path") == "src/app.rs"
           and one.get("line") == 10 and one.get("side") == "RIGHT", (line[-300:], one))
-    check("…and a selection as lines 10-11", "src/app.rs:10-11" in selection
-          and two.get("start_line") == 10 and two.get("line") == 11, two)
+    check("…and a selection as lines 10 LEFT to 11 RIGHT", "src/app.rs:10 (old)-11" in selection
+          and (two.get("start_line"), two.get("start_side")) == (10, "LEFT")
+          and (two.get("line"), two.get("side")) == (11, "RIGHT"), two)
     check("…marked posted in the comments list", "✓ posted" in managed, managed[-400:])
     for c in ours:
         print(f"     gh api: {c['path']} line {c.get('start_line')}..{c['line']} {c['side']} "

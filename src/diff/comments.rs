@@ -7,7 +7,7 @@ use super::patch::fnv1a;
 use crate::paths::write_atomic;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -21,12 +21,16 @@ pub enum Side {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "on", rename_all = "lowercase")]
 pub enum Target {
-    /// Lines `start..=end` of one side of a file.
+    /// Lines `start..=end` of a file, as GitHub counts them: `end` on
+    /// `side`, and `start` on `start_side` when that differs, for lines
+    /// from a removed one to an added one.
     Line {
         file: String,
         side: Side,
         start: u32,
         end: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_side: Option<Side>,
     },
     /// A note on a whole file.
     File { file: String },
@@ -56,6 +60,51 @@ pub struct Review {
     /// file that changed since isn't viewed any more.
     #[serde(default)]
     pub viewed: BTreeMap<String, u64>,
+    /// The comments and marks as last read or saved. Another viewer of the
+    /// same diff may save too, so a save keeps what changed on disk since,
+    /// except where this viewer changed it: a comment it had then and
+    /// lacks now was deleted here.
+    #[serde(skip)]
+    synced: Synced,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Synced {
+    comments: BTreeMap<u64, Comment>,
+    viewed: BTreeMap<String, u64>,
+}
+
+impl Synced {
+    fn of(review: &Review) -> Synced {
+        Synced {
+            comments: by_id(review.comments.clone()),
+            viewed: review.viewed.clone(),
+        }
+    }
+}
+
+fn by_id(comments: Vec<Comment>) -> BTreeMap<u64, Comment> {
+    comments.into_iter().map(|c| (c.id, c)).collect()
+}
+
+/// Each key's value as `mine` has it where it changed since `base`, else
+/// as `theirs` has it; a missing value is a deletion.
+fn merge<K: Ord + Clone, V: PartialEq>(
+    base: &BTreeMap<K, V>,
+    mut mine: BTreeMap<K, V>,
+    mut theirs: BTreeMap<K, V>,
+) -> BTreeMap<K, V> {
+    let keys: BTreeSet<K> = mine.keys().chain(theirs.keys()).cloned().collect();
+    keys.into_iter()
+        .filter_map(|key| {
+            let value = if mine.get(&key) != base.get(&key) {
+                mine.remove(&key)
+            } else {
+                theirs.remove(&key)
+            };
+            Some((key, value?))
+        })
+        .collect()
 }
 
 impl Comment {
@@ -74,12 +123,13 @@ impl Comment {
                 side,
                 start,
                 end,
+                start_side,
             } => {
-                let old = if *side == Side::Old { " (old)" } else { "" };
-                if start == end {
-                    format!("{file}:{start}{old}")
-                } else {
-                    format!("{file}:{start}-{end}{old}")
+                let old = |side: &Side| if *side == Side::Old { " (old)" } else { "" };
+                match start_side {
+                    Some(first) => format!("{file}:{start}{}-{end}{}", old(first), old(side)),
+                    None if start == end => format!("{file}:{start}{}", old(side)),
+                    None => format!("{file}:{start}-{end}{}", old(side)),
                 }
             }
             Target::File { file } => file.clone(),
@@ -101,18 +151,30 @@ impl Review {
     /// The review saved for `key`, or an empty one.
     pub fn load(state: &Path, key: &str) -> Result<Review> {
         let file = path(state, key);
-        match std::fs::read(&file) {
+        let mut review: Review = match std::fs::read(&file) {
             Ok(bytes) => serde_json::from_slice(&bytes)
-                .with_context(|| format!("reading {}", file.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Review {
+                .with_context(|| format!("reading {}", file.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Review {
                 key: key.to_owned(),
                 ..Review::default()
-            }),
-            Err(e) => Err(e).with_context(|| format!("reading {}", file.display())),
-        }
+            },
+            Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+        };
+        review.synced = Synced::of(&review);
+        Ok(review)
     }
 
-    pub fn save(&self, state: &Path) -> Result<()> {
+    /// Saves this review merged with what's saved now, and takes in what
+    /// another viewer saved since.
+    pub fn save(&mut self, state: &Path) -> Result<()> {
+        let saved = Review::load(state, &self.key)?;
+        let base = std::mem::take(&mut self.synced);
+        let comments = std::mem::take(&mut self.comments);
+        self.comments = merge(&base.comments, by_id(comments), by_id(saved.comments))
+            .into_values()
+            .collect();
+        self.viewed = merge(&base.viewed, std::mem::take(&mut self.viewed), saved.viewed);
+        self.synced = Synced::of(self);
         let file = path(state, &self.key);
         if self.comments.is_empty() && self.viewed.is_empty() {
             return match std::fs::remove_file(&file) {
@@ -127,8 +189,12 @@ impl Review {
         write_atomic(&file, &json)
     }
 
+    /// Adds a comment and returns its id: the time in milliseconds, so
+    /// other viewers' comments don't take it, and small enough that a
+    /// double holds it exactly for `hl comments --json` readers.
     pub fn add(&mut self, target: Target, body: String, now: jiff::Timestamp) -> u64 {
-        let id = self.comments.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let next = self.comments.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let id = u64::try_from(now.as_millisecond()).unwrap_or(0).max(next);
         self.comments.push(Comment {
             id,
             target,
@@ -220,9 +286,10 @@ mod tests {
             side: Side::New,
             start: 12,
             end: 14,
+            start_side: None,
         };
         let id = review.add(line, "why 5?".into(), at("2026-12-06T10:00:00Z"));
-        review.add(
+        let change = review.add(
             Target::Change,
             "looks good".into(),
             at("2026-12-06T10:01:00Z"),
@@ -236,7 +303,7 @@ mod tests {
         assert_eq!(back.get(id).unwrap().place(), "app.rs:12-14");
 
         back.edit(id, "why five?".into());
-        back.delete(2);
+        back.delete(change);
         back.save(state.path()).unwrap();
         let listed = all(state.path()).unwrap();
         assert_eq!(listed.len(), 1);
@@ -254,6 +321,35 @@ mod tests {
     }
 
     #[test]
+    fn two_viewers_of_one_diff_keep_each_others_changes() {
+        let state = tempfile::tempdir().unwrap();
+        let mut a = Review::load(state.path(), "k").unwrap();
+        let mut b = Review::load(state.path(), "k").unwrap();
+        let mine = a.add(Target::Change, "from a".into(), at("2026-12-06T10:00:00Z"));
+        a.toggle_viewed("a.rs", 1);
+        a.save(state.path()).unwrap();
+        let theirs = b.add(Target::Change, "from b".into(), at("2026-12-06T10:00:01Z"));
+        b.save(state.path()).unwrap();
+        assert_ne!(mine, theirs);
+
+        let bodies = |review: &Review| -> Vec<String> {
+            review.comments.iter().map(|c| c.body.clone()).collect()
+        };
+        let saved = Review::load(state.path(), "k").unwrap();
+        assert_eq!(bodies(&saved), ["from a", "from b"]);
+        assert!(saved.is_viewed("a.rs", 1));
+
+        // A deletes its comment; B, which saw it, edits its own after.
+        a.delete(mine);
+        a.save(state.path()).unwrap();
+        b.edit(theirs, "from b, edited".into());
+        b.save(state.path()).unwrap();
+        let saved = Review::load(state.path(), "k").unwrap();
+        assert_eq!(bodies(&saved), ["from b, edited"]);
+        assert_eq!(bodies(&b), ["from b, edited"]);
+    }
+
+    #[test]
     fn a_viewed_mark_lapses_when_the_file_changes() {
         let mut review = Review::default();
         assert!(review.toggle_viewed("a.rs", 1));
@@ -267,10 +363,10 @@ mod tests {
     fn an_emptied_review_removes_its_file() {
         let state = tempfile::tempdir().unwrap();
         let mut review = Review::load(state.path(), "k").unwrap();
-        review.add(Target::Change, "x".into(), at("2026-12-06T10:00:00Z"));
+        let id = review.add(Target::Change, "x".into(), at("2026-12-06T10:00:00Z"));
         review.save(state.path()).unwrap();
         assert_eq!(std::fs::read_dir(dir(state.path())).unwrap().count(), 1);
-        review.delete(1);
+        review.delete(id);
         review.save(state.path()).unwrap();
         assert_eq!(std::fs::read_dir(dir(state.path())).unwrap().count(), 0);
     }

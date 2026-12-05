@@ -13,6 +13,9 @@ use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 
 const TAB: usize = 4;
+/// Columns of one line turned into glyphs at most, so a minified line
+/// megabytes long draws as fast as a short one; the rest is marked cut.
+const MAX_COLUMNS: usize = 4096;
 
 /// Everything a row needs to be drawn.
 pub struct Look<'a> {
@@ -516,9 +519,9 @@ impl Look<'_> {
 }
 
 /// `text` as glyphs: tabs to the next stop, control characters made
-/// visible, wide and combining characters counted right. Bytes inside
-/// `marks` get `marked`, the rest `base`, each with the colour of the
-/// syntax token they're in.
+/// visible, wide and combining characters counted right, cut after
+/// `MAX_COLUMNS`. Bytes inside `marks` get `marked`, the rest `base`, each
+/// with the colour of the syntax token they're in.
 fn glyphs(
     text: &str,
     marks: &[Range<usize>],
@@ -527,10 +530,19 @@ fn glyphs(
     marked: Style,
 ) -> Vec<Glyph> {
     let text = text.strip_suffix('\r').unwrap_or(text);
-    let mut out: Vec<Glyph> = Vec::with_capacity(text.len());
+    let mut out: Vec<Glyph> = Vec::with_capacity(text.len().min(MAX_COLUMNS));
     let mut column = 0;
     let mut token = tokens.iter().peekable();
     for (at, c) in text.char_indices() {
+        if column >= MAX_COLUMNS {
+            let cut = format!(" … {} more bytes", text.len() - at);
+            out.push(Glyph {
+                width: cut.chars().count(),
+                text: cut,
+                style: base.fg(Color::DarkGray),
+            });
+            break;
+        }
         let mut style = if marks.iter().any(|r| r.contains(&at)) {
             marked
         } else {
@@ -811,5 +823,17 @@ mod tests {
         assert_eq!(g.iter().map(|g| g.width).sum::<usize>(), 7);
         let wide = glyphs("日本", &[], &[], Style::new(), Style::new());
         assert_eq!(wide.iter().map(|g| g.width).sum::<usize>(), 4);
+    }
+
+    #[test]
+    fn a_line_megabytes_long_is_cut_after_max_columns() {
+        let line = "a".repeat(1 << 20);
+        let g = glyphs(&line, &[], &[], Style::new(), Style::new());
+        let shown: String = g.iter().map(|g| g.text.as_str()).collect();
+        let rest = (1 << 20) - MAX_COLUMNS;
+        assert_eq!(
+            shown,
+            format!("{} … {rest} more bytes", "a".repeat(MAX_COLUMNS))
+        );
     }
 }

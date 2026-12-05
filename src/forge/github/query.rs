@@ -115,7 +115,7 @@ pub fn detail() -> String {
         timelineItems(last: 100, itemTypes: [{issue_events}]) {{ nodes {{ ...Event }} }}
       }}
       ... on PullRequest {{
-        {shared} state isDraft headRefName baseRefName additions deletions
+        {shared} state isDraft headRefName headRefOid baseRefName additions deletions
         mergeStateStatus reviewDecision
         reviewRequests(first: 20) {{ nodes {{ requestedReviewer {{ {REVIEWER} }} }} }}
         latestReviews(first: 20) {{ nodes {{ author {{ login }} state }} }}
@@ -176,6 +176,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       commits(last: 1) { nodes { commit {
+        oid
         checkSuites(first: 50) { nodes {
           app { name }
           workflowRun { databaseId workflow { name } }

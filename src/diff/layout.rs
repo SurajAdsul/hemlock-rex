@@ -754,6 +754,7 @@ mod tests {
             side,
             start: end,
             end,
+            start_side: None,
         };
         review.add(line(Side::New, 4), "on the edit".into(), at);
         review.add(line(Side::Old, 4), "on the old line".into(), at);

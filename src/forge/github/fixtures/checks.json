@@ -6,6 +6,7 @@
           "nodes": [
             {
               "commit": {
+                "oid": "0a4c026604c7ea2d24c447e246900b0c004b5757",
                 "checkSuites": {
                   "nodes": [
                     {

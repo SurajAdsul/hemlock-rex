@@ -4,19 +4,55 @@
 //! files git ignores (build output) never count.
 
 use anyhow::{Context, Result};
-use notify_debouncer_mini::notify::RecursiveMode;
-use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
+use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError, Weak, mpsc};
 use std::time::Duration;
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
 
+type Slot = Mutex<Option<Debouncer<RecommendedWatcher>>>;
+
+/// A screen's file watcher: dropping it stops the watching and ends the
+/// watcher's thread.
+#[derive(Default)]
+pub struct Watcher(Arc<Slot>);
+
+/// What the job starting a watcher carries back to its `Watcher`.
+#[derive(Clone)]
+pub struct WatcherRef(Weak<Slot>);
+
+impl Watcher {
+    pub fn handle(&self) -> WatcherRef {
+        WatcherRef(Arc::downgrade(&self.0))
+    }
+}
+
+impl PartialEq for WatcherRef {
+    fn eq(&self, other: &WatcherRef) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for WatcherRef {}
+
+impl std::fmt::Debug for WatcherRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WatcherRef")
+    }
+}
+
 /// Watches the worktree holding `cwd` on a thread of its own and calls
-/// `changed` after each burst of relevant changes, until it returns false.
-pub fn watch(cwd: &Path, changed: impl Fn() -> bool + Send + 'static) -> Result<()> {
+/// `changed` after each burst of relevant changes, until it returns false
+/// or `owner`'s `Watcher` is dropped.
+pub fn watch(
+    cwd: &Path,
+    owner: &WatcherRef,
+    changed: impl Fn() -> bool + Send + 'static,
+) -> Result<()> {
     let dirs = String::from_utf8(
         Command::new("git")
             .arg("-C")
@@ -51,8 +87,13 @@ pub fn watch(cwd: &Path, changed: impl Fn() -> bool + Send + 'static) -> Result<
             .watch(&git_dir, RecursiveMode::NonRecursive)
             .with_context(|| format!("watching {}", git_dir.display()))?;
     }
+    // The debouncer lives in the `Watcher`, so dropping that stops it,
+    // which closes `rx` and ends the thread.
+    let Some(slot) = owner.0.upgrade() else {
+        return Ok(());
+    };
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(debouncer);
     std::thread::spawn(move || {
-        let _keep = debouncer;
         for events in rx.iter().flatten() {
             let paths: Vec<PathBuf> = events.into_iter().map(|e| e.path).collect();
             if relevant(&root, &git_dir, &paths) && !changed() {
@@ -135,7 +176,6 @@ fn all_ignored(root: &Path, paths: &[PathBuf]) -> bool {
 mod tests {
     use super::super::source::tests::TempRepo;
     use super::*;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
@@ -168,7 +208,8 @@ mod tests {
         repo.commit("init");
         let count = Arc::new(AtomicUsize::new(0));
         let seen = count.clone();
-        watch(&repo.path(), move || {
+        let watcher = Watcher::default();
+        watch(&repo.path(), &watcher.handle(), move || {
             seen.fetch_add(1, Ordering::SeqCst);
             true
         })

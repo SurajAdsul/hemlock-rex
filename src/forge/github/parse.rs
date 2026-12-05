@@ -216,6 +216,13 @@ fn viewer(data: &Value) -> Result<String> {
         .context("the reply has no viewer login")
 }
 
+/// A repo listing needs its repository; a partial reply may null it.
+fn repository(data: &Value) -> Result<&Value> {
+    data.get("repository")
+        .filter(|r| !r.is_null())
+        .context("the reply has no repository")
+}
+
 /// The nodes at `pointer`. A search returns `{}` for a node that isn't
 /// the fragment's type; those are skipped.
 fn nodes<T: DeserializeOwned>(data: &Value, pointer: &str) -> Result<Vec<T>> {
@@ -237,6 +244,7 @@ fn newest_first<T>(rows: &mut [T], updated: impl Fn(&T) -> jiff::Timestamp) {
 /// viewer, which may be older than the first page.
 pub fn repo_prs(data: &Value) -> Result<Vec<PrRow>> {
     let viewer = viewer(data)?;
+    repository(data)?;
     let mut prs: Vec<PrRow> = nodes::<RawPr>(data, "/repository/pullRequests/nodes")?
         .into_iter()
         .map(|p| p.into_row(&viewer))
@@ -265,6 +273,7 @@ pub fn repo_prs(data: &Value) -> Result<Vec<PrRow>> {
 
 pub fn repo_issues(data: &Value) -> Result<Vec<IssueRow>> {
     let viewer = viewer(data)?;
+    repository(data)?;
     let mut issues: Vec<IssueRow> = nodes::<RawIssue>(data, "/repository/issues/nodes")?
         .into_iter()
         .map(|i| i.into_row(&viewer))

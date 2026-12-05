@@ -40,9 +40,7 @@ mod tests {
     #[test]
     fn resolves_cwd_branch_and_date_for_the_target() {
         let repo = tempfile::tempdir().unwrap();
-        let init = Command::new("git")
-            .arg("-C")
-            .arg(repo.path())
+        let init = crate::git::test_git(repo.path())
             .args(["init", "-q", "-b", "feat/popup"])
             .output()
             .unwrap();

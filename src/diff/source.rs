@@ -206,7 +206,7 @@ pub fn default_base(dir: &Path) -> Result<String> {
 pub fn load(spec: &Spec, cwd: &Path) -> Result<Patch> {
     let repo = find_repo(cwd)?;
     if let Source::Patch(file) = &spec.source {
-        return load_patch_file(file, cwd, repo);
+        return load_patch_file(file, cwd, repo, &mut std::io::stdin());
     }
     if let Source::Pr(item) = &spec.source {
         unreachable!("diff::load reads {item} with load_pr");
@@ -250,6 +250,11 @@ pub fn load(spec: &Spec, cwd: &Path) -> Result<Patch> {
                     true,
                     format!("branch against {base}"),
                     format!("branch {base}"),
+                )
+            }
+            Source::Range(range) if range.starts_with('-') => {
+                bail!(
+                    "{range:?} isn't a range: it starts with -, so git would take it as an option"
                 )
             }
             Source::Range(range) => (
@@ -334,12 +339,21 @@ pub fn load_pr(item: &ItemRef, forge: &dyn Forge) -> Result<Patch> {
     })
 }
 
-fn load_patch_file(file: &Path, cwd: &Path, repo: Option<Repo>) -> Result<Patch> {
+/// A patch file, or `stdin` for `-`. Comments on a patch from standard
+/// input are kept per patch text, since it has no name of its own.
+fn load_patch_file(
+    file: &Path,
+    cwd: &Path,
+    repo: Option<Repo>,
+    stdin: &mut dyn std::io::Read,
+) -> Result<Patch> {
     let (text, name) = if file == Path::new("-") {
         let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+        stdin
+            .read_to_string(&mut text)
             .context("reading the patch from standard input")?;
-        (text, "standard input".to_owned())
+        let name = format!("standard input {:016x}", patch::fnv1a(text.as_bytes()));
+        (text, name)
     } else {
         let path = cwd.join(file);
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -495,12 +509,8 @@ pub(super) mod tests {
         }
 
         pub fn git(&self, args: &[&str]) {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(self.dir.path())
+            let out = crate::git::test_git(self.dir.path())
                 .args(args)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
                 .output()
                 .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
@@ -663,6 +673,12 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(summary(&range), summary(&rev));
         assert!(!range.new_is_worktree);
+
+        let written = repo.path().join("written");
+        let option = format!("--output={}", written.display());
+        let err = repo.load(Source::Range(option), &[]).unwrap_err();
+        assert!(err.to_string().contains("isn't a range"), "{err}");
+        assert!(!written.exists(), "git took the range as an option");
     }
 
     #[test]
@@ -677,6 +693,17 @@ pub(super) mod tests {
         let patch = repo.load(Source::Patch("change.diff".into()), &[]).unwrap();
         assert_eq!(summary(&patch), [s("a.txt", Status::Modified, (1, 1))]);
         assert!(patch.label.contains("change.diff"));
+
+        let piped = |text: &str| {
+            load_patch_file(Path::new("-"), &repo.path(), None, &mut text.as_bytes()).unwrap()
+        };
+        let other = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-x\n+z\n";
+        let first = piped(&std::fs::read_to_string(repo.path().join("change.diff")).unwrap());
+        assert_eq!(summary(&first), summary(&patch));
+        // FNV-1a of the text, so the key, and the comments kept under it,
+        // stay the same across runs and Rust releases.
+        assert_eq!(first.key, "patch standard input 574c4dab658fe801");
+        assert_ne!(piped(other).key, first.key);
 
         let outside = tempfile::tempdir().unwrap();
         let err = load(

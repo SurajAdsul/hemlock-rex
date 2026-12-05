@@ -68,6 +68,8 @@ pub struct DiffScreen {
     back: bool,
     /// The file to show first, once the diff loads.
     start_file: Option<String>,
+    /// Watches a working-tree diff's files until the screen goes.
+    watcher: super::watch::Watcher,
 }
 
 enum Overlay {
@@ -152,10 +154,14 @@ impl DiffScreen {
             posts: Default::default(),
             back: false,
             start_file: None,
+            watcher: Default::default(),
         };
         let mut effects = screen.reload();
         if live {
-            effects.push(Effect::Fetch(Job::Diff(DiffJob::Watch { cwd })));
+            effects.push(Effect::Fetch(Job::Diff(DiffJob::Watch {
+                cwd,
+                owner: screen.watcher.handle(),
+            })));
         }
         (screen, effects)
     }
@@ -210,8 +216,11 @@ impl DiffScreen {
         self.select_from = None;
     }
 
+    /// Rebuilds the rows. A selection keeps the line it started on, or
+    /// ends when that line is no longer shown.
     fn relayout(&mut self) {
         let Some(loaded) = &self.loaded else { return };
+        let selected = self.select_from.and_then(|row| self.identity(row));
         self.layout = Layout::build(
             &loaded.patch.diff,
             &loaded.contents,
@@ -220,6 +229,56 @@ impl DiffScreen {
             self.mode,
         );
         self.cursor = self.cursor.min(self.layout.rows.len().saturating_sub(1));
+        self.select_from = selected.and_then(|anchor| self.locate(&anchor));
+    }
+
+    /// The code line or file header row `row` shows. A row holding a
+    /// removed and an added line stands for the removed one at the top of
+    /// a selection and the added one at its bottom, so both stay in it.
+    fn identity(&self, row: usize) -> Option<Anchor> {
+        match self.layout.rows.get(row)? {
+            Row::Code(code) => {
+                let first = row <= self.cursor;
+                let (side, no) = match (&code.old, &code.new) {
+                    (Some(old), _) if first => (Side::Old, old.no),
+                    (_, Some(new)) => (Side::New, new.no),
+                    (Some(old), None) => (Side::Old, old.no),
+                    (None, None) => return None,
+                };
+                let path = self.path_of(code.file)?.to_owned();
+                Some(Anchor::Line { path, side, no })
+            }
+            Row::Header { file, .. } => Some(Anchor::File(self.path_of(*file)?.to_owned())),
+            _ => None,
+        }
+    }
+
+    /// The row showing exactly `anchor`'s line or header, if one does.
+    fn locate(&self, anchor: &Anchor) -> Option<usize> {
+        let loaded = self.loaded.as_ref()?;
+        let index = |path: &str| {
+            loaded
+                .patch
+                .diff
+                .files
+                .iter()
+                .position(|f| f.path() == path)
+        };
+        match anchor {
+            Anchor::File(path) => self.layout.headers.get(index(path)?).copied(),
+            Anchor::Line { path, side, no } => {
+                let file = index(path)?;
+                self.layout.rows.iter().position(|row| {
+                    let Row::Code(code) = row else { return false };
+                    let cell = match side {
+                        Side::Old => &code.old,
+                        Side::New => &code.new,
+                    };
+                    code.file == file && cell.as_ref().is_some_and(|c| c.no == *no)
+                })
+            }
+            Anchor::Row(_) => None,
+        }
     }
 
     /// Rebuilds the rows and keeps the cursor on the same line.
@@ -425,18 +484,25 @@ impl DiffScreen {
     }
 
     fn save(&mut self) -> Vec<Effect> {
+        let before = (self.review.comments.clone(), self.review.viewed.clone());
         match self.review.save(&self.state) {
-            Ok(()) => Vec::new(),
+            Ok(()) => {
+                // Another viewer of this diff saved changes, now taken in.
+                if (&self.review.comments, &self.review.viewed) != (&before.0, &before.1) {
+                    self.relayout_keeping_place();
+                }
+                Vec::new()
+            }
             Err(err) => vec![Effect::Say(format!("Couldn't save comments: {err:#}"))],
         }
     }
 
     /// The selected rows, or just the cursor's, in the cursor's file.
     fn range(&self) -> (usize, usize) {
-        match self.select_from {
-            Some(from) => (from.min(self.cursor), from.max(self.cursor)),
-            None => (self.cursor, self.cursor),
-        }
+        let last = self.layout.rows.len().saturating_sub(1);
+        let cursor = self.cursor.min(last);
+        let from = self.select_from.map_or(cursor, |from| from.min(last));
+        (from.min(cursor), from.max(cursor))
     }
 
     /// What `c` comments on: the selected lines, or the cursor's line; a
@@ -455,25 +521,50 @@ impl DiffScreen {
                 _ => None,
             })
             .collect();
-        let new: Vec<u32> = codes
-            .iter()
-            .filter_map(|c| c.new.as_ref().map(|n| n.no))
-            .collect();
-        let (side, nos) = if new.is_empty() {
-            let old: Vec<u32> = codes
-                .iter()
-                .filter_map(|c| c.old.as_ref().map(|o| o.no))
-                .collect();
-            (Side::Old, old)
-        } else {
-            (Side::New, new)
-        };
-        Some(Target::Line {
-            file: path,
+        let line = |start_side, start, side, end| Target::Line {
+            file: path.clone(),
             side,
-            start: *nos.iter().min()?,
-            end: *nos.iter().max()?,
-        })
+            start,
+            end,
+            start_side,
+        };
+        let (first, last) = match codes.as_slice() {
+            [] => return None,
+            [one] => {
+                let (side, no) = one.anchor()?;
+                return Some(line(None, no, side, no));
+            }
+            [first, .., last] => (first, last),
+        };
+        let kind = |cell: &Option<super::layout::Cell>, kind| {
+            cell.as_ref().is_some_and(|c| c.kind == kind)
+        };
+        let removed = codes.iter().any(|c| kind(&c.old, Kind::Removed));
+        let added = codes.iter().any(|c| kind(&c.new, Kind::Added));
+        if removed && !added {
+            let (start, end) = (first.old.as_ref()?.no, last.old.as_ref()?.no);
+            return Some(line(None, start, Side::Old, end));
+        }
+        // As GitHub counts lines from the first selected to the last: a
+        // removed line comes before an added one, and unchanged lines
+        // count on the new side.
+        let (start_side, start) = match (&first.old, &first.new) {
+            (Some(old), _) if old.kind == Kind::Removed => (Side::Old, old.no),
+            (_, Some(new)) => (Side::New, new.no),
+            (Some(old), None) => (Side::Old, old.no),
+            (None, None) => return None,
+        };
+        let (side, end) = match (&last.old, &last.new) {
+            (_, Some(new)) => (Side::New, new.no),
+            (Some(old), None) => (Side::Old, old.no),
+            (None, None) => return None,
+        };
+        Some(line(
+            (start_side != side).then_some(start_side),
+            start,
+            side,
+            end,
+        ))
     }
 
     /// The selected lines, or the cursor's line, as text.
@@ -483,6 +574,7 @@ impl DiffScreen {
             side,
             start,
             end,
+            ..
         } = self.target()?
         else {
             return None;
@@ -614,7 +706,7 @@ impl DiffScreen {
     /// The file, side and line a row shows, for the scopes pinned above
     /// it. A comment row counts as the code line it sits under.
     fn line_at(&self, row: usize) -> Option<(usize, Side, u32)> {
-        for row in self.layout.rows[..=row].iter().rev() {
+        for row in self.layout.rows.get(..=row)?.iter().rev() {
             match row {
                 Row::Code(code) => {
                     return match (&code.new, &code.old) {
@@ -1894,6 +1986,105 @@ mod tests {
             Some(Row::Code(code)) => code.new.as_ref().map(|c| c.no),
             _ => None,
         }
+    }
+
+    fn comment_target(screen: &DiffScreen) -> Option<&Target> {
+        match &screen.overlay {
+            Overlay::Input {
+                purpose: Purpose::New(target),
+                ..
+            } => Some(target),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn folding_away_a_selection_clears_it_so_c_notes_the_file() {
+        let (_repo, mut screen) = rust_screen();
+        for c in "Gvhc".chars() {
+            key(&mut screen, c);
+        }
+        assert_eq!(
+            comment_target(&screen),
+            Some(&Target::File {
+                file: "src/lib.rs".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_selection_keeps_its_lines_when_rows_move_under_it() {
+        let (_repo, mut screen) = rust_screen();
+        let row = screen
+            .layout
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Code(c) if c.new.as_ref().is_some_and(|n| n.no == 36)))
+            .unwrap();
+        screen.cursor = row;
+        for c in "Vji".chars() {
+            key(&mut screen, c);
+        }
+        // Opening the run folded above the selection pushes its rows down.
+        screen.cursor = 1;
+        press(&mut screen, KeyCode::Enter);
+        screen.cursor = screen.find(&Anchor::Line {
+            path: "src/lib.rs".into(),
+            side: Side::New,
+            no: 37,
+        });
+        key(&mut screen, 'c');
+        assert_eq!(
+            comment_target(&screen),
+            Some(&Target::Line {
+                file: "src/lib.rs".into(),
+                side: Side::New,
+                start: 36,
+                end: 37,
+                start_side: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_save_shows_the_comments_another_viewer_of_the_diff_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.diff");
+        let patch =
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n";
+        std::fs::write(&file, patch).unwrap();
+        let open = || {
+            let spec = Spec {
+                source: Source::Patch(file.clone()),
+                paths: Vec::new(),
+            };
+            let forge = crate::forge::fake::Fake::default();
+            let loaded = super::super::load(&spec, dir.path(), &forge).unwrap();
+            let (mut screen, _) = DiffScreen::new(
+                spec,
+                dir.path().to_owned(),
+                dir.path().join("state"),
+                Mode::Split,
+                Theme::default(),
+            );
+            screen.done(&Done::Diff(DiffDone::Loaded {
+                generation: 1,
+                result: Ok(Arc::new(loaded)),
+            }));
+            screen
+        };
+        let comment = |screen: &mut DiffScreen, keys: &str| {
+            keys.chars().for_each(|c| key(screen, c));
+            press(screen, KeyCode::Enter);
+        };
+        let (mut a, mut b) = (open(), open());
+        comment(&mut a, "jcfrom a");
+        comment(&mut b, "jjcfrom b");
+        let lines = shown(&b, 80, 8).join("\n");
+        assert!(
+            lines.contains("from a") && lines.contains("from b"),
+            "{lines}"
+        );
     }
 
     #[test]

@@ -189,8 +189,11 @@ def repo_view(session, pane):
     opened = open(OPENED).read().split() if os.path.exists(OPENED) else []
     check("^o opens the selected PR in the browser", len(opened) == 1 and "/cli/cli/pull/" in opened[0], opened)
     write(session, pane, "\x19")
-    time.sleep(0.5)
-    clip = open(CLIPBOARD).read() if os.path.exists(CLIPBOARD) else ""
+    deadline = time.time() + 3
+    clip = ""
+    while not clip and time.time() < deadline:
+        time.sleep(0.1)
+        clip = open(CLIPBOARD).read() if os.path.exists(CLIPBOARD) else ""
     check("^y copies the PR's link", clip == (opened[0] if opened else None), clip)
     shown = wait_for(session, pane, lambda s: "Copied link" in s, timeout=2)
     check("the status bar says what was copied", "Copied link" in shown, shown[-300:])

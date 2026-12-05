@@ -80,6 +80,7 @@ struct RawIssue {
 struct RawPr {
     is_draft: bool,
     head_ref_name: String,
+    head_ref_oid: String,
     base_ref_name: String,
     additions: u32,
     deletions: u32,
@@ -181,6 +182,7 @@ pub fn detail(repo: &RepoId, number: u64, data: &Value) -> Result<Detail> {
             .collect(),
         timeline,
         kind,
+        warning: None,
     })
 }
 
@@ -276,6 +278,7 @@ fn pr_detail(state: &str, pr: RawPr, methods: &[(bool, MergeMethod)]) -> Result<
         state,
         draft: pr.is_draft,
         head: pr.head_ref_name,
+        head_oid: pr.head_ref_oid,
         base: pr.base_ref_name,
         merge,
         review,
@@ -611,6 +614,10 @@ pub fn checks(data: &Value) -> Result<Vec<CheckGroup>> {
     else {
         return Ok(Vec::new());
     };
+    let oid = commit
+        .get("oid")
+        .and_then(Value::as_str)
+        .context("the head commit has no id")?;
     let suites: Vec<RawSuite> = match commit.pointer("/checkSuites/nodes") {
         Some(nodes) => Deserialize::deserialize(nodes)?,
         None => Vec::new(),
@@ -649,7 +656,12 @@ pub fn checks(data: &Value) -> Result<Vec<CheckGroup>> {
                         .collect(),
                 })
                 .collect();
-            CheckGroup { name, run, jobs }
+            CheckGroup {
+                name,
+                run,
+                commit: oid.to_owned(),
+                jobs,
+            }
         })
         .collect();
     let contexts: Vec<RawContext> = match commit.pointer("/status/contexts") {
@@ -660,6 +672,7 @@ pub fn checks(data: &Value) -> Result<Vec<CheckGroup>> {
         groups.push(CheckGroup {
             name: "Statuses".to_owned(),
             run: None,
+            commit: oid.to_owned(),
             jobs: contexts
                 .into_iter()
                 .map(|c| CheckJob {

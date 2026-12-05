@@ -40,6 +40,23 @@ fn press(d: &mut Detail, keys: &str) -> Vec<Effect> {
         .collect()
 }
 
+/// cli/cli#15111's head commit in the recorded fixtures.
+const HEAD: &str = "0a4c026604c7ea2d24c447e246900b0c004b5757";
+
+fn approve() -> Action {
+    Action::Approve {
+        body: None,
+        head: HEAD.into(),
+    }
+}
+
+fn squash() -> Action {
+    Action::Merge {
+        method: MergeMethod::Squash,
+        head: HEAD.into(),
+    }
+}
+
 fn now() -> jiff::Timestamp {
     "2026-12-06T00:00:00Z".parse().unwrap()
 }
@@ -257,7 +274,8 @@ fn merging_chooses_an_allowed_method_then_confirms() {
     );
     assert_eq!(
         acts(&press(&mut d, "\r")),
-        [Action::Merge(MergeMethod::Squash)]
+        [squash()],
+        "pinned to the head shown"
     );
 
     let mut d = pr();
@@ -309,9 +327,32 @@ fn draft_close_and_rerun_confirm_first() {
     press(&mut d, "r");
     let run = d.checks.value.as_ref().unwrap()[0].run.unwrap();
     assert!(
-        matches!(&d.mode, Mode::Confirm { question, .. } if question == "Re-run the failed jobs of Lint?")
+        matches!(&d.mode, Mode::Confirm { question, .. } if question == "Re-run the failed jobs of Lint on 0a4c026?")
     );
-    assert_eq!(acts(&press(&mut d, "\r")), [Action::RerunFailed { run }]);
+    assert_eq!(
+        acts(&press(&mut d, "\r")),
+        [Action::RerunFailed {
+            run,
+            head: HEAD.into()
+        }]
+    );
+}
+
+#[test]
+fn rerun_refuses_checks_from_another_commit_than_the_head() {
+    let mut d = pr();
+    if let Some(groups) = d.checks.value.as_mut() {
+        for group in groups {
+            group.commit = "1234567890abcdef1234567890abcdef12345678".into();
+        }
+    }
+    press(&mut d, "4");
+    let effects = press(&mut d, "r");
+    assert!(
+        matches!(effects.as_slice(), [Effect::Say(s)] if s == "Lint ran on 1234567, not the PR's head 0a4c026; press R to reload first"),
+        "{effects:?}"
+    );
+    assert!(matches!(d.mode, Mode::Browse));
 }
 
 #[test]
@@ -319,10 +360,10 @@ fn approve_takes_an_optional_comment_and_request_changes_needs_one() {
     let mut d = pr();
     press(&mut d, "a");
     assert!(screen(&d, 100, 30).contains("Approve cli/cli#15111: an optional comment"));
-    assert_eq!(acts(&press(&mut d, "\r")), [Action::Approve { body: None }]);
+    assert_eq!(acts(&press(&mut d, "\r")), [approve()]);
     d.done(&Done::Acted {
         item: item(15111),
-        action: Action::Approve { body: None },
+        action: approve(),
         result: Err(ForgeError::Failed(
             "GitHub said: Review Can not approve your own pull request".into(),
         )),
@@ -337,7 +378,10 @@ fn approve_takes_an_optional_comment_and_request_changes_needs_one() {
     );
     assert_eq!(
         acts(&press(&mut d, "fix\r")),
-        [Action::RequestChanges { body: "fix".into() }]
+        [Action::RequestChanges {
+            body: "fix".into(),
+            head: HEAD.into()
+        }]
     );
 }
 
@@ -346,7 +390,7 @@ fn an_action_reports_its_result_and_reloads() {
     let mut d = pr();
     let effects = d.done(&Done::Acted {
         item: item(15111),
-        action: Action::Approve { body: None },
+        action: approve(),
         result: Err(ForgeError::Failed(
             "GitHub said: Review Can not approve your own pull request".into(),
         )),
@@ -357,7 +401,7 @@ fn an_action_reports_its_result_and_reloads() {
     );
     let effects = d.done(&Done::Acted {
         item: item(15111),
-        action: Action::Merge(MergeMethod::Squash),
+        action: squash(),
         result: Ok(()),
     });
     assert!(matches!(&effects[0], Effect::Say(s) if s == "Squashed and merged cli/cli#15111"));
@@ -461,6 +505,7 @@ fn statuses_without_a_log_say_where_to_look() {
             CheckGroup {
                 name: "Statuses".into(),
                 run: None,
+                commit: HEAD.into(),
                 jobs: vec![CheckJob {
                     id: None,
                     name: "ci/external".into(),
@@ -479,6 +524,37 @@ fn statuses_without_a_log_say_where_to_look() {
     assert!(
         matches!(press(&mut d, "o").as_slice(), [Effect::OpenBrowser(u)] if u == "https://ci.example/1")
     );
+}
+
+#[test]
+fn o_opens_only_web_links() {
+    let mut d = pr();
+    press(&mut d, "4");
+    let mut open = |url: &str| {
+        if let Some(groups) = d.checks.value.as_mut() {
+            groups[0].jobs[0].url = Some(url.into());
+        }
+        press(&mut d, "o")
+    };
+    for url in ["https://ci.example/1", "HTTP://ci.example/1"] {
+        assert!(
+            matches!(open(url).as_slice(), [Effect::OpenBrowser(u)] if u == url),
+            "{url}"
+        );
+    }
+    for url in [
+        "-a Calculator",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "ci.example/1",
+        "",
+    ] {
+        let effects = open(url);
+        assert!(
+            matches!(effects.as_slice(), [Effect::Warn(w)] if w.starts_with("Not opening")),
+            "{url}: {effects:?}"
+        );
+    }
 }
 
 #[test]
@@ -579,5 +655,32 @@ fn pasted_text_goes_into_the_comment_box() {
         [Action::Comment {
             body: "line one\nline two".into()
         }]
+    );
+}
+
+#[test]
+fn a_partial_detail_shows_githubs_warning() {
+    let mut d = pr();
+    assert_eq!(draw::status(&d).to_string(), "");
+    if let Some(detail) = d.detail.value.as_mut() {
+        detail.warning = Some("GitHub said: You do not have permission".into());
+    }
+    assert_eq!(
+        draw::status(&d).to_string(),
+        " GitHub said: You do not have permission"
+    );
+}
+
+#[test]
+fn a_merge_refused_because_the_head_moved_says_to_reload() {
+    let mut d = pr();
+    let effects = d.done(&Done::Acted {
+        item: item(15111),
+        action: squash(),
+        result: Err(ForgeError::HeadMoved),
+    });
+    assert!(
+        matches!(effects.as_slice(), [Effect::Warn(w)] if w == "Couldn't merge cli/cli#15111: the PR changed since you loaded it; press R to reload"),
+        "{effects:?}"
     );
 }

@@ -153,8 +153,10 @@ pub enum Done {
         action: Action,
         result: Result<(), ForgeError>,
     },
+    /// For `action`, so a menu takes only the result of what it asked.
     SendContext {
         item: ItemRef,
+        action: SendAction,
         result: Result<PrContext, ForgeError>,
     },
     Diff(crate::diff::Done),
@@ -195,6 +197,7 @@ fn work(forge: &dyn Forge, job: Job) -> Done {
         Job::SendContext { pr, action } => Done::SendContext {
             result: crate::pulls::send::context(forge, &pr, &action),
             item: pr.item,
+            action,
         },
         Job::Diff(_) => unreachable!("App::start runs diff jobs on diff's own threads"),
     }

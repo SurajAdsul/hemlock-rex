@@ -107,20 +107,21 @@ pub fn post_comment(gh: &Gh, pr: &ItemRef, at: &Anchor, body: &str) -> Result<St
         Anchor::Line {
             commit,
             path,
-            side,
+            start_side,
             start,
+            side,
             end,
         } => {
-            let side = match side {
+            let github = |side: &DiffSide| match side {
                 DiffSide::Old => "LEFT",
                 DiffSide::New => "RIGHT",
             };
             let mut request = json!({
-                "body": body, "commit_id": commit, "path": path, "line": end, "side": side,
+                "body": body, "commit_id": commit, "path": path, "line": end, "side": github(side),
             });
-            if start < end {
+            if (start_side, start) != (side, end) {
                 request["start_line"] = json!(start);
-                request["start_side"] = json!(side);
+                request["start_side"] = json!(github(start_side));
             }
             (format!("repos/{repo}/pulls/{n}/comments"), request)
         }
@@ -259,8 +260,9 @@ mod tests {
         let line = |start, end, side| Anchor::Line {
             commit: "abc".into(),
             path: "src/app.rs".into(),
-            side,
+            start_side: side,
             start,
+            side,
             end,
         };
         let cases = [
@@ -274,6 +276,19 @@ mod tests {
                 "repos/o/r/pulls/7/comments",
                 json!({"body": "b", "commit_id": "abc", "path": "src/app.rs", "line": 5, "side": "LEFT",
                        "start_line": 3, "start_side": "LEFT"}),
+            ),
+            (
+                Anchor::Line {
+                    commit: "abc".into(),
+                    path: "src/app.rs".into(),
+                    start_side: DiffSide::Old,
+                    start: 7,
+                    side: DiffSide::New,
+                    end: 4,
+                },
+                "repos/o/r/pulls/7/comments",
+                json!({"body": "b", "commit_id": "abc", "path": "src/app.rs", "line": 4, "side": "RIGHT",
+                       "start_line": 7, "start_side": "LEFT"}),
             ),
             (
                 Anchor::File {

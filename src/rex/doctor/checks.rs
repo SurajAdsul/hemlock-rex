@@ -519,6 +519,7 @@ mod tests {
                 "short-name",
                 "control-sockets",
                 "gh",
+                "pulls-hide",
                 "prompts-library"
             ]
         );

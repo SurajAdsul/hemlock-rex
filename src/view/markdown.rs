@@ -4,6 +4,8 @@
 //! to break at is split by characters. No line is wider than `width` unless the list and
 //! quote nesting alone is.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::mem::take;
 
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, LinkType};
@@ -37,6 +39,41 @@ pub fn render(markdown: &str, width: u16) -> Vec<Line<'static>> {
         renderer.event(event);
     }
     renderer.finish()
+}
+
+/// Rendered texts kept by width and text, so a screen redrawn every tick
+/// doesn't parse the same Markdown again.
+#[derive(Default)]
+pub struct Cache {
+    lines: RefCell<HashMap<u16, HashMap<String, Vec<Line<'static>>>>>,
+    kept: Cell<usize>,
+    #[cfg(test)]
+    parses: Cell<usize>,
+}
+
+impl Cache {
+    /// Renderings kept before the cache starts over, so resizes and
+    /// reloaded texts don't pile up.
+    const MAX: usize = 1000;
+
+    /// [`render`], from the cache when it has this text at this width.
+    pub fn render(&self, markdown: &str, width: u16) -> Vec<Line<'static>> {
+        let mut lines = self.lines.borrow_mut();
+        if let Some(rendered) = lines.get(&width).and_then(|texts| texts.get(markdown)) {
+            return rendered.clone();
+        }
+        if self.kept.get() >= Self::MAX {
+            lines.clear();
+            self.kept.set(0);
+        }
+        #[cfg(test)]
+        self.parses.set(self.parses.get() + 1);
+        let rendered = render(markdown, width);
+        let texts = lines.entry(width).or_default();
+        texts.insert(markdown.to_owned(), rendered.clone());
+        self.kept.set(self.kept.get() + 1);
+        rendered
+    }
 }
 
 /// Inline content of the block being collected, wrapped once the block ends.
@@ -812,6 +849,24 @@ fn decode_entities(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cache_parses_a_text_once_per_width() {
+        let cache = Cache::default();
+        let body = "A **bold** claim, and a list:\n\n- one\n- two";
+        let first = cache.render(body, 40);
+        assert_eq!(first, render(body, 40));
+        assert_eq!(cache.render(body, 40), first);
+        assert_eq!(cache.parses.get(), 1, "the same text and width again");
+        cache.render("another", 40);
+        assert_eq!(cache.parses.get(), 2);
+        let narrow = cache.render(body, 12);
+        assert_eq!(narrow, render(body, 12));
+        assert_ne!(narrow, first);
+        assert_eq!(cache.parses.get(), 3, "a new width renders again");
+        assert_eq!(cache.render(body, 40), first);
+        assert_eq!(cache.parses.get(), 3);
+    }
 
     fn text(markdown: &str, width: u16) -> Vec<String> {
         render(markdown, width)

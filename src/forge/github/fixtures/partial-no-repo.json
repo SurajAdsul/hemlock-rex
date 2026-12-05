@@ -1,0 +1,29 @@
+{
+  "exit": 1,
+  "reply": {
+    "data": {
+      "repository": null,
+      "reviewRequested": {
+        "nodes": []
+      },
+      "viewer": {
+        "login": "hemlock-viewer"
+      }
+    },
+    "errors": [
+      {
+        "locations": [
+          {
+            "column": 3,
+            "line": 4
+          }
+        ],
+        "message": "Could not resolve to a Repository with the name 'cli/no-such-repo'.",
+        "path": [
+          "repository"
+        ],
+        "type": "NOT_FOUND"
+      }
+    ]
+  }
+}

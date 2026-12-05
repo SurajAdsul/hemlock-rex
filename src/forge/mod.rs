@@ -213,6 +213,9 @@ pub struct Listing {
     /// From a [`Depth::Quick`] call: no CI, reviews, threads or conflicts.
     #[serde(default)]
     pub quick: bool,
+    /// GitHub's errors about what it left out of a partial reply.
+    #[serde(default)]
+    pub warning: Option<String>,
 }
 
 /// How much of each row a listing asks for.
@@ -254,6 +257,8 @@ pub enum ForgeError {
         login: &'static str,
     },
     Network(String),
+    /// The PR's head moved off the commit an action was pinned to.
+    HeadMoved,
     Failed(String),
 }
 
@@ -267,6 +272,9 @@ impl fmt::Display for ForgeError {
                 write!(f, "{cli} isn't logged in; run: {login}")
             }
             ForgeError::Network(why) => write!(f, "network error: {why}"),
+            ForgeError::HeadMoved => {
+                f.write_str("the PR changed since you loaded it; press R to reload")
+            }
             ForgeError::Failed(why) => f.write_str(why),
         }
     }
@@ -321,12 +329,15 @@ pub struct PrPatch {
 /// Where a posted comment goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Anchor {
-    /// Lines `start..=end` of one side of a file, at the head commit.
+    /// Lines of a file at the head commit, from `start` on `start_side`
+    /// to `end` on `side`; the sides differ for lines from a removed one
+    /// to an added one.
     Line {
         commit: String,
         path: String,
-        side: DiffSide,
+        start_side: DiffSide,
         start: u32,
+        side: DiffSide,
         end: u32,
     },
     /// The whole file, at the head commit.

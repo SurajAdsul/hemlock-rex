@@ -111,10 +111,21 @@ struct Choice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Compose {
     Comment,
-    Approve,
-    RequestChanges,
-    Reply { thread: String, place: String },
-    Quote { author: String, body: String },
+    /// `head` is the commit loaded when the review began.
+    Approve {
+        head: String,
+    },
+    RequestChanges {
+        head: String,
+    },
+    Reply {
+        thread: String,
+        place: String,
+    },
+    Quote {
+        author: String,
+        body: String,
+    },
 }
 
 impl Clone for Mode {
@@ -179,6 +190,8 @@ pub struct Detail {
     mode: Mode,
     /// An action under way; one at a time.
     busy: Option<Action>,
+    /// The bodies as drawn, so a redraw doesn't parse them again.
+    markdown: crate::view::markdown::Cache,
 }
 
 impl Detail {
@@ -206,6 +219,7 @@ impl Detail {
             log: None,
             mode: Mode::Browse,
             busy: None,
+            markdown: Default::default(),
         };
         let effects = detail.reload();
         (detail, effects)
@@ -407,7 +421,10 @@ impl Detail {
                             label: method.label().to_owned(),
                             then: Box::new(Mode::Confirm {
                                 question: format!("{} {n} into {}?", method.label(), pr.base),
-                                action: Action::Merge(method),
+                                action: Action::Merge {
+                                    method,
+                                    head: pr.head_oid.clone(),
+                                },
                             }),
                         })
                         .collect();
@@ -443,7 +460,10 @@ impl Detail {
                 vec![]
             }
             (DetailKind::Issue(_), 'x') => self.confirm(format!("Reopen {n}?"), Action::Reopen),
-            (DetailKind::Pr(pr), 'r') if self.tab == Tab::Checks => self.rerun(pr.state),
+            (DetailKind::Pr(pr), 'r') if self.tab == Tab::Checks => {
+                let (state, head) = (pr.state, pr.head_oid.clone());
+                self.rerun(state, &head)
+            }
             (DetailKind::Pr(pr), 'r') => match (pr.state, pr.draft) {
                 (PrState::Open, true) => self.confirm(
                     format!("Mark {n} ready for review?"),
@@ -457,8 +477,12 @@ impl Detail {
             (DetailKind::Pr(pr), 'a' | 'A') if pr.state != PrState::Open => {
                 say(format!("{n} is {}", pr_state_word(pr.state)))
             }
-            (DetailKind::Pr(_), 'a') => self.compose(Compose::Approve),
-            (DetailKind::Pr(_), 'A') => self.compose(Compose::RequestChanges),
+            (DetailKind::Pr(pr), 'a') => self.compose(Compose::Approve {
+                head: pr.head_oid.clone(),
+            }),
+            (DetailKind::Pr(pr), 'A') => self.compose(Compose::RequestChanges {
+                head: pr.head_oid.clone(),
+            }),
             (DetailKind::Issue(_), 'm' | 'r' | 'a' | 'A') => {
                 say("Issues can be commented on, closed or reopened".to_owned())
             }
@@ -466,9 +490,9 @@ impl Detail {
         }
     }
 
-    /// Re-runs the failed jobs of the picked job's workflow run, or of the
-    /// only run that failed.
-    fn rerun(&mut self, state: PrState) -> Vec<Effect> {
+    /// Re-runs the failed jobs of the picked job's workflow run, if it ran
+    /// on `head`, the PR's head commit.
+    fn rerun(&mut self, state: PrState, head: &str) -> Vec<Effect> {
         if state != PrState::Open {
             return say(format!("{} is {}", self.number(), pr_state_word(state)));
         }
@@ -487,26 +511,37 @@ impl Detail {
                 "{name} isn't a GitHub Actions run, so it can't be re-run here"
             ));
         };
-        let failed = self
+        let Some(group) = self
             .checks
             .value
             .iter()
             .flatten()
             .find(|g| g.run == Some(run))
-            .is_some_and(|g| {
-                g.jobs.iter().any(|j| {
-                    matches!(
-                        j.outcome,
-                        forge::Outcome::Failed | forge::Outcome::Cancelled
-                    )
-                })
-            });
+        else {
+            return say(format!(
+                "{name} isn't on the PR's head; press R to reload first"
+            ));
+        };
+        if group.commit != head {
+            return say(format!(
+                "{name} ran on {}, not the PR's head {}; press R to reload first",
+                short(&group.commit),
+                short(head)
+            ));
+        }
+        let commit = group.commit.clone();
+        let failed = group.jobs.iter().any(|j| {
+            matches!(
+                j.outcome,
+                forge::Outcome::Failed | forge::Outcome::Cancelled
+            )
+        });
         if !failed {
             return say(format!("Nothing failed in {name}"));
         }
         self.confirm(
-            format!("Re-run the failed jobs of {name}?"),
-            Action::RerunFailed { run },
+            format!("Re-run the failed jobs of {name} on {}?", short(&commit)),
+            Action::RerunFailed { run, head: commit },
         )
     }
 
@@ -694,7 +729,7 @@ impl Detail {
                 Tab::Code => return self.open_code(),
                 _ => {}
             },
-            KeyCode::Char('o') => return vec![Effect::OpenBrowser(self.link())],
+            KeyCode::Char('o') => return open_web(self.link()),
             KeyCode::Char(c @ ('y' | 'Y' | 'n')) => return self.copy(c),
             KeyCode::Char('R') => return self.reload(),
             KeyCode::Char('s') => return self.send_menu(),
@@ -708,14 +743,15 @@ impl Detail {
     fn submit(&mut self, what: Compose, text: String) -> Vec<Effect> {
         let body = text.trim().to_owned();
         let action = match what {
-            Compose::Approve => Action::Approve {
+            Compose::Approve { head } => Action::Approve {
                 body: (!body.is_empty()).then_some(body),
+                head,
             },
             _ if body.is_empty() => {
                 return warn("Nothing to send: write something first, or esc to cancel".into());
             }
             Compose::Comment => Action::Comment { body },
-            Compose::RequestChanges => Action::RequestChanges { body },
+            Compose::RequestChanges { head } => Action::RequestChanges { body, head },
             Compose::Reply { thread, .. } => Action::Reply { thread, body },
             Compose::Quote { body: quoted, .. } => {
                 let quoted: Vec<String> = quoted.trim().lines().map(|l| format!("> {l}")).collect();
@@ -734,6 +770,28 @@ fn say(text: String) -> Vec<Effect> {
 
 fn warn(text: String) -> Vec<Effect> {
     vec![Effect::Warn(text)]
+}
+
+/// Opens `url` only if it's a web link: a check's or status's link is
+/// whatever the app that posted it said, and the opener takes options and
+/// other schemes too.
+fn open_web(url: String) -> Vec<Effect> {
+    let web = ["https://", "http://"].iter().any(|s| {
+        url.get(..s.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(s))
+    });
+    if web {
+        vec![Effect::OpenBrowser(url)]
+    } else {
+        warn(format!(
+            "Not opening {url:?}: only http and https links open"
+        ))
+    }
+}
+
+/// A commit's id as GitHub abbreviates it.
+fn short(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
 }
 
 fn pr_state_word(state: PrState) -> &'static str {

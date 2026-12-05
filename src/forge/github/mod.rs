@@ -48,25 +48,28 @@ impl Forge for GitHub {
         depth: Depth,
     ) -> Result<Listing, ForgeError> {
         let (document, variables) = request(scope, state, kind, depth, ME, FIRST);
-        let data = self.gh.graphql(&document, variables)?;
-        let rows = match (scope, kind) {
-            (Scope::Repo(_), Kind::Prs) => parse::repo_prs(&data).map(Rows::Prs),
-            (Scope::Repo(_), Kind::Issues) => parse::repo_issues(&data).map(Rows::Issues),
-            (Scope::Queue, Kind::Prs) => parse::queue_prs(&data).map(Rows::Prs),
-            (Scope::Queue, Kind::Issues) => parse::queue_issues(&data).map(Rows::Issues),
-        };
+        let (rows, warning) = self.partial(&document, variables, |data| match (scope, kind) {
+            (Scope::Repo(_), Kind::Prs) => parse::repo_prs(data).map(Rows::Prs),
+            (Scope::Repo(_), Kind::Issues) => parse::repo_issues(data).map(Rows::Issues),
+            (Scope::Queue, Kind::Prs) => parse::queue_prs(data).map(Rows::Prs),
+            (Scope::Queue, Kind::Issues) => parse::queue_issues(data).map(Rows::Issues),
+        })?;
         Ok(Listing {
             scope: scope.clone(),
             state,
-            rows: rows.map_err(failed)?,
+            rows,
             fetched: jiff::Timestamp::now(),
             quick: depth == Depth::Quick && kind == Kind::Prs,
+            warning,
         })
     }
 
     fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError> {
-        let data = self.gh.graphql(&query::detail(), item_vars(item))?;
-        detail::detail(&item.repo, item.number, &data).map_err(failed)
+        let (mut detail, warning) = self.partial(&query::detail(), item_vars(item), |data| {
+            detail::detail(&item.repo, item.number, data)
+        })?;
+        detail.warning = warning;
+        Ok(detail)
     }
 
     fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>, ForgeError> {
@@ -107,8 +110,10 @@ impl Forge for GitHub {
     fn act(&self, item: &ItemRef, action: &Action) -> Result<(), ForgeError> {
         let (repo, n) = (&item.repo, item.number);
         match action {
-            Action::Approve { body } => self.review(item, "APPROVE", body.as_deref()),
-            Action::RequestChanges { body } => self.review(item, "REQUEST_CHANGES", Some(body)),
+            Action::Approve { body, head } => self.review(item, "APPROVE", body.as_deref(), head),
+            Action::RequestChanges { body, head } => {
+                self.review(item, "REQUEST_CHANGES", Some(body), head)
+            }
             Action::Comment { body } => self.rest(
                 "POST",
                 &format!("repos/{repo}/issues/{n}/comments"),
@@ -118,15 +123,17 @@ impl Forge for GitHub {
                 .gh
                 .graphql(query::REPLY, json!({ "thread": thread, "body": body }))
                 .map(drop),
-            Action::Merge(method) => self.rest(
-                "PUT",
-                &format!("repos/{repo}/pulls/{n}/merge"),
-                json!({ "merge_method": match method {
-                    MergeMethod::Squash => "squash",
-                    MergeMethod::Merge => "merge",
-                    MergeMethod::Rebase => "rebase",
-                } }),
-            ),
+            Action::Merge { method, head } => self
+                .rest(
+                    "PUT",
+                    &format!("repos/{repo}/pulls/{n}/merge"),
+                    json!({ "sha": head, "merge_method": match method {
+                        MergeMethod::Squash => "squash",
+                        MergeMethod::Merge => "merge",
+                        MergeMethod::Rebase => "rebase",
+                    } }),
+                )
+                .map_err(head_moved),
             Action::SetDraft(draft) => {
                 let (n, repo) = (n.to_string(), repo.to_string());
                 let mut args = vec!["pr", "ready", &n, "-R", &repo];
@@ -153,22 +160,56 @@ impl Forge for GitHub {
                 &format!("repos/{repo}/issues/{n}"),
                 json!({ "state": "open" }),
             ),
-            Action::RerunFailed { run } => self.rest(
-                "POST",
-                &format!("repos/{repo}/actions/runs/{run}/rerun-failed-jobs"),
-                json!({}),
-            ),
+            Action::RerunFailed { run, head } => {
+                // The re-run API names only the run, so check the head first.
+                let pr = self
+                    .gh
+                    .rest("GET", &format!("repos/{repo}/pulls/{n}"), None)?;
+                if pr.pointer("/head/sha").and_then(Value::as_str) != Some(head) {
+                    return Err(ForgeError::HeadMoved);
+                }
+                self.rest(
+                    "POST",
+                    &format!("repos/{repo}/actions/runs/{run}/rerun-failed-jobs"),
+                    json!({}),
+                )
+            }
         }
     }
 }
 
 impl GitHub {
+    /// Runs a query whose reply may be partial. It counts if `parse` finds
+    /// what it needs, with GitHub's errors as a warning; if not, GitHub's
+    /// errors are the failure.
+    fn partial<T>(
+        &self,
+        document: &str,
+        variables: Value,
+        parse: impl FnOnce(&Value) -> anyhow::Result<T>,
+    ) -> Result<(T, Option<String>), ForgeError> {
+        let (data, said) = self.gh.graphql_partial(document, variables)?;
+        match (parse(&data), said) {
+            (Ok(value), said) => Ok((value, said.map(|s| format!("GitHub said: {s}")))),
+            (Err(_), Some(said)) => Err(ForgeError::Failed(format!("GitHub said: {said}"))),
+            (Err(err), None) => Err(failed(err)),
+        }
+    }
+
     fn rest(&self, method: &str, path: &str, body: Value) -> Result<(), ForgeError> {
         self.gh.rest(method, path, Some(&body)).map(drop)
     }
 
-    fn review(&self, pr: &ItemRef, event: &str, body: Option<&str>) -> Result<(), ForgeError> {
-        let mut review = json!({ "event": event });
+    /// GitHub records a review on an older commit of the PR as given on
+    /// that commit; it refuses only a commit that's no longer in the PR.
+    fn review(
+        &self,
+        pr: &ItemRef,
+        event: &str,
+        body: Option<&str>,
+        head: &str,
+    ) -> Result<(), ForgeError> {
+        let mut review = json!({ "event": event, "commit_id": head });
         if let Some(body) = body.filter(|b| !b.trim().is_empty()) {
             review["body"] = json!(body);
         }
@@ -177,6 +218,20 @@ impl GitHub {
             &format!("repos/{}/pulls/{}/reviews", pr.repo, pr.number),
             review,
         )
+        .map_err(head_moved)
+    }
+}
+
+/// GitHub's refusals of an action pinned to a head that has moved: a
+/// merge's `sha` (409), or a review's `commit_id` after a force-push (422).
+fn head_moved(err: ForgeError) -> ForgeError {
+    const MOVED: [&str; 2] = [
+        "Head branch was modified",
+        "The commitOID is not part of the pull request",
+    ];
+    match err {
+        ForgeError::Failed(why) if MOVED.iter().any(|m| why.contains(m)) => ForgeError::HeadMoved,
+        err => err,
     }
 }
 
@@ -574,6 +629,7 @@ mod tests {
             (pr.head.as_str(), pr.base.as_str()),
             ("fix/issue-14946-existing-linked-branch", "trunk")
         );
+        assert_eq!(pr.head_oid, "0a4c026604c7ea2d24c447e246900b0c004b5757");
         assert_eq!(
             (pr.state, pr.merge, pr.review, pr.ci),
             (
@@ -775,7 +831,10 @@ mod tests {
         };
         let cases: Vec<(Action, Vec<&str>, Value)> = vec![
             (
-                Action::Approve { body: None },
+                Action::Approve {
+                    body: None,
+                    head: "abc".into(),
+                },
                 vec![
                     "api",
                     "-X",
@@ -784,11 +843,12 @@ mod tests {
                     "--input",
                     "-",
                 ],
-                json!({"event": "APPROVE"}),
+                json!({"event": "APPROVE", "commit_id": "abc"}),
             ),
             (
                 Action::Approve {
                     body: Some("lgtm".into()),
+                    head: "abc".into(),
                 },
                 vec![
                     "api",
@@ -798,11 +858,12 @@ mod tests {
                     "--input",
                     "-",
                 ],
-                json!({"event": "APPROVE", "body": "lgtm"}),
+                json!({"event": "APPROVE", "body": "lgtm", "commit_id": "abc"}),
             ),
             (
                 Action::RequestChanges {
                     body: "fix it".into(),
+                    head: "abc".into(),
                 },
                 vec![
                     "api",
@@ -812,7 +873,7 @@ mod tests {
                     "--input",
                     "-",
                 ],
-                json!({"event": "REQUEST_CHANGES", "body": "fix it"}),
+                json!({"event": "REQUEST_CHANGES", "body": "fix it", "commit_id": "abc"}),
             ),
             (
                 Action::Comment { body: "hi".into() },
@@ -827,7 +888,10 @@ mod tests {
                 json!({"body": "hi"}),
             ),
             (
-                Action::Merge(MergeMethod::Rebase),
+                Action::Merge {
+                    method: MergeMethod::Rebase,
+                    head: "abc".into(),
+                },
                 vec![
                     "api",
                     "-X",
@@ -836,7 +900,7 @@ mod tests {
                     "--input",
                     "-",
                 ],
-                json!({"merge_method": "rebase"}),
+                json!({"merge_method": "rebase", "sha": "abc"}),
             ),
             (
                 Action::Close,
@@ -857,18 +921,6 @@ mod tests {
                 Action::Reopen,
                 vec!["api", "-X", "PATCH", "repos/o/r/issues/7", "--input", "-"],
                 json!({"state": "open"}),
-            ),
-            (
-                Action::RerunFailed { run: 42 },
-                vec![
-                    "api",
-                    "-X",
-                    "POST",
-                    "repos/o/r/actions/runs/42/rerun-failed-jobs",
-                    "--input",
-                    "-",
-                ],
-                json!({}),
             ),
         ];
         for (action, args, body) in cases {
@@ -910,6 +962,38 @@ mod tests {
         );
     }
 
+    /// The re-run API names only the run, so the PR's head is checked
+    /// first: a run on an older commit isn't re-run.
+    #[test]
+    fn a_rerun_goes_only_to_a_run_on_the_prs_head() {
+        let pr = ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number: 7,
+        };
+        let rerun = Action::RerunFailed {
+            run: 42,
+            head: "abc".into(),
+        };
+        let (github, sent) = replay(Replay::ok(r#"{"head":{"sha":"abc"}}"#));
+        github.act(&pr, &rerun).unwrap();
+        let args = sent.args.lock().unwrap();
+        assert_eq!(args[0], ["api", "-X", "GET", "repos/o/r/pulls/7"]);
+        assert_eq!(
+            args[1],
+            [
+                "api",
+                "-X",
+                "POST",
+                "repos/o/r/actions/runs/42/rerun-failed-jobs",
+                "--input",
+                "-"
+            ]
+        );
+        let (github, sent) = replay(Replay::ok(r#"{"head":{"sha":"def"}}"#));
+        assert_eq!(github.act(&pr, &rerun), Err(ForgeError::HeadMoved));
+        assert_eq!(sent.args.lock().unwrap().len(), 1, "nothing re-run");
+    }
+
     /// Recorded from the sandbox repo: approving your own PR.
     #[test]
     fn a_refused_action_reports_githubs_reason() {
@@ -919,8 +1003,15 @@ mod tests {
             "gh: Unprocessable Entity (HTTP 422)",
         ));
         let pr = cli_item(2);
+        let head = || "abc".to_owned();
         assert_eq!(
-            github.act(&pr, &Action::Approve { body: None }),
+            github.act(
+                &pr,
+                &Action::Approve {
+                    body: None,
+                    head: head()
+                }
+            ),
             Err(ForgeError::Failed(
                 "GitHub said: Review Can not approve your own pull request".into()
             ))
@@ -930,11 +1021,46 @@ mod tests {
             r#"{"message":"Pull Request is not mergeable","documentation_url":"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"405"}"#,
             "gh: Pull Request is not mergeable (HTTP 405)",
         ));
+        let merge = Action::Merge {
+            method: MergeMethod::Squash,
+            head: head(),
+        };
         assert_eq!(
-            github.act(&pr, &Action::Merge(MergeMethod::Squash)),
+            github.act(&pr, &merge),
             Err(ForgeError::Failed(
                 "GitHub said: Pull Request is not mergeable".into()
             ))
+        );
+    }
+
+    /// Recorded from the sandbox repo: a merge pinned to the commit before
+    /// the last push, and a review pinned to a commit not in the PR.
+    #[test]
+    fn an_action_on_a_moved_head_says_to_reload() {
+        let pr = cli_item(17);
+        let (github, _) = replay(Replay::exit(
+            Some(1),
+            r#"{"message":"Head branch was modified. Review and try the merge again.","documentation_url":"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"409"}"#,
+            "gh: Head branch was modified. Review and try the merge again. (HTTP 409)",
+        ));
+        let merge = Action::Merge {
+            method: MergeMethod::Squash,
+            head: "682c761bfd04657bb193637a72c31687560b3b5a".into(),
+        };
+        assert_eq!(github.act(&pr, &merge), Err(ForgeError::HeadMoved));
+        let (github, _) = replay(Replay::exit(
+            Some(1),
+            r#"{"message":"Unprocessable Entity","errors":["The commitOID is not part of the pull request"],"documentation_url":"https://docs.github.com/rest/pulls/reviews#create-a-review-for-a-pull-request","status":"422"}"#,
+            "gh: Unprocessable Entity (HTTP 422)",
+        ));
+        let review = Action::RequestChanges {
+            body: "fix".into(),
+            head: "1111111111111111111111111111111111111111".into(),
+        };
+        assert_eq!(github.act(&pr, &review), Err(ForgeError::HeadMoved));
+        assert_eq!(
+            ForgeError::HeadMoved.to_string(),
+            "the PR changed since you loaded it; press R to reload"
         );
     }
 
@@ -968,6 +1094,111 @@ mod tests {
             ])
             .unwrap();
         std::fs::write(format!("{dir}/job-log.txt"), log).unwrap();
+    }
+
+    /// A field GitHub refuses to non-collaborators of cli/cli, so a reply
+    /// comes back partial: the rest of the data, and `errors`.
+    const REFUSED: &str = "refused: repository(owner: \"cli\", name: \"cli\") { collaborators(first: 1) { totalCount } }";
+
+    /// Re-records the partial replies: the queue's PR searches and a PR's
+    /// detail with [`REFUSED`] added, and a repo listing of a repo that
+    /// doesn't exist. Each file holds gh's exit code and what it printed.
+    /// `cargo test record_partial_fixtures -- --ignored`
+    #[test]
+    #[ignore = "calls GitHub through gh"]
+    fn record_partial_fixtures() {
+        let dir = format!("{}/src/forge/github/fixtures", env!("CARGO_MANIFEST_DIR"));
+        let record = |name: &str, document: String, variables: Value| {
+            let body = json!({ "query": document, "variables": variables }).to_string();
+            let mut child = std::process::Command::new("gh")
+                .args(["api", "graphql", "--input", "-"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(&mut child.stdin.take().unwrap(), body.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            let mut reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+            if let Some(login) = reply.pointer_mut("/data/viewer/login") {
+                *login = json!("hemlock-viewer");
+            }
+            let text = serde_json::to_string_pretty(&json!({
+                "exit": out.status.code(),
+                "reply": reply,
+            }))
+            .unwrap();
+            std::fs::write(format!("{dir}/{name}"), text + "\n").unwrap();
+        };
+        let (document, mut variables) = request(
+            &Scope::Queue,
+            ItemState::Open,
+            Kind::Prs,
+            Depth::Full,
+            "BagToad",
+            3,
+        );
+        for value in variables.as_object_mut().unwrap().values_mut() {
+            if let Some(q) = value.as_str() {
+                *value = json!(format!("{q} repo:cli/cli"));
+            }
+        }
+        let document = document.replacen(
+            "viewer { login }",
+            &format!("viewer {{ login }} {REFUSED}"),
+            1,
+        );
+        record("partial-queue.json", document, variables);
+        let document =
+            query::detail().replacen("  repository(", &format!("  {REFUSED}\n  repository("), 1);
+        record("partial-detail.json", document, item_vars(&cli_item(15163)));
+        let nope = Scope::Repo("cli/no-such-repo".parse().unwrap());
+        let (document, variables) =
+            request(&nope, ItemState::Open, Kind::Prs, Depth::Full, "BagToad", 3);
+        record("partial-no-repo.json", document, variables);
+    }
+
+    /// A recorded partial reply, as gh printed it with its exit code.
+    fn partial(name: &str) -> (GitHub, Arc<Replay>) {
+        let path = format!(
+            "{}/src/forge/github/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let file: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let code = file["exit"].as_i64().map(|c| c as i32);
+        replay(Replay::exit(code, file["reply"].to_string(), ""))
+    }
+
+    const SAID: &str = "GitHub said: You do not have permission to view repository collaborators.";
+
+    #[test]
+    fn a_partial_listing_keeps_its_rows_and_warns() {
+        let (github, _) = partial("partial-queue.json");
+        let listing = github
+            .list(&Scope::Queue, ItemState::Open, Kind::Prs, Depth::Full)
+            .unwrap();
+        assert!(listing.len() > 0, "{listing:?}");
+        assert_eq!(listing.warning.as_deref(), Some(SAID));
+    }
+
+    #[test]
+    fn a_partial_detail_keeps_the_item_and_warns() {
+        let (github, _) = partial("partial-detail.json");
+        let detail = github.detail(&cli_item(15163)).unwrap();
+        assert!(matches!(detail.kind, DetailKind::Issue(_)), "{detail:?}");
+        assert_eq!(detail.warning.as_deref(), Some(SAID));
+    }
+
+    #[test]
+    fn a_partial_reply_without_what_the_call_needs_fails_with_githubs_words() {
+        let (github, _) = partial("partial-no-repo.json");
+        let nope = Scope::Repo("cli/no-such-repo".parse().unwrap());
+        assert_eq!(
+            github.list(&nope, ItemState::Open, Kind::Prs, Depth::Full),
+            Err(ForgeError::Failed(
+                "GitHub said: Could not resolve to a Repository with the name 'cli/no-such-repo'."
+                    .into()
+            ))
+        );
     }
 
     /// Re-records the fixtures from public cli/cli data, with the same
