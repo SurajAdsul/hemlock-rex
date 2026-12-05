@@ -42,7 +42,7 @@ Suggested build order: agent inbox, send output to agent, ports panel, project t
 
 **What:** a popup listing every port that programs in any pane are listening on, with the program, pane and project. Enter opens `http://localhost:<port>` in the browser; other keys copy the URL, jump to the pane, or stop the program.
 
-**Rex pieces:** terminal block method `ports` (probed: returns port, address, protocol, pid, first_seen_at), `rex open` (CLI), `session.focus_block`.
+**Rex pieces:** terminal block method `ports` (probed: returns port, address, protocol, pid, first_seen_at), `rex open` (CLI), `session.focus_block`. Shown in Rex's palette (see "Rex's palette as the picker").
 
 **Open questions:** whether "stop" sends Ctrl-C to the pane or signals the pid; showing ports of remote sessions (later, with `rex forward`).
 
@@ -50,7 +50,7 @@ Suggested build order: agent inbox, send output to agent, ports panel, project t
 
 **What:** a picker of the current project's tasks, read from `package.json` scripts, `Makefile`, `justfile`, `Cargo.toml` (build, test, run) and `.hemlock/tasks.toml` for custom ones. Enter runs the task in a new split beside the current pane; a modifier runs it in a new window or a floating pane.
 
-**Rex pieces:** terminal block method `pwd` / `process` cwd (probed), `session.new_split` with a command (probed via `new_layer`, same layout format).
+**Rex pieces:** terminal block method `pwd` / `process` cwd (probed), `session.new_split` with a command (probed via `new_layer`, same layout format). Shown in Rex's palette (see "Rex's palette as the picker").
 
 **Open questions:** whether to remember the last-run task per project and offer "run again".
 
@@ -61,6 +61,45 @@ Suggested build order: agent inbox, send output to agent, ports panel, project t
 **Rex pieces:** `session.create` with an initial layout (probed in e2e), `session.list` to find an existing session by label.
 
 **Open questions:** how this sits next to Rex's own session restore; whether to offer "save the current layout to the file".
+
+## Chosen from leaf (2026-12-05)
+
+Easy pieces taken from leaf (`~/.config/rex/plugins/leaf`, `leaf --help`). leaf's large features (browser, simulators, reader, whiteboard, voices, diff/plan/PR review) are left to leaf.
+
+Suggested order: `hemlock upgrade` and `hemlock config` first (they smooth every later release), then choose agent pane with send output to agent, then agent setup.
+
+### 6. `hemlock upgrade [--check]`
+
+**What:** checks GitHub for a newer release. `--check` only reports. Otherwise runs the upgrade that matches how HemLock was installed: `brew upgrade SurajAdsul/tap/hemlock` for a Homebrew path, `cargo install hemlock-rex` for `~/.cargo/bin`, the release's shell installer otherwise. Then runs `hemlock rex install` so the plugin files match the new binary (the mismatch doctor reports as `plugin-files`).
+
+**Pieces:** GitHub releases API (`/repos/SurajAdsul/hemlock-rex/releases/latest`), the binary's own path to tell the install method, existing `rex install`. **Size:** small.
+
+### 7. `hemlock config [path | check | keys]`
+
+**What:** `path` prints where `config.toml`, the prompts folder and usage state live; `check` parses `config.toml` and reports errors the way doctor's `plan` check does; `keys` lists every HemLock action with its key and whether Rex has it bound.
+
+**Pieces:** existing `config::load_plan`, `paths`, and doctor's keymap matching. **Size:** small.
+
+### 8. Choose agent pane
+
+**What:** pick which running agent pane (or which agent CLI, when none is running) receives HemLock's sends, with "any agent pane: the most recent one in this tab" as the default. Used by send output to agent and the agent inbox.
+
+**Pieces:** `program_status` and `process` per pane (probed), Rex's palette picker (`rex.ui.pick`, below). **Size:** small.
+
+### 9. `hemlock agent setup`
+
+**What:** installs a skill for Claude Code and Codex so an agent can use HemLock itself, for example save a prompt with `hemlock prompts new`, list ports, or open the inbox. Mirrors `rex skill setup`, including `--dry-run`.
+
+**Pieces:** agent skill folders (`~/.claude/skills`, `~/.agents/skills`, the same places `rex skill setup` writes). **Size:** small to medium.
+
+### Technique: Rex's palette as the picker
+
+leaf asks its questions in Rex's own command palette with `rex.ui.pick` (present in Rex 1.0.1; checked with `rex do`). Items are `{id, title, subtitle, icon, detail}`, as leaf's `--list` commands print them. The **ports panel** (3) and **project tasks** (4) should use it instead of a popup TUI: less code, the native Rex look, and it works in remote sessions. Prompts keeps its popup because it needs a preview and a fill-in form. Check `type(rex.ui.pick) == "function"` before using it, as leaf does.
+
+### Not easy (noted from leaf)
+
+- **Ask agent about a selection in any pane:** leaf does it only inside its own documents and diffs. Rex exposes no pane selection that we found (`clipboard_read` sees only OSC 52 copies).
+- **Run on remote hosts:** leaf runs itself on the host and installs it with cargo if missing. It would lift HemLock's local-only limit; medium work.
 
 ## Ideas, not yet chosen
 
