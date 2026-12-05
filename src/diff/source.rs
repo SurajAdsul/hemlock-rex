@@ -252,6 +252,11 @@ pub fn load(spec: &Spec, cwd: &Path) -> Result<Patch> {
                     format!("branch {base}"),
                 )
             }
+            Source::Range(range) if range.starts_with('-') => {
+                bail!(
+                    "{range:?} isn't a range: it starts with -, so git would take it as an option"
+                )
+            }
             Source::Range(range) => (
                 vec![range.clone()],
                 !range.contains(".."),
@@ -663,6 +668,12 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(summary(&range), summary(&rev));
         assert!(!range.new_is_worktree);
+
+        let written = repo.path().join("written");
+        let option = format!("--output={}", written.display());
+        let err = repo.load(Source::Range(option), &[]).unwrap_err();
+        assert!(err.to_string().contains("isn't a range"), "{err}");
+        assert!(!written.exists(), "git took the range as an option");
     }
 
     #[test]
