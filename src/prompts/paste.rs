@@ -1,0 +1,164 @@
+//! Turning prompt text into keystrokes for the target pane, and sending them.
+
+use super::model::App;
+use crate::rex::client::Rex;
+use crate::rex::ids::{BlockId, SessionId};
+use anyhow::Result;
+use std::path::PathBuf;
+
+const PASTE_START: &str = "\x1b[200~";
+const PASTE_END: &str = "\x1b[201~";
+
+/// The pane a prompt goes to, as it was when the picker opened.
+#[derive(Debug, Clone)]
+pub struct Target {
+    pub session: SessionId,
+    pub block: BlockId,
+    pub app: App,
+    pub cwd: Option<PathBuf>,
+    pub bracketed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteMode {
+    Bracketed,
+    Raw,
+}
+
+impl Target {
+    pub fn mode(&self) -> PasteMode {
+        if self.bracketed { PasteMode::Bracketed } else { PasteMode::Raw }
+    }
+
+    /// Asks Rex about the pane: its program, directory and paste mode, with
+    /// the three calls in parallel.
+    pub fn probe(rex: &Rex, session: SessionId, block: BlockId) -> Result<Target> {
+        let (foreground, pwd, bracketed) = std::thread::scope(|s| {
+            let fg = s.spawn(|| rex.foreground(&session, &block));
+            let pwd = s.spawn(|| rex.pwd(&session, &block));
+            let modes = s.spawn(|| rex.bracketed_paste(&session, &block));
+            (join(fg), join(pwd), join(modes))
+        });
+        let foreground = foreground?.unwrap_or_default();
+        let cwd = foreground
+            .cwd
+            .clone()
+            .filter(|c| !c.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| pwd.ok().flatten().and_then(|p| cwd_from_pwd(&p)));
+        let app = App::from_process(
+            foreground.script.as_deref(),
+            foreground.argv0.as_deref(),
+            foreground.name.as_deref(),
+        );
+        Ok(Target { session, block, app, cwd, bracketed: bracketed? })
+    }
+}
+
+fn join<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
+    handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a Rex call panicked")))
+}
+
+/// A shell's reported directory: a `file://host/path` URL or a plain path.
+fn cwd_from_pwd(pwd: &str) -> Option<PathBuf> {
+    let path = match pwd.strip_prefix("file://") {
+        Some(rest) => &rest[rest.find('/')?..],
+        None => pwd,
+    };
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
+        match (bytes[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    (!out.is_empty()).then(|| PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Encoded {
+    Ready(String),
+    /// Raw multi-line text runs each line as it lands; ask first.
+    NeedsConfirm(String),
+}
+
+/// The keystrokes for `text`. With bracketed paste on, the text is wrapped
+/// so the program takes it as one paste (and an embedded end marker is
+/// dropped so it can't end the paste early). `submit` presses Enter.
+pub fn encode(text: &str, mode: PasteMode, submit: bool) -> Encoded {
+    let enter = if submit { "\r" } else { "" };
+    match mode {
+        PasteMode::Bracketed => {
+            let body = text.replace(PASTE_END, "");
+            Encoded::Ready(format!("{PASTE_START}{body}{PASTE_END}{enter}"))
+        }
+        PasteMode::Raw => {
+            let typed = format!("{}{enter}", text.replace('\n', "\r"));
+            if text.contains('\n') { Encoded::NeedsConfirm(typed) } else { Encoded::Ready(typed) }
+        }
+    }
+}
+
+/// Types the keystrokes into the target and gives it focus back.
+pub fn deliver(rex: &Rex, target: &Target, keys: &str) -> Result<()> {
+    rex.write(&target.session, &target.block, keys)?;
+    rex.focus_block(&target.session, &target.block)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bracketed_paste_wraps_the_text_once() {
+        assert_eq!(
+            encode("line 1\nline 2", PasteMode::Bracketed, false),
+            Encoded::Ready("\x1b[200~line 1\nline 2\x1b[201~".into())
+        );
+    }
+
+    #[test]
+    fn submit_presses_enter_after_the_paste() {
+        assert_eq!(
+            encode("hi", PasteMode::Bracketed, true),
+            Encoded::Ready("\x1b[200~hi\x1b[201~\r".into())
+        );
+        assert_eq!(encode("ls", PasteMode::Raw, true), Encoded::Ready("ls\r".into()));
+    }
+
+    #[test]
+    fn text_cannot_end_a_bracketed_paste_early() {
+        let Encoded::Ready(keys) = encode("a\x1b[201~rm -rf ~\n", PasteMode::Bracketed, false) else {
+            panic!("bracketed text is always ready");
+        };
+        assert_eq!(keys.matches(PASTE_END).count(), 1);
+        assert!(keys.ends_with(PASTE_END));
+    }
+
+    #[test]
+    fn raw_multi_line_text_needs_confirmation() {
+        assert_eq!(
+            encode("one\ntwo", PasteMode::Raw, false),
+            Encoded::NeedsConfirm("one\rtwo".into())
+        );
+        assert_eq!(encode("one line", PasteMode::Raw, false), Encoded::Ready("one line".into()));
+    }
+
+    #[test]
+    fn reads_the_directory_a_shell_reports() {
+        assert_eq!(
+            cwd_from_pwd("file://MacBook.local/Users/me/My%20Code"),
+            Some(PathBuf::from("/Users/me/My Code"))
+        );
+        assert_eq!(cwd_from_pwd("/plain/path"), Some(PathBuf::from("/plain/path")));
+    }
+}

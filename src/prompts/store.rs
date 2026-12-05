@@ -1,0 +1,317 @@
+//! The prompt library on disk: one Markdown file per prompt, with YAML
+//! frontmatter, and a usage file kept apart so prompt files stay clean.
+
+use super::model::{App, Prompt, PromptId};
+use super::template::Template;
+use crate::paths::{Dirs, write_atomic};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+
+pub struct Library {
+    pub prompts: Vec<Prompt>,
+    pub usage: Usage,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Usage(pub BTreeMap<String, Use>);
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Use {
+    pub count: u32,
+    /// Unix seconds.
+    pub last_used: i64,
+}
+
+impl Usage {
+    pub fn of(&self, id: &PromptId) -> Option<Use> {
+        self.0.get(id.as_str()).copied()
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Frontmatter {
+    title: Option<String>,
+    tags: Vec<String>,
+    apps: Vec<String>,
+    submit: bool,
+    pinned: Option<u8>,
+}
+
+impl Library {
+    /// Loads every prompt, seeding examples the first time. A file that
+    /// doesn't parse is skipped and reported, never fatal.
+    pub fn load(dirs: &Dirs) -> Result<(Library, Vec<String>)> {
+        if !dirs.prompts.exists() {
+            seed(dirs)?;
+        }
+        let mut warnings = Vec::new();
+        let mut prompts = Vec::new();
+        let entries = fs::read_dir(&dirs.prompts)
+            .with_context(|| format!("reading {}", dirs.prompts.display()))?;
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_none_or(|e| e != "md") {
+                continue;
+            }
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            let loaded = stem
+                .parse::<PromptId>()
+                .map_err(anyhow::Error::msg)
+                .and_then(|id| Ok(parse_prompt(id, &fs::read_to_string(&path)?)?));
+            match loaded {
+                Ok(prompt) => prompts.push(prompt),
+                Err(e) => warnings.push(format!("skipped {}: {e:#}", path.display())),
+            }
+        }
+        prompts.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let usage = match fs::read(&dirs.usage_file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+                warnings.push(format!("ignored {}: {e}", dirs.usage_file.display()));
+                Usage::default()
+            }),
+            Err(_) => Usage::default(),
+        };
+        Ok((Library { prompts, usage }, warnings))
+    }
+
+    pub fn get(&self, id: &PromptId) -> Option<&Prompt> {
+        self.prompts.iter().find(|p| &p.id == id)
+    }
+}
+
+pub fn path_of(dirs: &Dirs, id: &PromptId) -> PathBuf {
+    dirs.prompts.join(format!("{id}.md"))
+}
+
+pub fn parse_prompt(id: PromptId, text: &str) -> Result<Prompt> {
+    let text = text.replace("\r\n", "\n");
+    let (front, body) = split_frontmatter(&text);
+    let front: Frontmatter = match front {
+        Some(yaml) if !yaml.trim().is_empty() => {
+            serde_norway::from_str(yaml).context("reading the frontmatter")?
+        }
+        _ => Frontmatter::default(),
+    };
+    if let Some(slot) = front.pinned
+        && !(1..=9).contains(&slot)
+    {
+        bail!("pinned must be 1 to 9, not {slot}");
+    }
+    Ok(Prompt {
+        title: front.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| id.to_string()),
+        id,
+        tags: front.tags,
+        apps: front.apps.iter().map(|a| App::named(a)).collect(),
+        submit: front.submit,
+        pinned: front.pinned,
+        body: Template::parse(body.trim_start_matches('\n').trim_end()),
+    })
+}
+
+/// `---\n<yaml>\n---\n<body>`; a file without the opening line is all body.
+fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
+    let Some(rest) = text.strip_prefix("---\n") else {
+        return (None, text);
+    };
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end() == "---" {
+            return (Some(&rest[..offset]), &rest[offset + line.len()..]);
+        }
+        offset += line.len();
+    }
+    (None, text)
+}
+
+/// Counts a paste, for frecency ranking.
+pub fn record_use(dirs: &Dirs, id: &PromptId, now: i64) -> Result<()> {
+    let mut usage: Usage = fs::read(&dirs.usage_file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let entry = usage.0.entry(id.to_string()).or_insert(Use { count: 0, last_used: now });
+    entry.count += 1;
+    entry.last_used = now;
+    write_atomic(&dirs.usage_file, serde_json::to_string_pretty(&usage)?.as_bytes())
+}
+
+const NEW_PROMPT: &str = "---
+title: New prompt
+tags: []
+apps: []        # claude, codex, shell: ranks this prompt first in those panes
+submit: false   # true presses Enter after pasting
+# pinned: 3     # 1 to 9: press that digit in the picker to paste
+# In the body, {{cwd}}, {{branch}}, {{clipboard}} and {{date}} are filled in
+# for you; any other {{name}} is asked for when you paste.
+---
+Write the prompt here.
+";
+
+/// Creates a prompt file from a template and returns its path. Without an
+/// id, picks the first free `new-prompt`, `new-prompt-2`, and so on.
+pub fn create(dirs: &Dirs, id: Option<PromptId>) -> Result<PathBuf> {
+    fs::create_dir_all(&dirs.prompts)?;
+    let path = match id {
+        Some(id) => {
+            let path = path_of(dirs, &id);
+            if path.exists() {
+                bail!("{} already exists", path.display());
+            }
+            path
+        }
+        None => (1..)
+            .map(|n| match n {
+                1 => dirs.prompts.join("new-prompt.md"),
+                n => dirs.prompts.join(format!("new-prompt-{n}.md")),
+            })
+            .find(|p| !p.exists())
+            .context("no free name")?,
+    };
+    write_atomic(&path, NEW_PROMPT.as_bytes())?;
+    Ok(path)
+}
+
+pub fn remove(dirs: &Dirs, id: &PromptId) -> Result<()> {
+    let path = path_of(dirs, id);
+    fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))
+}
+
+const SEEDS: &[(&str, &str)] = &[
+    (
+        "review-branch",
+        "---
+title: Review this branch
+tags: [review, git]
+apps: [claude, codex]
+pinned: 1
+---
+Review the changes on branch {{branch}} in {{cwd}} against its base branch.
+Point out bugs, missing tests, and anything a reviewer would flag. Don't edit any files yet.
+",
+    ),
+    (
+        "explain-error",
+        "---
+title: Explain an error
+tags: [debug]
+apps: [claude, codex]
+pinned: 2
+---
+I hit this error while {{doing_what}}:
+
+{{clipboard}}
+
+Explain what causes it and suggest the smallest fix.
+",
+    ),
+    (
+        "recent-commits",
+        "---
+title: Recent commits
+tags: [git]
+apps: [shell]
+submit: true
+---
+git log --oneline --decorate -n 15
+",
+    ),
+];
+
+fn seed(dirs: &Dirs) -> Result<()> {
+    fs::create_dir_all(&dirs.prompts)
+        .with_context(|| format!("creating {}", dirs.prompts.display()))?;
+    for (id, text) in SEEDS {
+        write_atomic(&dirs.prompts.join(format!("{id}.md")), text.as_bytes())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prompts::template::{Builtin, user_vars};
+
+    fn id(s: &str) -> PromptId {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn reads_frontmatter_and_body() {
+        let p = parse_prompt(
+            id("fix"),
+            "---\ntitle: Fix it\ntags: [a, b]\napps:\n  - claude\n  - zsh\nsubmit: true\npinned: 3\n---\n\nFix {{thing}} in {{cwd}}.\n\n",
+        )
+        .unwrap();
+        assert_eq!(p.title, "Fix it");
+        assert_eq!(p.tags, ["a", "b"]);
+        assert_eq!(p.apps, [App::Claude, App::Shell]);
+        assert!(p.submit);
+        assert_eq!(p.pinned, Some(3));
+        assert_eq!(user_vars(&p.body), ["thing"]);
+        assert_eq!(p.body.builtins().collect::<Vec<_>>(), [Builtin::Cwd]);
+    }
+
+    #[test]
+    fn a_file_without_frontmatter_is_all_body_titled_by_its_id() {
+        let p = parse_prompt(id("plain"), "just text\n").unwrap();
+        assert_eq!(p.title, "plain");
+        assert!(!p.submit && p.pinned.is_none());
+    }
+
+    #[test]
+    fn bad_pins_and_bad_yaml_are_errors() {
+        assert!(parse_prompt(id("x"), "---\npinned: 12\n---\nbody").is_err());
+        assert!(parse_prompt(id("x"), "---\ntags: [unclosed\n---\nbody").is_err());
+    }
+
+    #[test]
+    fn first_load_seeds_examples_and_later_loads_keep_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+
+        let (lib, warnings) = Library::load(&dirs).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(lib.prompts.len(), 3);
+        let uses_location = lib.prompts.iter().any(|p| {
+            p.body.builtins().any(|b| b == Builtin::Cwd) && p.body.builtins().any(|b| b == Builtin::Branch)
+        });
+        assert!(uses_location, "a seed uses the cwd and branch builtins");
+        assert!(lib.prompts.iter().any(|p| !user_vars(&p.body).is_empty()), "a seed has a user variable");
+
+        remove(&dirs, &id("recent-commits")).unwrap();
+        fs::write(dirs.prompts.join("broken.md"), "---\npinned: 0\n---\nx").unwrap();
+        let (lib, warnings) = Library::load(&dirs).unwrap();
+        assert_eq!(lib.prompts.len(), 2, "removed prompts aren't re-seeded");
+        assert_eq!(warnings.len(), 1, "the broken file is reported: {warnings:?}");
+    }
+
+    #[test]
+    fn usage_counts_and_timestamps_each_paste() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        record_use(&dirs, &id("a"), 100).unwrap();
+        record_use(&dirs, &id("a"), 200).unwrap();
+        let (lib, _) = Library::load(&dirs).unwrap();
+        let used = lib.usage.of(&id("a")).unwrap();
+        assert_eq!((used.count, used.last_used), (2, 200));
+    }
+
+    #[test]
+    fn new_prompts_get_free_names_and_parse() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        let first = create(&dirs, None).unwrap();
+        let second = create(&dirs, None).unwrap();
+        assert_eq!(first.file_name().unwrap(), "new-prompt.md");
+        assert_eq!(second.file_name().unwrap(), "new-prompt-2.md");
+        assert!(create(&dirs, Some(id("new-prompt"))).is_err());
+        let p = parse_prompt(id("new-prompt"), &fs::read_to_string(first).unwrap()).unwrap();
+        assert_eq!(p.title, "New prompt");
+    }
+}

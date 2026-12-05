@@ -20,11 +20,15 @@ enum Cmd {
     /// Install, uninstall, or inspect HemLock's Rex plugin.
     #[command(subcommand)]
     Rex(rex::Cmd),
+    /// Use and manage the prompt library.
+    #[command(subcommand)]
+    Prompts(prompts::Cmd),
 }
 
 fn main() -> ExitCode {
     let result = match Cli::parse().cmd {
         Cmd::Rex(cmd) => rex::run(cmd),
+        Cmd::Prompts(cmd) => prompts::run(cmd),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
