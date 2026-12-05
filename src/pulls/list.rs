@@ -327,12 +327,20 @@ impl Screen for List {
     }
 
     fn done(&mut self, done: &Done) -> Vec<Effect> {
-        let Done::Listing {
-            scope,
-            state,
-            cached,
-            result,
-        } = done;
+        let (scope, state, cached, result) = match done {
+            Done::Listing {
+                scope,
+                state,
+                cached,
+                result,
+            } => (scope, state, cached, result),
+            // A PR or issue changed under a Detail screen: the rows are stale.
+            Done::Acted { result: Ok(()), .. } => {
+                self.slots.values_mut().for_each(|slot| slot.fresh = false);
+                return vec![self.fetch()];
+            }
+            _ => return vec![],
+        };
         let slot = self.slots.entry((scope.clone(), *state)).or_default();
         match result {
             Ok(listing) => {

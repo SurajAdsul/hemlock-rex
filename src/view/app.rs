@@ -6,13 +6,18 @@
 //! terminal, `gh` or Rex.
 
 use super::control::{self, Incoming, Request};
-use crate::forge::{Forge, ForgeError, ItemState, Listing, Scope};
+use crate::forge::{
+    Action, CheckGroup, Detail, Forge, ForgeError, ItemRef, ItemState, Listing, Scope, Thread,
+};
 use crate::paths::Dirs;
 use crate::pulls::cache;
 use crate::rex::ids::BlockId;
 use anyhow::Result;
 use ratatui::Frame;
-use ratatui::crossterm::event::{self, Event, KeyEvent, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEvent, KeyEventKind,
+};
+use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Stylize};
 use ratatui::text::Line;
@@ -22,6 +27,11 @@ use std::time::{Duration, Instant};
 
 pub trait Screen {
     fn key(&mut self, key: KeyEvent) -> Vec<Effect>;
+    /// Text pasted into the terminal, which arrives whole rather than as
+    /// keys, so a newline in it doesn't submit anything.
+    fn paste(&mut self, _text: &str) -> Vec<Effect> {
+        vec![]
+    }
     /// A background job this screen asked for has finished.
     fn done(&mut self, done: &Done) -> Vec<Effect>;
     fn draw(&self, frame: &mut Frame, area: Rect, now: jiff::Timestamp);
@@ -39,17 +49,11 @@ pub enum Effect {
     },
     /// A message in the status bar for a few seconds.
     Say(String),
-    #[expect(
-        dead_code,
-        reason = "the Detail screen (phase 3) is pushed over the list"
-    )]
+    /// A failure, in the status bar for longer and in red.
+    Warn(String),
     Push(Box<dyn Screen>),
     /// Replaces the whole stack, as a control request does.
     Replace(Box<dyn Screen>),
-    #[expect(
-        dead_code,
-        reason = "the Detail screen (phase 3) pops back to the list"
-    )]
     Pop,
     Quit,
 }
@@ -61,6 +65,7 @@ impl std::fmt::Debug for Effect {
             Effect::OpenBrowser(url) => write!(f, "OpenBrowser({url})"),
             Effect::Copy { text, what } => write!(f, "Copy({what}: {text})"),
             Effect::Say(text) => write!(f, "Say({text})"),
+            Effect::Warn(text) => write!(f, "Warn({text})"),
             Effect::Push(_) => f.write_str("Push(..)"),
             Effect::Replace(_) => f.write_str("Replace(..)"),
             Effect::Pop => f.write_str("Pop"),
@@ -73,6 +78,11 @@ impl std::fmt::Debug for Effect {
 pub enum Job {
     /// The cached listing at once, if there is one, then a fresh one.
     List { scope: Scope, state: ItemState },
+    Detail(ItemRef),
+    Threads(ItemRef),
+    Checks(ItemRef),
+    Log { item: ItemRef, job: u64 },
+    Act { item: ItemRef, action: Action },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +94,62 @@ pub enum Done {
         cached: bool,
         result: Result<Listing, ForgeError>,
     },
+    Detail {
+        item: ItemRef,
+        result: Result<Detail, ForgeError>,
+    },
+    Threads {
+        item: ItemRef,
+        result: Result<Vec<Thread>, ForgeError>,
+    },
+    Checks {
+        item: ItemRef,
+        result: Result<Vec<CheckGroup>, ForgeError>,
+    },
+    Log {
+        item: ItemRef,
+        job: u64,
+        result: Result<String, ForgeError>,
+    },
+    Acted {
+        item: ItemRef,
+        action: Action,
+        result: Result<(), ForgeError>,
+    },
+}
+
+/// Does a job's work on the host. A listing's cache is `App::start`'s.
+fn work(forge: &dyn Forge, job: Job) -> Done {
+    match job {
+        Job::List { scope, state } => Done::Listing {
+            result: forge.list(&scope, state),
+            scope,
+            state,
+            cached: false,
+        },
+        Job::Detail(item) => Done::Detail {
+            result: forge.detail(&item),
+            item,
+        },
+        Job::Threads(item) => Done::Threads {
+            result: forge.threads(&item),
+            item,
+        },
+        Job::Checks(item) => Done::Checks {
+            result: forge.checks(&item),
+            item,
+        },
+        Job::Log { item, job } => Done::Log {
+            result: forge.job_log(&item, job),
+            item,
+            job,
+        },
+        Job::Act { item, action } => Done::Acted {
+            result: forge.act(&item, &action),
+            item,
+            action,
+        },
+    }
 }
 
 /// What the app needs from outside: the host, HemLock's dirs, and how to
@@ -103,12 +169,27 @@ enum Msg {
 
 struct App {
     stack: Vec<Box<dyn Screen>>,
-    message: Option<(String, Instant)>,
+    message: Option<Message>,
     tx: Sender<Msg>,
     env: Env,
 }
 
-const MESSAGE_FOR: Duration = Duration::from_secs(4);
+struct Message {
+    text: String,
+    warn: bool,
+    at: Instant,
+}
+
+impl Message {
+    fn expired(&self) -> bool {
+        let shown_for = if self.warn {
+            Duration::from_secs(10)
+        } else {
+            Duration::from_secs(4)
+        };
+        self.at.elapsed() > shown_for
+    }
+}
 
 /// Runs the viewer on `screen` until a screen quits or the stack empties.
 pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()> {
@@ -130,6 +211,7 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
         app.say(format!("no control socket: {err:#}"));
     }
     let mut terminal = ratatui::try_init()?;
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     let outcome = app.run_effects(effects).and_then(|go| {
         if go {
             app.event_loop(&mut terminal, &rx)
@@ -137,6 +219,7 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
             Ok(())
         }
     });
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     drop(server);
     outcome
@@ -150,11 +233,7 @@ impl App {
     ) -> Result<()> {
         loop {
             let now = jiff::Timestamp::now();
-            if self
-                .message
-                .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() > MESSAGE_FOR)
-            {
+            if self.message.as_ref().is_some_and(Message::expired) {
                 self.message = None;
             }
             terminal.draw(|frame| self.draw(frame, now))?;
@@ -164,6 +243,11 @@ impl App {
                     Event::Key(key) if key.kind != KeyEventKind::Release => {
                         if let Some(top) = self.stack.last_mut() {
                             effects.extend(top.key(key));
+                        }
+                    }
+                    Event::Paste(text) => {
+                        if let Some(top) = self.stack.last_mut() {
+                            effects.extend(top.paste(&text));
                         }
                     }
                     _ => {}
@@ -211,6 +295,7 @@ impl App {
                     Err(err) => self.say(format!("Couldn't copy: {err:#}")),
                 },
                 Effect::Say(text) => self.say(text),
+                Effect::Warn(text) => self.warn(text),
                 Effect::Push(screen) => self.stack.push(screen),
                 Effect::Replace(screen) => self.stack = vec![screen],
                 Effect::Pop => {
@@ -228,12 +313,13 @@ impl App {
     /// Starts a background job. A cached listing is read here, before the
     /// next frame, so it paints at once.
     fn start(&mut self, job: Job) -> Vec<Effect> {
-        let Job::List { scope, state } = job;
         let mut effects = Vec::new();
-        if let Some(listing) = cache::load(&self.env.dirs.cache, &scope, state) {
+        if let Job::List { scope, state } = &job
+            && let Some(listing) = cache::load(&self.env.dirs.cache, scope, *state)
+        {
             let done = Done::Listing {
                 scope: scope.clone(),
-                state,
+                state: *state,
                 cached: true,
                 result: Ok(listing),
             };
@@ -245,22 +331,33 @@ impl App {
         let cache_dir = self.env.dirs.cache.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let result = forge.list(&scope, state);
-            if let Ok(listing) = &result {
+            let done = work(forge.as_ref(), job);
+            if let Done::Listing {
+                result: Ok(listing),
+                ..
+            } = &done
+            {
                 let _ = cache::store(&cache_dir, listing);
             }
-            let _ = tx.send(Msg::Done(Done::Listing {
-                scope,
-                state,
-                cached: false,
-                result,
-            }));
+            let _ = tx.send(Msg::Done(done));
         });
         effects
     }
 
     fn say(&mut self, text: String) {
-        self.message = Some((text, Instant::now()));
+        self.message = Some(Message {
+            text,
+            warn: false,
+            at: Instant::now(),
+        });
+    }
+
+    fn warn(&mut self, text: String) {
+        self.message = Some(Message {
+            text,
+            warn: true,
+            at: Instant::now(),
+        });
     }
 
     fn draw(&self, frame: &mut Frame, now: jiff::Timestamp) {
@@ -275,7 +372,10 @@ impl App {
         .areas(frame.area());
         top.draw(frame, body, now);
         let status_line = match &self.message {
-            Some((text, _)) => Line::from(format!(" {text}")).fg(Color::Cyan),
+            Some(Message {
+                text, warn: true, ..
+            }) => Line::from(format!(" {text}")).fg(Color::Red),
+            Some(Message { text, .. }) => Line::from(format!(" {text}")).fg(Color::Cyan),
             None => top.status(now),
         };
         frame.render_widget(status_line, status);

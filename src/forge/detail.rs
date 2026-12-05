@@ -2,7 +2,6 @@
 //! taken on it.
 
 use super::{Ci, IssueState, ItemRef, PrState, Review, Size};
-use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detail {
@@ -256,24 +255,35 @@ pub enum Action {
     },
 }
 
-impl fmt::Display for Action {
-    /// What was done, as the status bar reports it.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Action::Approve { .. } => "Approved",
-            Action::RequestChanges { .. } => "Requested changes",
-            Action::Comment { .. } => "Commented",
-            Action::Reply { .. } => "Replied",
-            Action::Merge(MergeMethod::Squash) => "Squashed and merged",
-            Action::Merge(MergeMethod::Merge) => "Merged",
-            Action::Merge(MergeMethod::Rebase) => "Rebased and merged",
-            Action::SetDraft(true) => "Converted to a draft",
-            Action::SetDraft(false) => "Marked ready for review",
-            Action::Close => "Closed",
-            Action::CloseIssue(CloseReason::Completed) => "Closed as completed",
-            Action::CloseIssue(CloseReason::NotPlanned) => "Closed as not planned",
-            Action::Reopen => "Reopened",
-            Action::RerunFailed { .. } => "Re-running the failed jobs",
-        })
+impl Action {
+    /// What the status bar says while it runs, once it's done, and when it
+    /// fails ("Couldn't …").
+    pub fn words(&self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Action::Approve { .. } => ("Approving", "Approved", "approve"),
+            Action::RequestChanges { .. } => {
+                ("Requesting changes on", "Requested changes on", "request changes on")
+            }
+            Action::Comment { .. } => ("Commenting on", "Commented on", "comment on"),
+            Action::Reply { .. } => ("Replying on", "Replied on", "reply on"),
+            Action::Merge(MergeMethod::Squash) => ("Squashing and merging", "Squashed and merged", "merge"),
+            Action::Merge(MergeMethod::Merge) => ("Merging", "Merged", "merge"),
+            Action::Merge(MergeMethod::Rebase) => ("Rebasing and merging", "Rebased and merged", "merge"),
+            Action::SetDraft(true) => ("Converting to a draft:", "Converted to a draft:", "convert to a draft"),
+            Action::SetDraft(false) => ("Marking ready:", "Marked ready for review:", "mark ready"),
+            Action::Close => ("Closing", "Closed", "close"),
+            Action::CloseIssue(CloseReason::Completed) => {
+                ("Closing", "Closed as completed:", "close")
+            }
+            Action::CloseIssue(CloseReason::NotPlanned) => {
+                ("Closing", "Closed as not planned:", "close")
+            }
+            Action::Reopen => ("Reopening", "Reopened", "reopen"),
+            Action::RerunFailed { .. } => (
+                "Re-running the failed jobs of",
+                "Re-running the failed jobs of",
+                "re-run the failed jobs of",
+            ),
+        }
     }
 }
