@@ -64,6 +64,7 @@ pub enum Event {
     Edit,
     New,
     Delete,
+    Pin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +83,21 @@ pub enum Change {
     /// Write a new prompt in `$EDITOR`.
     New,
     Delete(PromptId),
+    /// Pin to a slot, or unpin with `None`.
+    SetPin {
+        prompt: PromptId,
+        slot: Option<u8>,
+    },
+}
+
+impl Change {
+    /// The prompt the selection should follow once the change is made.
+    pub fn follows(&self) -> Option<&PromptId> {
+        match self {
+            Change::Edit(id) | Change::SetPin { prompt: id, .. } => Some(id),
+            Change::New | Change::Delete(_) => None,
+        }
+    }
 }
 
 /// What the picker reads but never changes.
@@ -97,6 +113,24 @@ impl Screen {
         Screen::Browse(Browse::default())
     }
 }
+
+/// Moves the list's selection onto `id`, if the list shows it.
+pub fn select(screen: Screen, id: &PromptId, cx: &Context) -> Screen {
+    let Screen::Browse(mut state) = screen else {
+        return screen;
+    };
+    if let Some(row) = visible(&state.query, cx).iter().position(|p| &p.id == id) {
+        state.selected = row;
+    }
+    Screen::Browse(state)
+}
+
+/// The lowest pin slot no prompt holds.
+fn free_slot(lib: &Library) -> Option<u8> {
+    (1..=9).find(|slot| lib.prompts.iter().all(|p| p.pinned != Some(*slot)))
+}
+
+const SLOTS_FULL: &str = "All nine pin slots are taken. Unpin a prompt with ^P first.";
 
 /// The prompts the browse list shows for `query`, best first.
 pub fn visible<'a>(query: &str, cx: &Context<'a>) -> Vec<&'a Prompt> {
@@ -175,8 +209,25 @@ fn browse(mut state: Browse, ev: Event, cx: &Context) -> (Screen, Effect) {
                 Effect::None,
             );
         }
+        (Event::Pin, Some(prompt)) => {
+            let slot = match prompt.pinned {
+                Some(_) => None,
+                None => match free_slot(cx.lib) {
+                    Some(slot) => Some(slot),
+                    None => {
+                        let back = Box::new(Screen::Browse(state));
+                        let message = SLOTS_FULL.to_owned();
+                        return (Screen::Notice { message, back }, Effect::None);
+                    }
+                },
+            };
+            let prompt = prompt.id.clone();
+            Effect::Change(Change::SetPin { prompt, slot })
+        }
         (Event::Esc, _) => Effect::Quit,
-        (Event::Enter | Event::SubmitEnter | Event::Edit | Event::Delete, None) => Effect::None,
+        (Event::Enter | Event::SubmitEnter | Event::Edit | Event::Delete | Event::Pin, None) => {
+            Effect::None
+        }
     };
     (Screen::Browse(state), effect)
 }
@@ -205,7 +256,7 @@ fn fill(
         Event::Enter => return finish(prompt, &fields, submit, cx),
         Event::SubmitEnter => return finish(prompt, &fields, true, cx),
         Event::Esc => return (Screen::browse(), Effect::None),
-        Event::Edit | Event::New | Event::Delete => {}
+        Event::Edit | Event::New | Event::Delete | Event::Pin => {}
     }
     (
         Screen::Fill {
@@ -327,11 +378,40 @@ mod tests {
                     now: 0,
                 };
                 (self.screen, effect) = update(self.screen.clone(), *ev, &cx);
-                if let Effect::Change(Change::Delete(id)) = &effect {
-                    self.lib.prompts.retain(|p| &p.id != id);
+                if let Effect::Change(change) = &effect {
+                    self.apply(change);
                 }
             }
             effect
+        }
+
+        /// What the loop does on disk, done to the in-memory library.
+        fn apply(&mut self, change: &Change) {
+            match change {
+                Change::Delete(id) => self.lib.prompts.retain(|p| &p.id != id),
+                Change::SetPin { prompt, slot } => {
+                    let p = self.lib.prompts.iter_mut().find(|p| &p.id == prompt);
+                    p.unwrap().pinned = *slot;
+                }
+                Change::Edit(_) | Change::New => {}
+            }
+            if let Some(id) = change.follows() {
+                let cx = Context {
+                    lib: &self.lib,
+                    target: &self.target,
+                    builtins: &self.builtins,
+                    now: 0,
+                };
+                self.screen = select(self.screen.clone(), id, &cx);
+            }
+        }
+
+        fn pins(&self) -> Vec<(&str, Option<u8>)> {
+            self.lib
+                .prompts
+                .iter()
+                .map(|p| (p.id.as_str(), p.pinned))
+                .collect()
         }
 
         fn ids(&self) -> Vec<&str> {
@@ -566,6 +646,68 @@ mod tests {
         );
         p.press(&[Event::Up]);
         assert_eq!(p.selected_id().as_deref(), Some("review"));
+    }
+
+    #[test]
+    fn pin_takes_the_lowest_free_slot_and_unpins_a_pinned_prompt() {
+        // Unsearched: review (pinned 1), fix, ls.
+        let mut p = Picker::new(true);
+        p.press(&[Event::Down, Event::Down]);
+        assert_eq!(
+            p.press(&[Event::Pin]),
+            Effect::Change(Change::SetPin {
+                prompt: "ls".parse().unwrap(),
+                slot: Some(2)
+            })
+        );
+        assert_eq!(
+            p.selected_id().as_deref(),
+            Some("ls"),
+            "the selection follows it up the list"
+        );
+        p.press(&[Event::Up]);
+        assert_eq!(p.selected_id().as_deref(), Some("review"));
+        p.press(&[Event::Pin]);
+        assert_eq!(p.pins(), [("review", None), ("fix", None), ("ls", Some(2))]);
+        assert_eq!(p.selected_id().as_deref(), Some("review"));
+
+        p.press(&[Event::Pin]);
+        assert_eq!(
+            p.pins(),
+            [("review", Some(1)), ("fix", None), ("ls", Some(2))]
+        );
+    }
+
+    #[test]
+    fn with_every_slot_taken_pin_explains_and_changes_nothing() {
+        let mut p = Picker::new(true);
+        for (i, prompt) in p.lib.prompts.iter_mut().enumerate() {
+            prompt.pinned = Some(i as u8 + 1);
+        }
+        for slot in 4..=9 {
+            let mut extra = p.lib.prompts[1].clone();
+            extra.id = format!("extra-{slot}").parse().unwrap();
+            extra.pinned = Some(slot);
+            p.lib.prompts.push(extra);
+        }
+        let mut unpinned = p.lib.prompts[2].clone();
+        unpinned.id = "loose".parse().unwrap();
+        unpinned.pinned = None;
+        p.lib.prompts.push(unpinned);
+
+        p.typing("loose");
+        let owned = |pins: Vec<(&str, Option<u8>)>| -> Vec<(String, Option<u8>)> {
+            pins.into_iter().map(|(id, s)| (id.to_owned(), s)).collect()
+        };
+        let before = owned(p.pins());
+        assert_eq!(p.press(&[Event::Pin]), Effect::None);
+        let Screen::Notice { message, .. } = &p.screen else {
+            panic!("expected a notice, got {:?}", p.screen)
+        };
+        assert_eq!(message, SLOTS_FULL);
+        assert_eq!(owned(p.pins()), before);
+        p.press(&[Event::Esc]);
+        assert_eq!(p.selected_id().as_deref(), Some("loose"));
     }
 
     #[test]

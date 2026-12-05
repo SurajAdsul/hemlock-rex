@@ -142,6 +142,83 @@ fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
     (None, text)
 }
 
+/// Sets top-level frontmatter keys to YAML values as written, or removes a
+/// key whose value is `None`. Every other line, comments included, and the
+/// body stay byte for byte; a file without frontmatter gets one. A key's
+/// indented continuation lines go with it.
+pub fn edit_frontmatter(text: &str, edits: &[(&str, Option<&str>)]) -> String {
+    let text = text.replace("\r\n", "\n");
+    let (front, body) = split_frontmatter(&text);
+    let yaml = edits
+        .iter()
+        .fold(front.unwrap_or("").to_owned(), |yaml, (key, value)| {
+            set_key(&yaml, key, *value)
+        });
+    match front {
+        Some(old) => {
+            let closing = &text[4 + old.len()..text.len() - body.len()];
+            format!("---\n{yaml}{closing}{body}")
+        }
+        None if yaml.is_empty() => text,
+        None => format!("---\n{yaml}---\n{body}"),
+    }
+}
+
+fn set_key(yaml: &str, key: &str, value: Option<&str>) -> String {
+    let mut out = String::with_capacity(yaml.len());
+    let mut new_line = value.map(|v| format!("{key}: {v}\n"));
+    let mut in_old_value = false;
+    for line in yaml.split_inclusive('\n') {
+        if in_old_value && line.starts_with([' ', '\t']) {
+            continue;
+        }
+        in_old_value = line
+            .strip_prefix(key)
+            .is_some_and(|rest| rest.starts_with(':'));
+        if in_old_value {
+            out.extend(new_line.take());
+        } else {
+            out.push_str(line);
+        }
+    }
+    if let Some(line) = new_line {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
+/// Rewrites a prompt file's frontmatter with `edits`, and writes it only if
+/// it still parses and `took` holds for the result.
+fn update_frontmatter(
+    path: &Path,
+    id: &PromptId,
+    edits: &[(&str, Option<&str>)],
+    took: impl FnOnce(&Prompt) -> bool,
+) -> Result<()> {
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let edited = edit_frontmatter(&text, edits);
+    let parsed = parse_prompt(id.clone(), &edited)
+        .with_context(|| format!("editing the frontmatter of {}", path.display()))?;
+    if !took(&parsed) {
+        bail!("couldn't edit the frontmatter of {}", path.display());
+    }
+    write_atomic(path, edited.as_bytes())
+}
+
+/// Pins a prompt to a slot, 1 to 9, or unpins it with `None`.
+pub fn set_pinned(dirs: &Dirs, id: &PromptId, slot: Option<u8>) -> Result<()> {
+    let value = slot.map(|s| s.to_string());
+    update_frontmatter(
+        &path_of(dirs, id),
+        id,
+        &[("pinned", value.as_deref())],
+        |p| p.pinned == slot,
+    )
+}
+
 /// Counts a paste, for frecency ranking.
 pub fn record_use(dirs: &Dirs, id: &PromptId, now: i64) -> Result<()> {
     let mut usage: Usage = fs::read(&dirs.usage_file)
@@ -287,6 +364,76 @@ mod tests {
     fn bad_pins_and_bad_yaml_are_errors() {
         assert!(parse_prompt(id("x"), "---\npinned: 12\n---\nbody").is_err());
         assert!(parse_prompt(id("x"), "---\ntags: [unclosed\n---\nbody").is_err());
+    }
+
+    const COMMENTED: &str = "---
+title: Fix it
+tags: [a]   # kept
+# pinned: 3  a comment, not a key
+submit: true
+---
+Body with pinned: 4 and
+---
+in it.
+";
+
+    #[test]
+    fn pinning_then_unpinning_restores_the_file_byte_for_byte() {
+        let pinned = edit_frontmatter(COMMENTED, &[("pinned", Some("2"))]);
+        assert!(pinned.contains("tags: [a]   # kept\n# pinned: 3  a comment, not a key\n"));
+        assert!(pinned.ends_with("---\nBody with pinned: 4 and\n---\nin it.\n"));
+        let p = parse_prompt(id("x"), &pinned).unwrap();
+        assert_eq!(
+            (p.pinned, p.title.as_str(), p.submit),
+            (Some(2), "Fix it", true)
+        );
+
+        let moved = edit_frontmatter(&pinned, &[("pinned", Some("7"))]);
+        assert_eq!(moved.matches("pinned: 7").count(), 1);
+        assert!(!moved.contains("pinned: 2"));
+
+        assert_eq!(edit_frontmatter(&moved, &[("pinned", None)]), COMMENTED);
+    }
+
+    #[test]
+    fn editing_replaces_a_multi_line_value_and_adds_frontmatter_where_there_is_none() {
+        let text = "---\ntitle: >\n  Folded\n  title\ntags: [a]\n---\nbody\n";
+        let edited = edit_frontmatter(text, &[("title", Some("\"New\""))]);
+        assert_eq!(edited, "---\ntitle: \"New\"\ntags: [a]\n---\nbody\n");
+
+        let plain = "just a body\n";
+        let pinned = edit_frontmatter(plain, &[("pinned", Some("1"))]);
+        assert_eq!(pinned, "---\npinned: 1\n---\njust a body\n");
+        assert_eq!(parse_prompt(id("x"), &pinned).unwrap().pinned, Some(1));
+        assert_eq!(edit_frontmatter(plain, &[("pinned", None)]), plain);
+    }
+
+    #[test]
+    fn set_pinned_rewrites_the_file_and_round_trips() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        fs::create_dir_all(&dirs.prompts).unwrap();
+        let path = path_of(&dirs, &id("fix"));
+        fs::write(&path, COMMENTED).unwrap();
+
+        set_pinned(&dirs, &id("fix"), Some(4)).unwrap();
+        let (lib, _) = Library::load(&dirs).unwrap();
+        assert_eq!(lib.get(&id("fix")).unwrap().pinned, Some(4));
+        set_pinned(&dirs, &id("fix"), None).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), COMMENTED);
+    }
+
+    #[test]
+    fn a_frontmatter_edit_that_would_break_the_file_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        fs::create_dir_all(&dirs.prompts).unwrap();
+        let path = path_of(&dirs, &id("odd"));
+        // A quoted key isn't recognised, so a second `pinned` would be added.
+        let text = "---\n\"pinned\": 2\n---\nbody\n";
+        fs::write(&path, text).unwrap();
+        assert!(set_pinned(&dirs, &id("odd"), Some(3)).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text, "left as it was");
     }
 
     #[test]

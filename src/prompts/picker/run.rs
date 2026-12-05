@@ -1,6 +1,6 @@
 //! The picker's event loop: terminal keys into the reducer, effects out.
 
-use super::state::{Change, Context, Effect, Event, Paste, Screen, choose, update};
+use super::state::{Change, Context, Effect, Event, Paste, Screen, choose, select, update};
 use super::view::{draw, draw_undelivered};
 use crate::paths::Dirs;
 use crate::prompts::model::PromptId;
@@ -140,15 +140,17 @@ fn event_loop(
                 Some(failed) => screen = failed,
             },
             Effect::Change(change) => {
+                let follow = change.follows().cloned();
                 let applied = apply(terminal, session, change);
                 session.reload()?;
-                if let Err(err) = applied {
-                    let message = format!("{err:#}");
-                    screen = Screen::Notice {
-                        message,
+                screen = match (applied, follow) {
+                    (Ok(()), Some(id)) => select(screen, &id, &session.cx()),
+                    (Ok(()), None) => screen,
+                    (Err(err), _) => Screen::Notice {
+                        message: format!("{err:#}"),
                         back: Box::new(screen),
-                    };
-                }
+                    },
+                };
             }
         }
         // Redraws on every terminal event, a resize included.
@@ -173,6 +175,7 @@ fn apply(terminal: &mut DefaultTerminal, session: &Session, change: Change) -> R
             open_in_editor(&store::create(&session.dirs, None)?)
         }),
         Change::Delete(id) => store::remove(&session.dirs, &id),
+        Change::SetPin { prompt, slot } => store::set_pinned(&session.dirs, &prompt, slot),
     }
 }
 
@@ -228,6 +231,7 @@ fn translate(ev: event::Event) -> Option<Event> {
         KeyCode::Char('e') if ctrl => Event::Edit,
         KeyCode::Char('n') if ctrl => Event::New,
         KeyCode::Char('d') if ctrl => Event::Delete,
+        KeyCode::Char('p') if ctrl => Event::Pin,
         KeyCode::Char('c') if ctrl => Event::Esc,
         KeyCode::Char(c) if !ctrl && !alt => Event::Char(c),
         KeyCode::Esc => Event::Esc,

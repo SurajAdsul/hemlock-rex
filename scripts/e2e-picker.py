@@ -313,6 +313,44 @@ def library_changes(session, target):
     press(session, popup, ESC)
     wait_closed(session, popup)
 
+    with open(prompt_file("explain-error")) as f:
+        original = f.read()
+    popup = open_picker(session, target)
+    typing(session, popup, "explain")
+    press(session, popup, ctrl("p"))
+    time.sleep(0.3)
+    with open(prompt_file("explain-error")) as f:
+        unpinned = f.read()
+    check("^p unpins a pinned prompt, leaving its other lines alone",
+          unpinned == original.replace("pinned: 2\n", ""), unpinned)
+    press(session, popup, ctrl("p"))
+    time.sleep(0.3)
+    with open(prompt_file("explain-error")) as f:
+        repinned = f.read()
+    shown = screen(session, popup)
+    check("^p pins it to the lowest free slot", "\npinned: 2\n---\n" in repinned, repinned)
+    check("the list shows the new slot", "2 Explain an error" in shown, shown[-600:])
+    press(session, popup, ESC)
+    wait_closed(session, popup)
+
+    for slot in range(3, 10):
+        with open(prompt_file(f"slot-{slot}"), "w") as f:
+            f.write(f"---\npinned: {slot}\n---\nslot {slot}\n")
+    with open(prompt_file("loose"), "w") as f:
+        f.write("loose\n")
+    popup = open_picker(session, target)
+    typing(session, popup, "loose")
+    press(session, popup, ctrl("p"))
+    time.sleep(0.3)
+    shown = screen(session, popup)
+    check("with all nine slots taken, ^p says so", "All nine pin slots are taken." in shown, shown[-600:])
+    with open(prompt_file("loose")) as f:
+        check("with all nine slots taken, ^p changes nothing", f.read() == "loose\n")
+    press(session, popup, ESC, ESC)
+    wait_closed(session, popup)
+    for slot in range(3, 10):
+        os.remove(prompt_file(f"slot-{slot}"))
+
 
 def lua_toggle(session, target):
     """Runs the installed Lua action with `rex do`: open, then toggle closed."""
