@@ -48,6 +48,8 @@ Prompts for the program in the pane rank first. Prompts you use often and recent
 
 If the pane's program has turned on bracketed paste, HemLock wraps the prompt so the program receives it as one paste. If bracketed paste is off, a shell would run a multi-line prompt line by line, so HemLock asks before it pastes.
 
+If the pane can't take the paste, for example because it closed while the picker was open, HemLock copies the filled-in prompt to the system clipboard and says so. If the clipboard can't take it either, HemLock shows the text so you can select it.
+
 The prompts feature works in local sessions only. In a session on a remote host it shows an error.
 
 ### Prompt files

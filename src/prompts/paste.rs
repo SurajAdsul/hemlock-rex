@@ -1,9 +1,11 @@
 //! Turning prompt text into keystrokes for the target pane, and sending them.
 
 use super::model::App;
+use super::vars::copy_to_clipboard;
 use crate::rex::client::Rex;
 use crate::rex::ids::{BlockId, SessionId};
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const PASTE_START: &str = "\x1b[200~";
@@ -126,10 +128,44 @@ pub fn encode(text: &str, mode: PasteMode, submit: bool) -> Encoded {
     }
 }
 
-/// Types the keystrokes into the target and gives it focus back.
-pub fn deliver(rex: &Rex, target: &Target, keys: &str) -> Result<()> {
-    rex.write(&target.session, &target.block, keys)?;
-    rex.focus_block(&target.session, &target.block)
+/// A paste the pane didn't take, such as one whose pane closed while the
+/// picker was open. `copied` says whether its text went to the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undelivered {
+    pub reason: String,
+    pub text: String,
+    pub copied: bool,
+}
+
+/// Types `keys` into the target and gives it focus back. When the pane
+/// can't take them, `text` (the prompt as written, without paste markers)
+/// goes to the clipboard instead, so the filled-in prompt isn't lost.
+pub fn deliver(rex: &Rex, target: &Target, text: &str, keys: &str) -> Result<(), Undelivered> {
+    if let Err(err) = rex.write(&target.session, &target.block, keys) {
+        return Err(Undelivered {
+            reason: short_reason(&err),
+            text: text.to_owned(),
+            copied: copy_to_clipboard(text).is_ok(),
+        });
+    }
+    // The text has landed; a pane that won't take focus changes nothing.
+    let _ = rex.focus_block(&target.session, &target.block);
+    Ok(())
+}
+
+/// A few words on why Rex refused, for a one-line message. Rex reports
+/// `... failed: block not found: block:<id> (status=404 code=not_found)`.
+fn short_reason(err: &anyhow::Error) -> String {
+    let full = format!("{err:#}");
+    if full.contains("code=not_found") {
+        return "the pane has closed".to_owned();
+    }
+    let detail = full.rsplit("failed: ").next().unwrap_or(&full);
+    let detail = detail.split(" (status=").next().unwrap_or(detail).trim();
+    match detail.char_indices().nth(80) {
+        Some((cut, _)) => format!("{}…", &detail[..cut]),
+        None => detail.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -176,6 +212,19 @@ mod tests {
             encode("one line", PasteMode::Raw, false),
             Encoded::Ready("one line".into())
         );
+    }
+
+    #[test]
+    fn rex_refusals_read_as_a_few_words() {
+        let gone = anyhow::anyhow!(
+            "rex api call block.method failed: Error: stream response \"control-2\" failed: block not found: block:01a2 (status=404 code=not_found)"
+        );
+        assert_eq!(short_reason(&gone), "the pane has closed");
+        let other = anyhow::anyhow!(
+            "rex api call block.method failed: Error: stream response \"c\" failed: input too large (status=400 code=bad_request)"
+        );
+        assert_eq!(short_reason(&other), "input too large");
+        assert_eq!(short_reason(&anyhow::anyhow!("no rex")), "no rex");
     }
 
     #[test]

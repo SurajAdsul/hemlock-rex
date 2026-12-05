@@ -2,6 +2,7 @@
 
 use super::state::{Context, Screen, visible};
 use crate::prompts::model::Prompt;
+use crate::prompts::paste::Undelivered;
 use crate::prompts::template::{Segment, Var};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -9,13 +10,18 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 
-pub fn draw(frame: &mut Frame, screen: &Screen, cx: &Context, warning: Option<&str>) {
-    let [header, body, footer] = Layout::vertical([
+/// The header, body and hint line.
+fn frame_areas(area: Rect) -> [Rect; 3] {
+    Layout::vertical([
         Constraint::Length(1),
         Constraint::Fill(1),
         Constraint::Length(1),
     ])
-    .areas(frame.area());
+    .areas(area)
+}
+
+pub fn draw(frame: &mut Frame, screen: &Screen, cx: &Context, warning: Option<&str>) {
+    let [header, body, footer] = frame_areas(frame.area());
     frame.render_widget(header_line(cx), header);
     match screen {
         Screen::Browse { query, selected } => browse(frame, body, query, *selected, cx),
@@ -29,7 +35,8 @@ pub fn draw(frame: &mut Frame, screen: &Screen, cx: &Context, warning: Option<&s
                 fill(frame, body, prompt, fields, *focus, cx);
             }
         }
-        Screen::Confirm { keys, .. } => confirm(frame, body, keys),
+        Screen::Confirm(paste) => confirm(frame, body, &paste.keys),
+        Screen::Failed(undelivered) => failed(frame, body, undelivered),
     }
     let help = match (warning, screen) {
         (Some(w), _) => Line::from(w.to_owned()).fg(Color::Yellow),
@@ -39,9 +46,22 @@ pub fn draw(frame: &mut Frame, screen: &Screen, cx: &Context, warning: Option<&s
         (None, Screen::Fill { .. }) => {
             hint("tab next field · enter next/paste · ⇧enter/^s paste+submit · esc back")
         }
-        (None, Screen::Confirm { .. }) => hint("y/enter paste anyway · n/esc back"),
+        (None, Screen::Confirm(_)) => hint("y/enter paste anyway · n/esc back"),
+        (None, Screen::Failed(_)) => hint("any key closes"),
     };
     frame.render_widget(help, footer);
+}
+
+/// The failure screen on its own, for the popup `hemlock prompts paste`
+/// opens when its paste didn't land.
+pub fn draw_undelivered(frame: &mut Frame, undelivered: &Undelivered) {
+    let [header, body, footer] = frame_areas(frame.area());
+    frame.render_widget(
+        Line::from(" HemLock prompts ").add_modifier(Modifier::BOLD),
+        header,
+    );
+    failed(frame, body, undelivered);
+    frame.render_widget(hint("any key closes"), footer);
 }
 
 fn hint(text: &str) -> Line<'static> {
@@ -179,6 +199,32 @@ fn confirm(frame: &mut Frame, area: Rect, keys: &str) {
     ]);
     frame.render_widget(
         Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .block(Block::bordered()),
+        area,
+    );
+}
+
+/// Says the paste didn't land and where the text went. When the clipboard
+/// couldn't take it either, shows the text so it can be selected.
+fn failed(frame: &mut Frame, area: Rect, undelivered: &Undelivered) {
+    let Undelivered {
+        reason,
+        text,
+        copied,
+    } = undelivered;
+    let mut lines = vec![Line::from(format!("Couldn't paste into that pane ({reason}).")).bold()];
+    if *copied {
+        lines.push(Line::from("Copied to your clipboard. Press any key."));
+    } else {
+        lines.push(Line::from(
+            "Couldn't copy it to the clipboard either. Select the text below to copy it, then press any key.",
+        ));
+        lines.push(Line::from(""));
+        lines.extend(text.lines().map(|l| Line::from(l.to_owned())));
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .block(Block::bordered()),
         area,

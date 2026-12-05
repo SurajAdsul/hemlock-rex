@@ -2,7 +2,7 @@
 //! screen and one effect for the event loop to carry out.
 
 use crate::prompts::model::{Prompt, PromptId};
-use crate::prompts::paste::{Encoded, Target, encode};
+use crate::prompts::paste::{Encoded, Target, Undelivered, encode};
 use crate::prompts::rank::rank;
 use crate::prompts::store::Library;
 use crate::prompts::template::{Bindings, Builtins, render, user_vars};
@@ -21,10 +21,17 @@ pub enum Screen {
         submit: bool,
     },
     /// The pane would run raw multi-line text line by line; ask first.
-    Confirm {
-        prompt: PromptId,
-        keys: String,
-    },
+    Confirm(Paste),
+    /// The pane didn't take the paste; says where the text went.
+    Failed(Undelivered),
+}
+
+/// A prompt rendered for the pane: `text` as written, `keys` as typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paste {
+    pub prompt: PromptId,
+    pub text: String,
+    pub keys: String,
 }
 
 /// Keys, already translated from the terminal's encoding.
@@ -49,7 +56,7 @@ pub enum Effect {
     None,
     OpenEditor(PromptId),
     NewPrompt,
-    Deliver { prompt: PromptId, keys: String },
+    Deliver(Paste),
     Quit,
 }
 
@@ -84,13 +91,14 @@ pub fn update(screen: Screen, ev: Event, cx: &Context) -> (Screen, Effect) {
             focus,
             submit,
         } => fill(prompt, fields, focus, submit, ev, cx),
-        Screen::Confirm { prompt, keys } => match ev {
+        Screen::Confirm(paste) => match ev {
             Event::Enter | Event::SubmitEnter | Event::Char('y') => {
-                (Screen::browse(), Effect::Deliver { prompt, keys })
+                (Screen::browse(), Effect::Deliver(paste))
             }
             Event::Esc | Event::Char('n') => (Screen::browse(), Effect::None),
-            _ => (Screen::Confirm { prompt, keys }, Effect::None),
+            _ => (Screen::Confirm(paste), Effect::None),
         },
+        Screen::Failed(failed) => (Screen::Failed(failed), Effect::Quit),
     }
 }
 
@@ -209,21 +217,14 @@ fn finish(
             user,
         },
     );
+    let paste = |keys| Paste {
+        prompt: prompt.id.clone(),
+        text: text.clone(),
+        keys,
+    };
     match encode(&text, cx.target.mode(), submit) {
-        Encoded::Ready(keys) => (
-            Screen::browse(),
-            Effect::Deliver {
-                prompt: prompt.id.clone(),
-                keys,
-            },
-        ),
-        Encoded::NeedsConfirm(keys) => (
-            Screen::Confirm {
-                prompt: prompt.id.clone(),
-                keys,
-            },
-            Effect::None,
-        ),
+        Encoded::Ready(keys) => (Screen::browse(), Effect::Deliver(paste(keys))),
+        Encoded::NeedsConfirm(keys) => (Screen::Confirm(paste(keys)), Effect::None),
     }
 }
 
@@ -299,10 +300,15 @@ mod tests {
         }
     }
 
-    fn delivered(prompt: &str, keys: &str) -> Effect {
-        Effect::Deliver {
-            prompt: prompt.parse().unwrap(),
-            keys: keys.to_owned(),
+    /// The prompt and keystrokes a delivery sends.
+    fn delivered(prompt: &str, keys: &str) -> Option<(PromptId, String)> {
+        Some((prompt.parse().unwrap(), keys.to_owned()))
+    }
+
+    fn sent(effect: Effect) -> Option<(PromptId, String)> {
+        match effect {
+            Effect::Deliver(paste) => Some((paste.prompt, paste.keys)),
+            _ => None,
         }
     }
 
@@ -310,7 +316,7 @@ mod tests {
     fn enter_pastes_the_top_prompt_with_builtins_filled() {
         let mut p = Picker::new(true);
         assert_eq!(
-            p.press(&[Event::Enter]),
+            sent(p.press(&[Event::Enter])),
             delivered("review", "\x1b[200~Review main.\x1b[201~")
         );
     }
@@ -319,7 +325,7 @@ mod tests {
     fn shift_enter_also_presses_enter_in_the_pane() {
         let mut p = Picker::new(true);
         assert_eq!(
-            p.press(&[Event::SubmitEnter]),
+            sent(p.press(&[Event::SubmitEnter])),
             delivered("review", "\x1b[200~Review main.\x1b[201~\r")
         );
     }
@@ -329,7 +335,7 @@ mod tests {
         let mut p = Picker::new(true);
         p.typing("list");
         assert_eq!(
-            p.press(&[Event::Enter]),
+            sent(p.press(&[Event::Enter])),
             delivered("ls", "\x1b[200~ls -la\x1b[201~\r")
         );
     }
@@ -337,7 +343,7 @@ mod tests {
     #[test]
     fn a_digit_pastes_its_pinned_prompt_but_types_once_searching() {
         let mut p = Picker::new(true);
-        assert!(matches!(p.typing("1"), Effect::Deliver { .. }));
+        assert!(matches!(p.typing("1"), Effect::Deliver(_)));
 
         let mut p = Picker::new(true);
         p.typing("fix");
@@ -366,12 +372,33 @@ mod tests {
         p.press(&[Event::Enter]);
         p.typing("lib.rs");
         assert_eq!(
-            p.press(&[Event::Enter]),
+            sent(p.press(&[Event::Enter])),
             delivered(
                 "fix",
                 "\x1b[200~Fix parse_ok in lib.rs.\nThen run parse_ok.\x1b[201~"
             )
         );
+    }
+
+    #[test]
+    fn a_paste_carries_its_plain_text_for_the_clipboard() {
+        let mut p = Picker::new(true);
+        let Effect::Deliver(paste) = p.press(&[Event::Enter]) else {
+            panic!("expected a delivery")
+        };
+        assert_eq!(paste.text, "Review main.");
+        assert_eq!(paste.keys, "\x1b[200~Review main.\x1b[201~");
+    }
+
+    #[test]
+    fn any_key_closes_the_failure_screen() {
+        let mut p = Picker::new(true);
+        p.screen = Screen::Failed(Undelivered {
+            reason: "the pane has closed".into(),
+            text: "Review main.".into(),
+            copied: true,
+        });
+        assert_eq!(p.press(&[Event::Char('x')]), Effect::Quit);
     }
 
     #[test]
@@ -397,9 +424,9 @@ mod tests {
             Effect::None,
             "nothing is sent before confirming"
         );
-        assert!(matches!(p.screen, Screen::Confirm { .. }));
+        assert!(matches!(p.screen, Screen::Confirm(_)));
         assert_eq!(
-            p.press(&[Event::Char('y')]),
+            sent(p.press(&[Event::Char('y')])),
             delivered("fix", "Fix t in f.\rThen run t.")
         );
 

@@ -4,7 +4,9 @@
 Creates its own session (labelled hemlock-e2e) whose panes record exactly
 what they receive, opens the picker the way the Lua action does, sends it
 keys through Rex, checks the bytes that arrive, and destroys the session.
-Uses a temp HEMLOCK_HOME; never touches your library or Rex config.
+Uses a temp HEMLOCK_HOME and puts a fake pbcopy/pbpaste first on PATH that
+keep the "clipboard" in a temp file; never touches your library, clipboard
+or Rex config.
 
     python3 scripts/e2e-picker.py [path/to/hemlock]
 """
@@ -22,8 +24,35 @@ SHELL = "com.superlogical.terminal.shell"
 TMP = tempfile.mkdtemp(prefix="hemlock-e2e.")
 HOME = os.path.join(TMP, "home")
 REPO = os.path.join(TMP, "repo")
-ENV = dict(os.environ, HEMLOCK_HOME=HOME)
+FAKEBIN = os.path.join(TMP, "bin")
+BROKENBIN = os.path.join(TMP, "broken-bin")
+CLIPBOARD = os.path.join(TMP, "clipboard")
+PATH = f"{FAKEBIN}:{os.environ['PATH']}"
+ENV = dict(os.environ, HEMLOCK_HOME=HOME, PATH=PATH)
 failures = []
+
+
+def fake_clipboard():
+    """pbcopy/pbpaste that use a temp file, and a pbcopy that always fails."""
+    for d in (FAKEBIN, BROKENBIN):
+        os.makedirs(d)
+    scripts = {
+        os.path.join(FAKEBIN, "pbcopy"): f"#!/bin/sh\ncat > '{CLIPBOARD}'\n",
+        os.path.join(FAKEBIN, "pbpaste"): f"#!/bin/sh\ncat '{CLIPBOARD}'\n",
+        os.path.join(BROKENBIN, "pbcopy"): "#!/bin/sh\nexit 1\n",
+        os.path.join(BROKENBIN, "pbpaste"): f"#!/bin/sh\ncat '{CLIPBOARD}'\n",
+    }
+    for path, body in scripts.items():
+        with open(path, "w") as f:
+            f.write(body)
+        os.chmod(path, 0o755)
+    with open(CLIPBOARD, "w") as f:
+        f.write("e2e clipboard")
+
+
+def clipboard():
+    with open(CLIPBOARD) as f:
+        return f.read()
 
 
 def rex(method, args):
@@ -77,9 +106,12 @@ def popup_blocks(session):
     return [b["block_id"] for b in blocks if b.get("label") == "hemlock:prompts"]
 
 
-def open_picker(session, target, *extra):
-    command = ["/usr/bin/env", f"HEMLOCK_HOME={HOME}", BIN, "prompts", "pick",
-               "--session", session, "--target", target, *extra]
+def open_picker(session, target, *extra, path=PATH):
+    return open_popup(session, ["prompts", "pick", "--session", session, "--target", target, *extra], path)
+
+
+def open_popup(session, args, path=PATH):
+    command = ["/usr/bin/env", f"HEMLOCK_HOME={HOME}", f"PATH={path}", BIN, *args]
     reply = rex("session.new_layer", {
         "session_id": session, "bounds": [0.2, 0.15, 0.6, 0.65], "focus": True,
         "layout": {"block": {"flavor": SHELL, "label": "hemlock:prompts",
@@ -95,6 +127,12 @@ def wait_closed(session, block, timeout=3.0):
             return True
         time.sleep(0.1)
     return False
+
+
+def screen(session, block):
+    out = subprocess.run(["rex", "capture", "-s", session, "-b", block, "--unwrap"],
+                         capture_output=True, text=True)
+    return out.stdout
 
 
 def recorded(path):
@@ -113,6 +151,7 @@ def check(name, ok, detail=""):
 
 def main():
     os.makedirs(REPO)
+    fake_clipboard()
     subprocess.run(["git", "-C", REPO, "init", "-q", "-b", "e2e-branch"], check=True)
     bracketed_out, bracketed_layout = recorder("bracketed", True)
     raw_out, raw_layout = recorder("raw", False)
@@ -193,12 +232,59 @@ def main():
         with open(os.path.join(HOME, "state/usage.json")) as f:
             usage = json.load(f)
         check("usage counts each paste", usage.get("review-branch", {}).get("count") == 3, usage)
+        check("pastes that land leave the clipboard alone", clipboard() == "e2e clipboard", clipboard())
+
+        failed_paste(session, bracketed)
 
         lua_toggle(session, bracketed)
     finally:
         rex("session.destroy", {"session_id": session})
     print("all passed" if not failures else f"{len(failures)} failed")
     sys.exit(1 if failures else 0)
+
+
+def failed_paste(session, anchor):
+    """Closes the target while the picker is open, then picks."""
+    want = f"Review the changes on branch e2e-branch in {REPO} against"
+
+    for path, copied in ((PATH, True), (f"{BROKENBIN}:{os.environ['PATH']}", False)):
+        doomed_out, doomed_layout = recorder("doomed", True)
+        doomed = rex("session.new_split", {"session_id": session, "anchor_id": anchor,
+                                           "direction": "horizontal", "side": "after",
+                                           "layout": doomed_layout})["block_ids"][0]
+        time.sleep(0.5)
+        popup = open_picker(session, doomed, path=path)
+        rex("block.close", {"session_id": session, "block_id": doomed})
+        time.sleep(0.3)
+        typing(session, popup, "review")
+        press(session, popup, ENTER)
+        time.sleep(0.8)
+        shown = screen(session, popup)
+        label = "copied" if copied else "not copied"
+        check(f"a failed paste ({label}) keeps the popup open on the failure screen",
+              "Couldn't paste into that pane (the pane has closed)." in shown, shown[-600:])
+        if copied:
+            check("a failed paste says the text was copied", "Copied to your clipboard." in shown, shown[-600:])
+            got = clipboard()
+            check("a failed paste puts the plain prompt text on the clipboard",
+                  got.startswith(want) and "\x1b" not in got, got[:120])
+        else:
+            check("when the copy fails too, the failure screen shows the text",
+                  "Couldn't copy it to the clipboard either." in shown
+                  and "Review the changes on branch e2e-branch" in shown, shown[-600:])
+        typing(session, popup, "q")
+        check(f"any key closes the failure screen ({label})", wait_closed(session, popup))
+
+    undelivered = os.path.join(TMP, "undelivered.json")
+    with open(undelivered, "w") as f:
+        json.dump({"reason": "the pane has closed", "text": "select me", "copied": False}, f)
+    popup = open_popup(session, ["prompts", "undelivered", undelivered])
+    shown = screen(session, popup)
+    check("prompts paste's failure popup shows the reason and the text",
+          "the pane has closed" in shown and "select me" in shown, shown[-400:])
+    check("the failure popup removes its hand-off file", not os.path.exists(undelivered))
+    press(session, popup, ESC)
+    check("any key closes prompts paste's failure popup", wait_closed(session, popup))
 
 
 def lua_toggle(session, target):

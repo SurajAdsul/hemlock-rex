@@ -20,8 +20,8 @@ use paste::Target;
 use picker::state::{Context as PickerContext, Effect, choose};
 use serde::Serialize;
 use serde_json::json;
-use std::io::BufRead;
-use std::path::Path;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 use store::Library;
 
 pub const FEATURE: Feature = Feature {
@@ -127,6 +127,12 @@ pub enum Cmd {
     Rm { id: PromptId },
     /// Print the library's directory.
     Dir,
+    /// Show why a paste didn't land (`paste` opens a popup running this).
+    #[command(hide = true)]
+    Undelivered {
+        /// A JSON file, removed once read.
+        file: PathBuf,
+    },
 }
 
 pub fn run(cmd: Cmd) -> Result<()> {
@@ -167,6 +173,12 @@ pub fn run(cmd: Cmd) -> Result<()> {
             println!("{}", dirs.prompts.display());
             Ok(())
         }
+        Cmd::Undelivered { file } => {
+            let read = std::fs::read(&file);
+            let _ = std::fs::remove_file(&file);
+            let undelivered = serde_json::from_slice(&read?)?;
+            picker::run::show_undelivered(&undelivered)
+        }
     }
 }
 
@@ -186,22 +198,39 @@ fn paste(dirs: &Dirs, id: PromptId, session: SessionId, block: BlockId) -> Resul
         builtins: &builtins,
         now: now(),
     };
-    if let (_, Effect::Deliver { prompt, keys }) = choose(prompt, prompt.submit, &cx) {
-        paste::deliver(&rex, &target, &keys)?;
-        return store::record_use(dirs, &prompt, now());
+    if let (_, Effect::Deliver(paste)) = choose(prompt, prompt.submit, &cx) {
+        return match paste::deliver(&rex, &target, &paste.text, &paste.keys) {
+            Ok(()) => store::record_use(dirs, &paste.prompt, now()),
+            Err(undelivered) => {
+                let file = write_private_temp(&serde_json::to_vec(&undelivered)?)?;
+                let file = file.to_string_lossy();
+                open_popup(&rex, &target, &["prompts", "undelivered", &file])
+            }
+        };
     }
+    open_popup(
+        &rex,
+        &target,
+        &[
+            "prompts",
+            "pick",
+            "--session",
+            target.session.as_str(),
+            "--target",
+            target.block.as_str(),
+            "--prompt",
+            id.as_str(),
+        ],
+    )
+}
+
+/// Opens the picker's popup in the target's session, running this binary
+/// with `args`.
+fn open_popup(rex: &Rex, target: &Target, args: &[&str]) -> Result<()> {
     let bin = invoked_binary()?.to_string_lossy().into_owned();
-    let command = [
-        bin.as_str(),
-        "prompts",
-        "pick",
-        "--session",
-        target.session.as_str(),
-        "--target",
-        target.block.as_str(),
-        "--prompt",
-        id.as_str(),
-    ];
+    let command: Vec<&str> = std::iter::once(bin.as_str())
+        .chain(args.iter().copied())
+        .collect();
     rex.new_layer(
         &target.session,
         json!({
@@ -214,6 +243,24 @@ fn paste(dirs: &Dirs, id: PromptId, session: SessionId, block: BlockId) -> Resul
             }},
         }),
     )
+}
+
+/// Writes `bytes` to a new file only this user can read, in the temp dir.
+fn write_private_temp(bytes: &[u8]) -> Result<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(format!(
+        "hemlock-undelivered-{}-{}.json",
+        std::process::id(),
+        jiff::Timestamp::now().as_nanosecond()
+    ));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .and_then(|mut f| f.write_all(bytes))
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
 }
 
 #[derive(Serialize)]

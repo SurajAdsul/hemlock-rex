@@ -1,10 +1,10 @@
 //! The picker's event loop: terminal keys into the reducer, effects out.
 
-use super::state::{Context, Effect, Event, Screen, choose, update};
-use super::view::draw;
+use super::state::{Context, Effect, Event, Paste, Screen, choose, update};
+use super::view::{draw, draw_undelivered};
 use crate::paths::Dirs;
 use crate::prompts::model::PromptId;
-use crate::prompts::paste::{Target, deliver};
+use crate::prompts::paste::{Target, Undelivered, deliver};
 use crate::prompts::store::{self, Library};
 use crate::prompts::template::Builtins;
 use crate::prompts::{now, open_in_editor, vars};
@@ -60,9 +60,20 @@ impl Session {
         }
     }
 
-    fn deliver(&self, prompt: &PromptId, keys: &str) -> Result<()> {
-        deliver(&self.rex, &self.target, keys)?;
-        store::record_use(&self.dirs, prompt, now())
+    /// Pastes into the target. On success counts the use; on failure the
+    /// failure screen says where the text went.
+    fn deliver(&self, paste: &Paste) -> Result<Option<Screen>> {
+        match deliver(&self.rex, &self.target, &paste.text, &paste.keys) {
+            Ok(()) => store::record_use(&self.dirs, &paste.prompt, now()).map(|()| None),
+            Err(undelivered) => Ok(Some(Screen::Failed(undelivered))),
+        }
+    }
+
+    /// Gives focus back to the target, if it's still there.
+    fn refocus(&self) {
+        let _ = self
+            .rex
+            .focus_block(&self.target.session, &self.target.block);
     }
 }
 
@@ -78,47 +89,56 @@ fn resolve_builtins(lib: &Library, target: &Target) -> Builtins {
 /// confirmation), which is how `hemlock prompts paste` hands over.
 pub fn pick(target: Target, rex: Rex, start: Option<PromptId>) -> Result<()> {
     let mut session = Session::open(target, rex)?;
-    let mut screen = Screen::browse();
-    if let Some(id) = start {
-        let prompt = session
-            .lib
-            .get(&id)
-            .with_context(|| format!("there's no prompt {id}"))?;
-        let (next, effect) = choose(prompt, prompt.submit, &session.cx());
-        if let Effect::Deliver { prompt, keys } = effect {
-            return session.deliver(&prompt, &keys);
+    let (screen, effect) = match start {
+        Some(id) => {
+            let prompt = session
+                .lib
+                .get(&id)
+                .with_context(|| format!("there's no prompt {id}"))?;
+            choose(prompt, prompt.submit, &session.cx())
         }
-        screen = next;
-    }
-
+        None => (Screen::browse(), Effect::None),
+    };
     let mut terminal = enter()?;
-    let outcome = event_loop(&mut terminal, &mut session, screen);
+    let outcome = event_loop(&mut terminal, &mut session, screen, effect);
     leave();
-    match outcome? {
-        Some((prompt, keys)) => session.deliver(&prompt, &keys),
-        None => session
-            .rex
-            .focus_block(&session.target.session, &session.target.block),
-    }
+    outcome
 }
 
-/// Returns what to paste, or `None` when the user quit.
+/// Shows why a paste from `hemlock prompts paste` didn't land, until a key
+/// is pressed. That command has no screen of its own, so it opens a popup
+/// running this.
+pub fn show_undelivered(undelivered: &Undelivered) -> Result<()> {
+    let mut terminal = enter()?;
+    let outcome = (|| loop {
+        terminal.draw(|frame| draw_undelivered(frame, undelivered))?;
+        if translate(event::read()?).is_some() {
+            return Ok(());
+        }
+    })();
+    leave();
+    outcome
+}
+
+/// Carries out each effect, then draws and waits for the next key. Ends
+/// once a paste lands or the user quits.
 fn event_loop(
     terminal: &mut DefaultTerminal,
     session: &mut Session,
     mut screen: Screen,
-) -> Result<Option<(PromptId, String)>> {
+    mut effect: Effect,
+) -> Result<()> {
     loop {
-        terminal.draw(|frame| draw(frame, &screen, &session.cx(), session.warning.as_deref()))?;
-        let Some(ev) = translate(event::read()?) else {
-            continue;
-        };
-        let effect;
-        (screen, effect) = update(screen, ev, &session.cx());
         match effect {
             Effect::None => {}
-            Effect::Quit => return Ok(None),
-            Effect::Deliver { prompt, keys } => return Ok(Some((prompt, keys))),
+            Effect::Quit => {
+                session.refocus();
+                return Ok(());
+            }
+            Effect::Deliver(paste) => match session.deliver(&paste)? {
+                None => return Ok(()),
+                Some(failed) => screen = failed,
+            },
             Effect::OpenEditor(id) => {
                 let path = store::path_of(&session.dirs, &id);
                 suspended(terminal, || open_in_editor(&path))?;
@@ -131,6 +151,15 @@ fn event_loop(
                 session.reload()?;
             }
         }
+        // Redraws on every terminal event, a resize included.
+        let ev = loop {
+            terminal
+                .draw(|frame| draw(frame, &screen, &session.cx(), session.warning.as_deref()))?;
+            if let Some(ev) = translate(event::read()?) {
+                break ev;
+            }
+        };
+        (screen, effect) = update(screen, ev, &session.cx());
     }
 }
 
