@@ -48,14 +48,21 @@ fn decide(placement: Placement, pane: Pane) -> Place {
 
 /// Where to open the viewer. Only smart placement asks a viewer already in
 /// the pane to switch (`switch`, true when it did); a configured placement
-/// opens somewhere new and leaves that viewer showing what it shows.
-fn choose(placement: Placement, foreground: &Process, switch: impl FnOnce() -> bool) -> Place {
+/// opens somewhere new and leaves that viewer showing what it shows. A
+/// shell counts as at its prompt only while it reads keys one at a time
+/// (`reads_keys`), as a line editor does.
+fn choose(
+    placement: Placement,
+    foreground: &Process,
+    reads_keys: impl FnOnce() -> bool,
+    switch: impl FnOnce() -> bool,
+) -> Place {
     if placement != Placement::Smart {
         return decide(placement, Pane::Busy);
     }
     let pane = if is_hemlock(foreground) {
         if switch() { Pane::Viewer } else { Pane::Busy }
-    } else if is_shell(foreground) {
+    } else if is_shell(foreground) && reads_keys() {
         Pane::AtPrompt
     } else {
         Pane::Busy
@@ -63,11 +70,16 @@ fn choose(placement: Placement, foreground: &Process, switch: impl FnOnce() -> b
     decide(placement, pane)
 }
 
-/// A shell at its prompt. Rex names a shell running a script (`bash
-/// ./deploy.sh`) after the shell, with the script set: that one is busy,
-/// and could be reading an answer.
 fn is_shell(process: &Process) -> bool {
-    crate::agent::clis::is_shell(&process.name) && process.script.is_none()
+    crate::agent::clis::is_shell(&process.name)
+}
+
+/// The pane's shell is at its prompt: a line editor reads keys one at a
+/// time. A shell running a script looks the same in `process` (Rex
+/// reports `bash ./deploy.sh` as plain `bash`), but its `read -p` reads a
+/// line, with the terminal in canonical mode.
+fn at_prompt(rex: &Rex, session: &SessionId, block: &BlockId, foreground: &Process) -> bool {
+    is_shell(foreground) && rex.reads_keys(session, block).unwrap_or(false)
 }
 
 fn is_hemlock(process: &Process) -> bool {
@@ -97,16 +109,21 @@ pub fn run(
         .process(&session, &block)?
         .foreground
         .unwrap_or_default();
-    let place = choose(placement, &foreground, || {
-        control_dir()
-            .and_then(|dir| {
-                control::send(
-                    &control::socket_path(&dir, &block),
-                    &Request::Open(args.clone()),
-                )
-            })
-            .is_ok()
-    });
+    let place = choose(
+        placement,
+        &foreground,
+        || at_prompt(&rex, &session, &block, &foreground),
+        || {
+            control_dir()
+                .and_then(|dir| {
+                    control::send(
+                        &control::socket_path(&dir, &block),
+                        &Request::Open(args.clone()),
+                    )
+                })
+                .is_ok()
+        },
+    );
     let command = || command(&bin, &args);
     let layout = || {
         json!({ "block": {
@@ -120,7 +137,7 @@ pub fn run(
         Place::Type => {
             // The shell may have started a command since; then split.
             let now = rex.process(&session, &block)?.foreground;
-            if !now.as_ref().is_some_and(is_shell) {
+            if !now.is_some_and(|now| at_prompt(&rex, &session, &block, &now)) {
                 return rex
                     .new_split(&session, &block, Split::Right, layout(), true)
                     .map(drop);
@@ -208,14 +225,23 @@ mod tests {
         };
         let untouched = || -> bool { panic!("asked the viewer to switch") };
         assert_eq!(
-            choose(Placement::Split, &viewer, untouched),
+            choose(Placement::Split, &viewer, || true, untouched),
             Place::SplitRight
         );
-        assert_eq!(choose(Placement::Popup, &viewer, untouched), Place::Popup);
-        assert_eq!(choose(Placement::Tab, &viewer, untouched), Place::Tab);
-        assert_eq!(choose(Placement::Smart, &viewer, || true), Place::Switched);
         assert_eq!(
-            choose(Placement::Smart, &viewer, || false),
+            choose(Placement::Popup, &viewer, || true, untouched),
+            Place::Popup
+        );
+        assert_eq!(
+            choose(Placement::Tab, &viewer, || true, untouched),
+            Place::Tab
+        );
+        assert_eq!(
+            choose(Placement::Smart, &viewer, || true, || true),
+            Place::Switched
+        );
+        assert_eq!(
+            choose(Placement::Smart, &viewer, || true, || false),
             Place::SplitRight
         );
     }
@@ -227,13 +253,18 @@ mod tests {
             ..Process::default()
         };
         assert!(is_shell(&named("zsh")) && is_shell(&named("bash")) && is_shell(&named("fish")));
-        let script = Process {
-            script: Some("./deploy.sh".into()),
-            ..named("bash")
-        };
-        assert!(!is_shell(&script));
+        let no_viewer = || -> bool { panic!("no viewer to switch") };
         assert_eq!(
-            choose(Placement::Smart, &script, || false),
+            choose(Placement::Smart, &named("zsh"), || true, no_viewer),
+            Place::Type
+        );
+        assert_eq!(
+            choose(Placement::Smart, &named("bash"), || false, no_viewer),
+            Place::SplitRight,
+            "a script reading a line"
+        );
+        assert_eq!(
+            choose(Placement::Smart, &named("sleep"), || true, no_viewer),
             Place::SplitRight
         );
         assert!(!is_shell(&named("sleep")) && !is_shell(&named("claude")));

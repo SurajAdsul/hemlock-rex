@@ -125,6 +125,17 @@ impl Rex {
         Ok(reply.pwd)
     }
 
+    /// Whether the pane's program reads keys one at a time (the terminal
+    /// isn't in canonical mode), as a shell's line editor does.
+    pub fn reads_keys(&self, session: &SessionId, block: &BlockId) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Reply {
+            canonical: bool,
+        }
+        let reply: Reply = self.block_method(session, block, "input_mode", json!({}))?;
+        Ok(!reply.canonical)
+    }
+
     pub fn bracketed_paste(&self, session: &SessionId, block: &BlockId) -> Result<bool> {
         #[derive(Deserialize)]
         struct Mode {
