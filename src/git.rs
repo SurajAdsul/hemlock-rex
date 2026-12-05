@@ -196,6 +196,30 @@ fn ssh_hostname(host: &str, config: Option<&Path>) -> Option<String> {
     Some(name.trim().to_owned())
 }
 
+/// git in `dir` for a test, without the user's config or a repo that
+/// whatever ran the tests exported: under a hook or `git rebase --exec`,
+/// GIT_DIR names the real repo, and `init`, `config` and `commit` would
+/// write to it.
+#[cfg(test)]
+pub fn test_git(dir: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.arg("-C")
+        .arg(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    for var in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ] {
+        git.env_remove(var);
+    }
+    git
+}
+
 fn is_github(host: &str) -> bool {
     matches!(
         host.to_ascii_lowercase().as_str(),
@@ -311,13 +335,7 @@ mod tests {
             &["init", "-q"][..],
             &["remote", "add", "origin", "work:cli/cli.git"],
         ] {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(&repo_dir)
-                .args(args)
-                .envs(env)
-                .output()
-                .unwrap();
+            let out = test_git(&repo_dir).args(args).envs(env).output().unwrap();
             assert!(out.status.success(), "{args:?}");
         }
         let loc = RepoLoc::find_with(&repo_dir, &env, Some(&ssh_config))
@@ -397,13 +415,7 @@ mod tests {
             ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
         ];
         let git = |args: &[&str]| {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(&root)
-                .args(args)
-                .envs(env)
-                .output()
-                .unwrap();
+            let out = test_git(&root).args(args).envs(env).output().unwrap();
             assert!(out.status.success(), "{args:?}");
         };
         git(&["init", "-q", "-b", "feature/x"]);

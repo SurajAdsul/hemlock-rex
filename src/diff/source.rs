@@ -509,12 +509,8 @@ pub(super) mod tests {
         }
 
         pub fn git(&self, args: &[&str]) {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(self.dir.path())
+            let out = crate::git::test_git(self.dir.path())
                 .args(args)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
                 .output()
                 .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");

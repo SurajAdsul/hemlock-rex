@@ -260,9 +260,7 @@ mod tests {
         repo.write("big.txt", &big);
         repo.write("small.txt", "small\n");
         let id = |path: &str| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(repo.path())
+            let out = crate::git::test_git(&repo.path())
                 .args(["hash-object", "-w", path])
                 .output()
                 .unwrap();
