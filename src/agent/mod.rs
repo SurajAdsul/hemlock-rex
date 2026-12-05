@@ -57,6 +57,7 @@ pub struct AgentsArgs {
     /// and where it would go. Sends nothing.
     #[arg(long, conflicts_with_all = ["set", "unset"])]
     candidates: bool,
+    /// Print --list or --candidates as JSON.
     #[arg(long)]
     json: bool,
     /// Send only to this CLI's panes, and start it beside you when none

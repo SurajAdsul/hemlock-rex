@@ -1,14 +1,14 @@
 [package]
 name = "hemlock-rex"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
-description = "A suite of Rex terminal features in one binary, starting with a prompt library popup"
+description = "Rex terminal features in one binary: pull requests, diff review, agent routing and a prompt library"
 homepage = "https://github.com/SurajAdsul/hemlock-rex"
 repository = "https://github.com/SurajAdsul/hemlock-rex"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-keywords = ["rex", "terminal", "prompts", "tui"]
+keywords = ["rex", "terminal", "prompts", "tui", "github"]
 categories = ["command-line-utilities"]
 
 [[bin]]
