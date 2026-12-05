@@ -108,6 +108,16 @@ keys = { open = "cmd+shift+p", paste = "" }   # "" removes a key
 
 Run `hemlock rex plan` to see the features and keys that Rex will load. After you change this file, reload Rex's config with `rex config reload`.
 
+## When something doesn't work
+
+Rex loads its config without showing errors, so a broken HemLock setup does nothing: ⌘' has no effect and the HemLock actions are missing. To find out why, run:
+
+```sh
+hemlock rex doctor          # add --json for a machine-readable report
+```
+
+Doctor checks the managed block in `init.lua`, the `hemlock` binary it runs, the plugin files, the Rex server, `config.toml`, the actions and keys Rex registered, and your prompt files. It prints one line per check. Under each problem it prints the command that fixes it, often `hemlock rex install` or `rex config reload`. It exits with status 1 if a check fails, and it changes no files.
+
 ## Where files live
 
 | Path | Contents |
@@ -122,7 +132,7 @@ Run `hemlock rex plan` to see the features and keys that Rex will load. After yo
 
 A feature is one module, one row in a table, and one subcommand:
 
-1. Add `src/<feature>/mod.rs` with a `pub const FEATURE: Feature` that names its id, title, actions and default keys, and `lua: include_str!("../../lua/<feature>.lua")`.
+1. Add `src/<feature>/mod.rs` with a `pub const FEATURE: Feature` that names its id, title, actions and default keys, `lua: include_str!("../../lua/<feature>.lua")`, and any `checks` that `hemlock rex doctor` runs while the feature is enabled.
 2. Write `lua/<feature>.lua`. Its `setup(opts)` receives `opts.bin` and `opts.actions`, a list of `{ name, action, key }`. Register each action with `rex.action` and bind its key when `key` isn't nil.
 3. Add `crate::<feature>::FEATURE` to `FEATURES` in `src/features.rs`.
 4. Add a variant to `Cmd` in `src/main.rs` for the feature's own commands.
@@ -134,7 +144,7 @@ A feature is one module, one row in a table, and one subcommand:
 ```sh
 cargo test
 cargo clippy -- -D warnings
-sh scripts/check-rex-install.sh     # install into a throwaway Rex config and run `rex config check`
+sh scripts/check-rex-install.sh     # install into a throwaway Rex config, run `rex config check`, and break it for doctor
 python3 scripts/e2e-picker.py       # drive the picker in a throwaway Rex session
 ```
 

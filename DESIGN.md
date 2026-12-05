@@ -220,6 +220,6 @@ Accepted 2026-12-05 by Claude (parent review of the scaffold, branch `scaffold`)
 7. config.toml: an empty string unbinds a key; a key for an unknown action is an error; an unknown feature is skipped.
 8. `encode` strips `ESC[201~` from prompt text so a prompt can't end the bracketed paste early.
 9. Digits 1–9 paste pins only while the search box is empty.
-10. `rex.log` is a no-op during config load, so a failed plan is silent. Unresolved: a visible "HemLock: setup problem" action would contradict "register nothing"; `hemlock rex doctor` (not yet built) is the intended way to surface it.
+10. `rex.log` is a no-op during config load, so a failed plan is silent. A visible "HemLock: setup problem" action would contradict "register nothing"; `hemlock rex doctor` surfaces it instead.
 
 Open questions settled: `{{clipboard}}` reads the system clipboard (`pbpaste`; wl-paste/xclip/xsel on Linux) because Rex's `clipboard_read` only sees OSC 52 copies. One `rex api call` is ~10 ms; a full `prompts paste` is 0.05–0.07 s, so no socket client is needed.
