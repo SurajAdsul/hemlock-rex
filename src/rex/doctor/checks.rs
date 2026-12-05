@@ -407,10 +407,17 @@ mod tests {
             rex: Ok(RexState {
                 version: Some("1.0.1".into()),
                 server: Ok(Server {
-                    actions: ["pane.zoom", "hemlock_prompts_open", "hemlock_prompts_paste"]
-                        .map(String::from)
-                        .to_vec(),
+                    actions: [
+                        "pane.zoom",
+                        "hemlock_pulls_open",
+                        "hemlock_prompts_open",
+                        "hemlock_prompts_paste",
+                    ]
+                    .map(String::from)
+                    .to_vec(),
                     keymap: keymap(json!([
+                        { "keys": ["shift+cmd+g"], "action": "hemlock_pulls_open",
+                          "source": "plugins/hemlock/pulls.lua:55" },
                         { "keys": ["cmd+'"], "action": "hemlock_prompts_open",
                           "source": "plugins/hemlock/prompts.lua:90" },
                         { "keys": ["ctrl+a", "c"], "action": "client.tab.new", "source": "init.lua:25" },
@@ -421,6 +428,7 @@ mod tests {
             dirs: Dirs::under(home),
             hemlock: "hemlock".into(),
             short_name: Ok(Some(("/bin".into(), shortname::Status::Linked))),
+            gh: Some(Ok(())),
         }
     }
 
@@ -474,6 +482,7 @@ mod tests {
                 "actions",
                 "keys",
                 "short-name",
+                "gh",
                 "prompts-library"
             ]
         );
@@ -522,7 +531,12 @@ mod tests {
     fn a_stale_or_missing_plugin_file_fails_naming_it() {
         let home = home();
         let mut f = healthy(home.path());
-        installed(&mut f).plugin[1].installed = Some(b"-- an older prompts.lua".to_vec());
+        let prompts = installed(&mut f)
+            .plugin
+            .iter_mut()
+            .find(|p| p.name == "prompts.lua")
+            .unwrap();
+        prompts.installed = Some(b"-- an older prompts.lua".to_vec());
         let report = examine(&f);
         let result = check(&report, "plugin-files");
         assert_eq!(result.status, Status::Fail);
@@ -658,6 +672,7 @@ mod tests {
             .unwrap(),
         );
         server(&mut f).keymap = keymap(json!([
+            { "keys": ["CMD+Shift+G"], "action": "hemlock_pulls_open" },
             { "keys": ["cmd+shift+p"], "action": "hemlock_prompts_open" },
             { "keys": ["ctrl+a", "v"], "action": "hemlock_prompts_paste" },
         ]));

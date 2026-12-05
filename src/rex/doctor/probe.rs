@@ -2,6 +2,7 @@
 
 use super::{Facts, Installed, PluginFile, RexState, Server, shell_quote};
 use crate::config::load_plan;
+use crate::forge::github::GitHub;
 use crate::paths::{Dirs, find_on_path, invoked_binary, is_executable, rex_init_lua, same_file};
 use crate::rex::client::Rex;
 use crate::rex::install::{ManagedBlock, plugin_files, read_block, read_or_empty};
@@ -38,7 +39,12 @@ impl Facts {
                 (dir, status)
             })
         });
+        let pulls_on = plan.as_ref().map_or(true, |p| {
+            p.features.iter().any(|f| f.id == crate::pulls::FEATURE.id)
+        });
+        let gh = pulls_on.then(|| GitHub::new().auth_status());
         Ok(Facts {
+            gh,
             short_name,
             init_lua,
             self_bin,

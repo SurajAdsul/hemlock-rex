@@ -1,0 +1,1052 @@
+//! The List screen: a repo's PRs and issues or your queue, open or closed,
+//! grouped by what needs you, with type-to-filter.
+
+use super::section::{Section, group};
+use crate::config::{Order, PullsConfig, View};
+use crate::forge::{
+    Ci, ForgeError, IssueRow, IssueState, ItemRef, ItemState, Listing, PrRow, PrState, RepoId,
+    Review, Scope,
+};
+use crate::view::app::{Done, Effect, Job, Screen};
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{List as ListWidget, ListItem, ListState, Paragraph, Wrap};
+use std::cell::Cell;
+use std::collections::HashMap;
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Prs,
+    Issues,
+}
+
+/// One scope and state's rows, and how fresh they are.
+#[derive(Debug, Default)]
+struct Slot {
+    listing: Option<Listing>,
+    loading: bool,
+    error: Option<ForgeError>,
+    /// Fetched since this screen opened, not only read from the cache.
+    fresh: bool,
+}
+
+pub struct List {
+    repo: Option<RepoId>,
+    view: View,
+    tab: Tab,
+    state: ItemState,
+    order: Order,
+    filter: String,
+    /// Follows the item, not the position, across refreshes and filters.
+    selected: Option<ItemRef>,
+    slots: HashMap<(Scope, ItemState), Slot>,
+    /// Rows a page holds and the first line shown, as last drawn.
+    page: Cell<usize>,
+    offset: Cell<usize>,
+}
+
+/// A line of the list: a section header, or a PR or issue.
+enum Entry<'a> {
+    Header(Section, usize),
+    Pr(&'a PrRow),
+    Issue(&'a IssueRow),
+}
+
+impl Entry<'_> {
+    fn item(&self) -> Option<&ItemRef> {
+        match self {
+            Entry::Header(..) => None,
+            Entry::Pr(pr) => Some(&pr.item),
+            Entry::Issue(issue) => Some(&issue.item),
+        }
+    }
+
+    fn url(&self) -> Option<&str> {
+        match self {
+            Entry::Header(..) => None,
+            Entry::Pr(pr) => Some(&pr.url),
+            Entry::Issue(issue) => Some(&issue.url),
+        }
+    }
+}
+
+impl List {
+    /// The repo view when `repo` is set and the config doesn't ask for the
+    /// queue; the queue otherwise. Starts the first fetch.
+    pub fn new(repo: Option<RepoId>, config: &PullsConfig) -> (List, Vec<Effect>) {
+        let view = match repo {
+            Some(_) => config.default_view,
+            None => View::Queue,
+        };
+        let mut list = List {
+            repo,
+            view,
+            tab: Tab::Prs,
+            state: ItemState::Open,
+            order: config.order,
+            filter: String::new(),
+            selected: None,
+            slots: HashMap::new(),
+            page: Cell::new(10),
+            offset: Cell::new(0),
+        };
+        let fetch = list.fetch();
+        (list, vec![fetch])
+    }
+
+    fn scope(&self) -> Scope {
+        match (&self.view, &self.repo) {
+            (View::Repo, Some(repo)) => Scope::Repo(repo.clone()),
+            _ => Scope::Queue,
+        }
+    }
+
+    fn slot(&self) -> Option<&Slot> {
+        self.slots.get(&(self.scope(), self.state))
+    }
+
+    fn fetch(&mut self) -> Effect {
+        let (scope, state) = (self.scope(), self.state);
+        self.slots
+            .entry((scope.clone(), state))
+            .or_default()
+            .loading = true;
+        Effect::Fetch(Job::List { scope, state })
+    }
+
+    /// Fetches the current scope and state unless that's done or under way.
+    fn ensure(&mut self) -> Vec<Effect> {
+        match self.slot() {
+            Some(slot) if slot.fresh || slot.loading => vec![],
+            _ => vec![self.fetch()],
+        }
+    }
+
+    fn entries(&self) -> Vec<Entry<'_>> {
+        let Some(listing) = self.slot().and_then(|s| s.listing.as_ref()) else {
+            return vec![];
+        };
+        let words: Vec<String> = self
+            .filter
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let matches = |hay: String| {
+            let hay = hay.to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        };
+        match self.tab {
+            Tab::Prs => {
+                let rows: Vec<&PrRow> = listing
+                    .prs
+                    .iter()
+                    .filter(|p| {
+                        matches(format!(
+                            "{} #{} {} {} {}",
+                            p.title, p.item.number, p.author, p.item.repo, p.head
+                        ))
+                    })
+                    .collect();
+                // Closed PRs need nothing from anyone, so they aren't grouped.
+                let order = match self.state {
+                    ItemState::Open => self.order,
+                    ItemState::Closed => Order::Updated,
+                };
+                let mut entries = Vec::new();
+                for (section, rows) in group(&rows, order) {
+                    if let Some(section) = section {
+                        entries.push(Entry::Header(section, rows.len()));
+                    }
+                    entries.extend(rows.into_iter().map(Entry::Pr));
+                }
+                entries
+            }
+            Tab::Issues => listing
+                .issues
+                .iter()
+                .filter(|i| {
+                    matches(format!(
+                        "{} #{} {} {} {}",
+                        i.title,
+                        i.item.number,
+                        i.author,
+                        i.item.repo,
+                        i.labels.join(" ")
+                    ))
+                })
+                .map(Entry::Issue)
+                .collect(),
+        }
+    }
+
+    /// The selected entry's index in `entries`: the remembered item if it's
+    /// shown, else the first row.
+    fn selected_index(&self, entries: &[Entry]) -> Option<usize> {
+        let remembered = self
+            .selected
+            .as_ref()
+            .and_then(|sel| entries.iter().position(|e| e.item() == Some(sel)));
+        remembered.or_else(|| entries.iter().position(|e| e.item().is_some()))
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        let entries = self.entries();
+        let rows: Vec<usize> = (0..entries.len())
+            .filter(|&i| entries[i].item().is_some())
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let at = self
+            .selected_index(&entries)
+            .and_then(|i| rows.iter().position(|&r| r == i))
+            .unwrap_or(0);
+        let to = (at as isize + delta).clamp(0, rows.len() as isize - 1) as usize;
+        self.selected = entries[rows[to]].item().cloned();
+    }
+
+    fn current(&self) -> Option<(ItemRef, String)> {
+        let entries = self.entries();
+        let entry = &entries[self.selected_index(&entries)?];
+        Some((entry.item()?.clone(), entry.url()?.to_owned()))
+    }
+
+    fn delete_word(&mut self) {
+        let kept = self.filter.trim_end().rfind(' ').map_or(0, |i| i + 1);
+        self.filter.truncate(kept);
+    }
+
+    fn toggle_view(&mut self) -> Vec<Effect> {
+        if self.repo.is_none() {
+            return vec![Effect::Say(
+                "This folder isn't in a GitHub repo, so only your queue is shown".to_owned(),
+            )];
+        }
+        self.view = match self.view {
+            View::Repo => View::Queue,
+            View::Queue => View::Repo,
+        };
+        self.selected = None;
+        self.ensure()
+    }
+
+    fn where_label(&self) -> String {
+        match self.scope() {
+            Scope::Repo(repo) => repo.to_string(),
+            Scope::Queue => "Your queue".to_owned(),
+        }
+    }
+
+    fn noun(&self) -> &'static str {
+        match self.tab {
+            Tab::Prs => "pull requests",
+            Tab::Issues => "issues",
+        }
+    }
+}
+
+impl Screen for List {
+    fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let page = self.page.get().max(1) as isize;
+        match key.code {
+            KeyCode::Char('c') if ctrl => return vec![Effect::Quit],
+            KeyCode::Char('t') if ctrl => return self.toggle_view(),
+            KeyCode::Char('r') if ctrl => return vec![self.fetch()],
+            KeyCode::Char('y') if ctrl => {
+                return self
+                    .current()
+                    .map(|(_, url)| Effect::Copy {
+                        text: url,
+                        what: "link".to_owned(),
+                    })
+                    .into_iter()
+                    .collect();
+            }
+            KeyCode::Char('n') if ctrl => {
+                let queue = self.scope() == Scope::Queue;
+                return self
+                    .current()
+                    .map(|(item, _)| Effect::Copy {
+                        text: if queue {
+                            item.to_string()
+                        } else {
+                            format!("#{}", item.number)
+                        },
+                        what: "number".to_owned(),
+                    })
+                    .into_iter()
+                    .collect();
+            }
+            KeyCode::Char('u') if ctrl => self.filter.clear(),
+            KeyCode::Char('w') if ctrl => self.delete_word(),
+            KeyCode::Backspace if ctrl || alt => self.delete_word(),
+            KeyCode::Char(c) if !ctrl && !alt => self.filter.push(c),
+            KeyCode::Backspace => {
+                self.filter.pop();
+            }
+            KeyCode::Esc if !self.filter.is_empty() => self.filter.clear(),
+            KeyCode::Esc => return vec![Effect::Quit],
+            KeyCode::Up => self.move_by(-1),
+            KeyCode::Down => self.move_by(1),
+            KeyCode::PageUp => self.move_by(-page),
+            KeyCode::PageDown => self.move_by(page),
+            KeyCode::Home => self.move_by(isize::MIN / 2),
+            KeyCode::End => self.move_by(isize::MAX / 2),
+            KeyCode::Left | KeyCode::Right => {
+                self.tab = match self.tab {
+                    Tab::Prs => Tab::Issues,
+                    Tab::Issues => Tab::Prs,
+                };
+                self.selected = None;
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.state = match self.state {
+                    ItemState::Open => ItemState::Closed,
+                    ItemState::Closed => ItemState::Open,
+                };
+                self.selected = None;
+                return self.ensure();
+            }
+            KeyCode::Enter => {
+                return self
+                    .current()
+                    .map(|(_, url)| Effect::OpenBrowser(url))
+                    .into_iter()
+                    .collect();
+            }
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn done(&mut self, done: &Done) -> Vec<Effect> {
+        let Done::Listing {
+            scope,
+            state,
+            cached,
+            result,
+        } = done;
+        let slot = self.slots.entry((scope.clone(), *state)).or_default();
+        match result {
+            Ok(listing) => {
+                let newer = slot
+                    .listing
+                    .as_ref()
+                    .is_none_or(|have| listing.fetched > have.fetched);
+                if newer {
+                    slot.listing = Some(listing.clone());
+                }
+                if !cached {
+                    slot.loading = false;
+                    slot.error = None;
+                    slot.fresh = true;
+                }
+            }
+            Err(err) => {
+                slot.loading = false;
+                slot.error = Some(err.clone());
+            }
+        }
+        vec![]
+    }
+
+    fn draw(&self, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
+        let [header, filter, _, body] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ])
+        .areas(area);
+        frame.render_widget(self.header(), header);
+        let prompt = Span::raw(" / ").fg(Color::DarkGray);
+        let typed = if self.filter.is_empty() {
+            Span::raw("Filter by title, number, author or branch").fg(Color::DarkGray)
+        } else {
+            Span::raw(self.filter.clone())
+        };
+        frame.render_widget(Line::from(vec![prompt, typed]), filter);
+        frame.set_cursor_position((filter.x + 3 + self.filter.width() as u16, filter.y));
+
+        let entries = self.entries();
+        if entries.is_empty() {
+            frame.render_widget(
+                Paragraph::new(self.empty_text())
+                    .alignment(Alignment::Center)
+                    .wrap(Wrap { trim: true }),
+                body.inner(ratatui::layout::Margin::new(2, 1)),
+            );
+            return;
+        }
+        let queue = self.scope() == Scope::Queue;
+        let width = usize::from(body.width);
+        let selected = self.selected_index(&entries);
+        let items: Vec<ListItem> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let marked = Some(i) == selected;
+                match entry {
+                    Entry::Header(section, count) => {
+                        ListItem::new(Text::from(vec![Line::from(vec![
+                            Span::raw(format!(" {} ", section.title())).bold(),
+                            Span::raw(count.to_string()).fg(Color::DarkGray),
+                        ])]))
+                    }
+                    Entry::Pr(pr) => ListItem::new(pr_lines(pr, queue, marked, width, now)),
+                    Entry::Issue(issue) => {
+                        ListItem::new(issue_lines(issue, queue, marked, width, now))
+                    }
+                }
+            })
+            .collect();
+        self.page.set(usize::from(body.height / 2).max(1));
+        let mut state = ListState::default()
+            .with_offset(self.offset.get())
+            .with_selected(selected);
+        frame.render_stateful_widget(
+            ListWidget::new(items).highlight_style(Style::new().bg(Color::Indexed(236))),
+            body,
+            &mut state,
+        );
+        self.offset.set(state.offset());
+    }
+
+    fn status(&self, now: jiff::Timestamp) -> Line<'static> {
+        let Some(slot) = self.slot() else {
+            return Line::default();
+        };
+        let age = slot
+            .listing
+            .as_ref()
+            .map(|l| ago(l.fetched, now))
+            .unwrap_or_default();
+        let dim = |text: String| Line::from(format!(" {text}")).fg(Color::DarkGray);
+        match (&slot.error, &slot.listing, slot.loading) {
+            (_, None, true) => dim("Loading…".to_owned()),
+            (_, Some(_), true) => dim(format!("from {age} · refreshing…")),
+            (Some(err), Some(_), false) => Line::from(vec![
+                Span::raw(format!(" {err}")).fg(Color::Red),
+                Span::raw(format!(" · showing rows from {age}")).fg(Color::DarkGray),
+            ]),
+            (Some(err), None, false) => Line::from(format!(" {err}")).fg(Color::Red),
+            (None, Some(_), false) => dim(format!("updated {age}")),
+            (None, None, false) => Line::default(),
+        }
+    }
+
+    fn keys(&self) -> Line<'static> {
+        let other = match (self.view, &self.repo) {
+            (View::Repo, _) => "queue",
+            (View::Queue, Some(_)) => "repo",
+            (View::Queue, None) => "",
+        };
+        let state = match self.state {
+            ItemState::Open => "closed",
+            ItemState::Closed => "open",
+        };
+        let tab = match self.tab {
+            Tab::Prs => "issues",
+            Tab::Issues => "PRs",
+        };
+        let mut keys = vec![
+            "⏎ open".to_owned(),
+            "↑↓ move".to_owned(),
+            format!("←→ {tab}"),
+            format!("tab {state}"),
+        ];
+        if !other.is_empty() {
+            keys.push(format!("^t {other}"));
+        }
+        keys.extend(["^y copy link", "^n copy number", "^r refresh", "esc quit"].map(String::from));
+        Line::from(format!(" {}", keys.join(" · "))).fg(Color::DarkGray)
+    }
+}
+
+impl List {
+    fn header(&self) -> Line<'static> {
+        let listing = self.slot().and_then(|s| s.listing.as_ref());
+        let count = |n: Option<usize>| n.map(|n| format!(" {n}")).unwrap_or_default();
+        let tab = |label: &str, n: Option<usize>, on: bool| {
+            let style = if on {
+                Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                Style::new().fg(Color::DarkGray)
+            };
+            Span::styled(format!("{label}{}", count(n)), style)
+        };
+        let state = |label: &str, on: bool| {
+            if on {
+                Span::raw(label.to_owned()).bold()
+            } else {
+                Span::raw(label.to_owned()).fg(Color::DarkGray)
+            }
+        };
+        Line::from(vec![
+            Span::raw(format!(" {}   ", self.where_label())).bold(),
+            tab(
+                "Pull requests",
+                listing.map(|l| l.prs.len()),
+                self.tab == Tab::Prs,
+            ),
+            Span::raw("   "),
+            tab(
+                "Issues",
+                listing.map(|l| l.issues.len()),
+                self.tab == Tab::Issues,
+            ),
+            Span::raw("      "),
+            state("Open", self.state == ItemState::Open),
+            Span::raw(" · ").fg(Color::DarkGray),
+            state("Closed", self.state == ItemState::Closed),
+        ])
+    }
+
+    fn empty_text(&self) -> Text<'static> {
+        let slot = self.slot();
+        let state = match self.state {
+            ItemState::Open => "open",
+            ItemState::Closed => "closed",
+        };
+        let place = match self.scope() {
+            Scope::Repo(repo) => format!(" in {repo}"),
+            Scope::Queue => " in your queue".to_owned(),
+        };
+        let text = match slot {
+            Some(Slot {
+                listing: None,
+                error: Some(err),
+                ..
+            }) => match err {
+                ForgeError::Missing { .. } | ForgeError::NotLoggedIn { .. } => {
+                    format!("HemLock reads PRs and issues through the GitHub CLI.\n\n{err}")
+                }
+                _ => format!("Couldn't load {}{place}: {err}", self.noun()),
+            },
+            Some(Slot { listing: None, .. }) | None => {
+                format!("Loading {state} {}{place}…", self.noun())
+            }
+            Some(_) if !self.filter.is_empty() => format!("Nothing matches “{}”.", self.filter),
+            Some(_) => format!("No {state} {}{place}.", self.noun()),
+        };
+        Text::from(text).fg(Color::Gray)
+    }
+}
+
+/// "just now", "5m ago", "3h ago", "2d ago", or the date.
+pub fn ago(then: jiff::Timestamp, now: jiff::Timestamp) -> String {
+    let secs = (now.as_second() - then.as_second()).max(0);
+    match secs {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{}m ago", secs / 60),
+        3600..86400 => format!("{}h ago", secs / 3600),
+        86400..2592000 => format!("{}d ago", secs / 86400),
+        _ => then
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .date()
+            .to_string(),
+    }
+}
+
+const GAP: &str = " · ";
+
+/// Line one: marker, state icon, title, and `#n` (with the repo's name in
+/// the queue) at the right edge.
+fn first_line(
+    marked: bool,
+    icon: Span<'static>,
+    title: &str,
+    item: &ItemRef,
+    queue: bool,
+    width: usize,
+) -> Line<'static> {
+    let marker = if marked {
+        Span::raw(" ▌").fg(Color::Cyan)
+    } else {
+        Span::raw("  ")
+    };
+    let right = if queue {
+        format!("{} #{}", item.repo.name(), item.number)
+    } else {
+        format!("#{}", item.number)
+    };
+    let room = width.saturating_sub(2 + 2 + 1 + right.width() + 1);
+    let title = truncate(title, room);
+    let pad = room.saturating_sub(title.width());
+    let title = if marked {
+        Span::raw(title).bold()
+    } else {
+        Span::raw(title)
+    };
+    Line::from(vec![
+        marker,
+        icon,
+        Span::raw(" "),
+        title,
+        Span::raw(" ".repeat(pad + 1)),
+        Span::raw(right).fg(Color::DarkGray),
+    ])
+}
+
+fn truncate(text: &str, room: usize) -> String {
+    if text.width() <= room {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    for c in text.chars() {
+        if out.width() + c.to_string().width() + 1 > room {
+            break;
+        }
+        out.push(c);
+    }
+    out.push('…');
+    out
+}
+
+fn joined(parts: Vec<Vec<Span<'static>>>) -> Vec<Span<'static>> {
+    let mut out = vec![Span::raw("     ")];
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            out.push(Span::raw(GAP).fg(Color::DarkGray));
+        }
+        out.extend(part);
+    }
+    out
+}
+
+fn pr_lines(
+    pr: &PrRow,
+    queue: bool,
+    marked: bool,
+    width: usize,
+    now: jiff::Timestamp,
+) -> Text<'static> {
+    let icon = match (pr.state, pr.draft) {
+        (PrState::Merged, _) => Span::raw("◆").fg(Color::Magenta),
+        (PrState::Closed, _) => Span::raw("✕").fg(Color::Red),
+        (PrState::Open, true) => Span::raw("○").fg(Color::DarkGray),
+        (PrState::Open, false) => Span::raw("●").fg(Color::Green),
+    };
+    let dim = |s: String| vec![Span::raw(s).fg(Color::DarkGray)];
+    let mut parts = vec![dim(pr.author.clone()), dim(ago(pr.updated, now))];
+    if pr.draft {
+        parts.push(dim("draft".to_owned()));
+    }
+    match pr.ci {
+        Ci::None => {}
+        Ci::Passing => parts.push(vec![Span::raw("✓ CI").fg(Color::Green)]),
+        Ci::Failing => parts.push(vec![Span::raw("✗ CI").fg(Color::Red)]),
+        Ci::Pending => parts.push(vec![Span::raw("● CI").fg(Color::Yellow)]),
+    }
+    if pr.state == PrState::Open {
+        let review = match (pr.you.review_requested && !pr.you.authored, pr.review) {
+            (_, Review::Approved) => Some(Span::raw("approved").fg(Color::Green)),
+            (_, Review::ChangesRequested) => Some(Span::raw("changes requested").fg(Color::Red)),
+            (true, _) => Some(Span::raw("your review requested").fg(Color::Cyan).bold()),
+            (false, Review::Required) => Some(Span::raw("review required").fg(Color::Yellow)),
+            (false, Review::None) => None,
+        };
+        parts.extend(review.map(|r| vec![r]));
+    }
+    if pr.unresolved > 0 {
+        parts.push(vec![
+            Span::raw(format!("{} unresolved", pr.unresolved)).fg(Color::Yellow),
+        ]);
+    }
+    parts.push(vec![
+        Span::raw(format!("+{}", pr.size.added)).fg(Color::Green),
+        Span::raw(" "),
+        Span::raw(format!("−{}", pr.size.removed)).fg(Color::Red),
+    ]);
+    if pr.conflict && pr.state == PrState::Open {
+        parts.push(vec![Span::raw("conflict").fg(Color::Red).bold()]);
+    }
+    Text::from(vec![
+        first_line(marked, icon, &pr.title, &pr.item, queue, width),
+        Line::from(joined(parts)),
+    ])
+}
+
+fn issue_lines(
+    issue: &IssueRow,
+    queue: bool,
+    marked: bool,
+    width: usize,
+    now: jiff::Timestamp,
+) -> Text<'static> {
+    let icon = match issue.state {
+        IssueState::Open => Span::raw("●").fg(Color::Green),
+        IssueState::Completed => Span::raw("✓").fg(Color::Magenta),
+        IssueState::NotPlanned => Span::raw("⊘").fg(Color::DarkGray),
+    };
+    let dim = |s: String| vec![Span::raw(s).fg(Color::DarkGray)];
+    let mut parts = vec![dim(issue.author.clone()), dim(ago(issue.updated, now))];
+    if issue.comments > 0 {
+        let s = if issue.comments == 1 { "" } else { "s" };
+        parts.push(dim(format!("{} comment{s}", issue.comments)));
+    }
+    if issue.assigned_to_you {
+        parts.push(vec![Span::raw("assigned to you").fg(Color::Cyan)]);
+    }
+    if !issue.labels.is_empty() {
+        parts.push(vec![Span::raw(issue.labels.join(", ")).fg(Color::Blue)]);
+    }
+    Text::from(vec![
+        first_line(marked, icon, &issue.title, &issue.item, queue, width),
+        Line::from(joined(parts)),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pulls::section::tests::row;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    fn cli() -> RepoId {
+        "cli/cli".parse().unwrap()
+    }
+
+    fn now() -> jiff::Timestamp {
+        jiff::Timestamp::from_second(1_700_000_000 + 7200).unwrap()
+    }
+
+    fn listing(scope: Scope, state: ItemState, prs: Vec<PrRow>, fetched: i64) -> Listing {
+        Listing {
+            scope,
+            state,
+            prs,
+            issues: vec![],
+            fetched: jiff::Timestamp::from_second(fetched).unwrap(),
+        }
+    }
+
+    fn done(listing: Listing, cached: bool) -> Done {
+        Done::Listing {
+            scope: listing.scope.clone(),
+            state: listing.state,
+            cached,
+            result: Ok(listing),
+        }
+    }
+
+    fn fetches(effects: &[Effect]) -> Vec<(Scope, ItemState)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Fetch(Job::List { scope, state }) => Some((scope.clone(), *state)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn screen(list: &List, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| list.draw(f, f.area(), now())).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol().to_owned())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn loaded(rows: Vec<PrRow>) -> List {
+        let (mut list, _) = List::new(Some(cli()), &PullsConfig::default());
+        list.done(&done(
+            listing(Scope::Repo(cli()), ItemState::Open, rows, 100),
+            false,
+        ));
+        list
+    }
+
+    #[test]
+    fn opens_on_the_repo_view_or_the_queue() {
+        let (_, effects) = List::new(Some(cli()), &PullsConfig::default());
+        assert_eq!(fetches(&effects), [(Scope::Repo(cli()), ItemState::Open)]);
+
+        let (_, effects) = List::new(None, &PullsConfig::default());
+        assert_eq!(fetches(&effects), [(Scope::Queue, ItemState::Open)]);
+
+        let queue_first = PullsConfig {
+            default_view: View::Queue,
+            ..PullsConfig::default()
+        };
+        let (_, effects) = List::new(Some(cli()), &queue_first);
+        assert_eq!(fetches(&effects), [(Scope::Queue, ItemState::Open)]);
+    }
+
+    #[test]
+    fn toggling_view_and_state_fetches_each_once() {
+        let mut list = loaded(vec![row(1)]);
+        assert_eq!(
+            fetches(&list.key(ctrl('t'))),
+            [(Scope::Queue, ItemState::Open)]
+        );
+        assert_eq!(fetches(&list.key(ctrl('t'))), [], "the repo view is fresh");
+        assert_eq!(
+            fetches(&list.key(key(KeyCode::Tab))),
+            [(Scope::Repo(cli()), ItemState::Closed)]
+        );
+        assert_eq!(fetches(&list.key(key(KeyCode::Tab))), []);
+        assert_eq!(
+            fetches(&list.key(ctrl('r'))),
+            [(Scope::Repo(cli()), ItemState::Open)]
+        );
+    }
+
+    #[test]
+    fn outside_a_repo_the_view_doesnt_toggle() {
+        let (mut list, _) = List::new(None, &PullsConfig::default());
+        let effects = list.key(ctrl('t'));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Say(_)]),
+            "{effects:?}"
+        );
+        assert!(!list.keys().to_string().contains("^t"));
+    }
+
+    #[test]
+    fn a_cached_listing_shows_until_the_fresh_one_replaces_it() {
+        let (mut list, _) = List::new(Some(cli()), &PullsConfig::default());
+        let scope = Scope::Repo(cli());
+        list.done(&done(
+            listing(scope.clone(), ItemState::Open, vec![row(1)], 1_700_000_000),
+            true,
+        ));
+        assert_eq!(list.status(now()).to_string(), " from 2h ago · refreshing…");
+        assert!(screen(&list, 80, 12).contains("PR 1"));
+
+        let fresh = listing(scope.clone(), ItemState::Open, vec![row(2)], 1_700_007_000);
+        list.done(&done(fresh, false));
+        let shown = screen(&list, 80, 12);
+        assert!(shown.contains("PR 2") && !shown.contains("PR 1"), "{shown}");
+        assert_eq!(list.status(now()).to_string(), " updated 3m ago");
+
+        let older = listing(scope, ItemState::Open, vec![row(3)], 1_700_000_000);
+        list.done(&done(older, true));
+        assert!(
+            screen(&list, 80, 12).contains("PR 2"),
+            "an older listing never wins"
+        );
+    }
+
+    #[test]
+    fn a_network_error_keeps_the_rows_and_says_so() {
+        let mut list = loaded(vec![row(1)]);
+        list.key(ctrl('r'));
+        list.done(&Done::Listing {
+            scope: Scope::Repo(cli()),
+            state: ItemState::Open,
+            cached: false,
+            result: Err(ForgeError::Network(
+                "error connecting to api.github.com".into(),
+            )),
+        });
+        assert!(screen(&list, 80, 12).contains("PR 1"));
+        let status = list.status(now()).to_string();
+        assert!(
+            status.contains("network error: error connecting to api.github.com"),
+            "{status}"
+        );
+        assert!(status.contains("showing rows from"), "{status}");
+    }
+
+    #[test]
+    fn says_what_to_do_when_gh_is_missing_or_logged_out() {
+        let (mut list, _) = List::new(Some(cli()), &PullsConfig::default());
+        list.done(&Done::Listing {
+            scope: Scope::Repo(cli()),
+            state: ItemState::Open,
+            cached: false,
+            result: Err(ForgeError::NotLoggedIn {
+                cli: "gh",
+                login: "gh auth login",
+            }),
+        });
+        let shown = screen(&list, 80, 12);
+        assert!(
+            shown.contains("gh isn't logged in; run: gh auth login"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn loading_and_empty_states_say_which() {
+        let (list, _) = List::new(Some(cli()), &PullsConfig::default());
+        assert!(screen(&list, 80, 12).contains("Loading open pull requests in cli/cli…"));
+        let mut list = loaded(vec![]);
+        assert!(screen(&list, 80, 12).contains("No open pull requests in cli/cli."));
+        list = loaded(vec![row(1)]);
+        for c in "zzz".chars() {
+            list.key(key(KeyCode::Char(c)));
+        }
+        assert!(screen(&list, 80, 12).contains("Nothing matches “zzz”."));
+    }
+
+    #[test]
+    fn rows_show_ci_review_threads_size_and_conflicts() {
+        let mut pr = row(42);
+        pr.title = "Fix the thing".into();
+        pr.author = "octo".into();
+        pr.ci = Ci::Failing;
+        pr.review = Review::ChangesRequested;
+        pr.unresolved = 3;
+        pr.size.added = 120;
+        pr.size.removed = 4;
+        pr.conflict = true;
+        pr.draft = true;
+        pr.you.authored = true;
+        let mut asked = row(7);
+        asked.you.review_requested = true;
+        asked.ci = Ci::Pending;
+        asked.review = Review::Required;
+        let shown = screen(&loaded(vec![pr, asked]), 120, 12);
+        assert!(shown.contains(" Needs your review 1"), "{shown}");
+        assert!(shown.contains(" Your PRs needing action 1"), "{shown}");
+        assert!(shown.contains("○ Fix the thing"), "{shown}");
+        assert!(shown.contains("#42"), "{shown}");
+        assert!(
+            shown.contains(
+                "octo · 1h ago · draft · ✗ CI · changes requested · 3 unresolved · +120 −4 · conflict"
+            ),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("● CI · your review requested · +0 −0"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn long_titles_are_cut_to_keep_the_number_in_view() {
+        let mut pr = row(9);
+        pr.title = "a very long title ".repeat(10);
+        let shown = screen(&loaded(vec![pr]), 50, 8);
+        let line = shown.lines().find(|l| l.contains("#9")).unwrap();
+        assert!(line.contains('…') && line.ends_with("#9"), "{line}");
+    }
+
+    #[test]
+    fn typing_filters_and_esc_clears_then_quits() {
+        let mut a = row(1);
+        a.title = "Add login".into();
+        let mut b = row(2);
+        b.title = "Fix logout".into();
+        let mut list = loaded(vec![a, b]);
+        for c in "fix".chars() {
+            assert!(list.key(key(KeyCode::Char(c))).is_empty());
+        }
+        let shown = screen(&list, 80, 12);
+        assert!(
+            shown.contains("Fix logout") && !shown.contains("Add login"),
+            "{shown}"
+        );
+        list.key(ctrl('u'));
+        list.key(key(KeyCode::Char('#')));
+        list.key(key(KeyCode::Char('1')));
+        assert!(screen(&list, 80, 12).contains("Add login"));
+        assert!(list.key(key(KeyCode::Esc)).is_empty());
+        assert!(matches!(
+            list.key(key(KeyCode::Esc)).as_slice(),
+            [Effect::Quit]
+        ));
+    }
+
+    #[test]
+    fn enter_opens_and_ctrl_keys_copy_the_selected_row() {
+        let mut list = loaded(vec![row(1), row(2)]);
+        list.key(key(KeyCode::Down));
+        let effects = list.key(key(KeyCode::Enter));
+        assert!(
+            matches!(effects.as_slice(), [Effect::OpenBrowser(url)] if url == "https://github.com/cli/cli/pull/1"),
+            "{effects:?}"
+        );
+        let effects = list.key(ctrl('y'));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Copy { text, .. }] if text.ends_with("/pull/1"))
+        );
+        let effects = list.key(ctrl('n'));
+        assert!(matches!(effects.as_slice(), [Effect::Copy { text, .. }] if text == "#1"));
+    }
+
+    #[test]
+    fn the_selection_follows_its_row_across_a_refresh() {
+        let mut list = loaded(vec![row(1), row(2), row(3)]);
+        list.key(key(KeyCode::Down));
+        let refreshed = listing(
+            Scope::Repo(cli()),
+            ItemState::Open,
+            vec![row(1), row(2), row(4), row(3)],
+            200,
+        );
+        list.done(&done(refreshed, false));
+        let effects = list.key(key(KeyCode::Enter));
+        assert!(matches!(effects.as_slice(), [Effect::OpenBrowser(url)] if url.ends_with("/2")));
+    }
+
+    #[test]
+    fn closed_prs_are_one_list_and_the_updated_order_drops_headers() {
+        let mut asked = row(1);
+        asked.you.review_requested = true;
+        let mut list = loaded(vec![asked.clone()]);
+        list.key(key(KeyCode::Tab));
+        list.done(&done(
+            listing(
+                Scope::Repo(cli()),
+                ItemState::Closed,
+                vec![asked.clone()],
+                100,
+            ),
+            false,
+        ));
+        assert!(!screen(&list, 80, 12).contains("Needs your review"));
+
+        let flat = PullsConfig {
+            order: Order::Updated,
+            ..PullsConfig::default()
+        };
+        let (mut list, _) = List::new(Some(cli()), &flat);
+        list.done(&done(
+            listing(Scope::Repo(cli()), ItemState::Open, vec![asked], 100),
+            false,
+        ));
+        let shown = screen(&list, 80, 12);
+        assert!(
+            shown.contains("PR 1") && !shown.contains("Needs your review"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn ages_read_as_people_say_them() {
+        let t = |s: i64| jiff::Timestamp::from_second(s).unwrap();
+        let now = 1_700_000_000;
+        assert_eq!(ago(t(now - 10), t(now)), "just now");
+        assert_eq!(ago(t(now - 300), t(now)), "5m ago");
+        assert_eq!(ago(t(now - 3 * 3600), t(now)), "3h ago");
+        assert_eq!(ago(t(now - 2 * 86400), t(now)), "2d ago");
+        assert_eq!(ago(t(now - 90 * 86400), t(now)).len(), 10);
+    }
+}

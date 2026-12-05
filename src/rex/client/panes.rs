@@ -215,14 +215,15 @@ impl Rex {
         bail!("no Rex session has the pane {block}")
     }
 
-    /// Opens the pane `layout` describes beside `anchor`, without moving
-    /// focus, and returns its block.
+    /// Opens the pane `layout` describes beside `anchor` and returns its
+    /// block. `focus` moves focus to it.
     pub fn new_split(
         &self,
         session: &SessionId,
         anchor: &BlockId,
         split: Split,
         layout: Value,
+        focus: bool,
     ) -> Result<BlockId> {
         let direction = match split {
             Split::Right => "horizontal",
@@ -236,6 +237,20 @@ impl Rex {
                 "direction": direction,
                 "side": "after",
                 "layout": layout,
+                "focus": focus,
+            }),
+        )?)
+    }
+
+    /// Opens a tab holding `layout`, focused, and returns its first block.
+    pub fn new_window(&self, session: &SessionId, label: &str, layout: Value) -> Result<BlockId> {
+        new_block_from(self.call(
+            "session.new_window",
+            &json!({
+                "session_id": session.as_str(),
+                "window_label": label,
+                "layout": layout,
+                "focus": true,
             }),
         )?)
     }
@@ -287,13 +302,13 @@ fn new_block_from(reply: Value) -> Result<BlockId> {
         #[serde(default, deserialize_with = "null_as_empty")]
         block_ids: Vec<Option<BlockId>>,
     }
-    let reply: Reply = serde_json::from_value(reply).context("reading session.new_split")?;
+    let reply: Reply = serde_json::from_value(reply).context("reading the new pane's block")?;
     reply
         .block_ids
         .into_iter()
         .flatten()
         .next()
-        .context("session.new_split made no block")
+        .context("Rex made no block")
 }
 
 #[cfg(test)]

@@ -1,0 +1,300 @@
+//! The viewer: a stack of screens, the effects they ask for, background
+//! jobs, and the loop that ties keys, jobs and control requests together.
+//!
+//! Screens hold plain state. A key or a finished job goes in, effects come
+//! out, and only this file acts on them, so screens test without a
+//! terminal, `gh` or Rex.
+
+use super::control::{self, Incoming, Request};
+use crate::forge::{Forge, ForgeError, ItemState, Listing, Scope};
+use crate::paths::Dirs;
+use crate::pulls::cache;
+use crate::rex::ids::BlockId;
+use anyhow::Result;
+use ratatui::Frame;
+use ratatui::crossterm::event::{self, Event, KeyEvent, KeyEventKind};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Stylize};
+use ratatui::text::Line;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+pub trait Screen {
+    fn key(&mut self, key: KeyEvent) -> Vec<Effect>;
+    /// A background job this screen asked for has finished.
+    fn done(&mut self, done: &Done) -> Vec<Effect>;
+    fn draw(&self, frame: &mut Frame, area: Rect, now: jiff::Timestamp);
+    /// What the status bar says when there's no message.
+    fn status(&self, now: jiff::Timestamp) -> Line<'static>;
+    fn keys(&self) -> Line<'static>;
+}
+
+pub enum Effect {
+    Fetch(Job),
+    OpenBrowser(String),
+    Copy {
+        text: String,
+        what: String,
+    },
+    /// A message in the status bar for a few seconds.
+    Say(String),
+    #[expect(
+        dead_code,
+        reason = "the Detail screen (phase 3) is pushed over the list"
+    )]
+    Push(Box<dyn Screen>),
+    /// Replaces the whole stack, as a control request does.
+    Replace(Box<dyn Screen>),
+    #[expect(
+        dead_code,
+        reason = "the Detail screen (phase 3) pops back to the list"
+    )]
+    Pop,
+    Quit,
+}
+
+impl std::fmt::Debug for Effect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Effect::Fetch(job) => write!(f, "Fetch({job:?})"),
+            Effect::OpenBrowser(url) => write!(f, "OpenBrowser({url})"),
+            Effect::Copy { text, what } => write!(f, "Copy({what}: {text})"),
+            Effect::Say(text) => write!(f, "Say({text})"),
+            Effect::Push(_) => f.write_str("Push(..)"),
+            Effect::Replace(_) => f.write_str("Replace(..)"),
+            Effect::Pop => f.write_str("Pop"),
+            Effect::Quit => f.write_str("Quit"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Job {
+    /// The cached listing at once, if there is one, then a fresh one.
+    List { scope: Scope, state: ItemState },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Done {
+    Listing {
+        scope: Scope,
+        state: ItemState,
+        /// From the cache, with the fresh listing still to come.
+        cached: bool,
+        result: Result<Listing, ForgeError>,
+    },
+}
+
+/// What the app needs from outside: the host, HemLock's dirs, and how to
+/// turn a control request's arguments into effects.
+pub struct Env {
+    pub forge: Arc<dyn Forge>,
+    pub dirs: Dirs,
+    pub open: fn(&[String]) -> Result<Vec<Effect>>,
+    /// The Rex pane this runs in; a control socket listens while it does.
+    pub block: Option<BlockId>,
+}
+
+enum Msg {
+    Done(Done),
+    Control(Incoming),
+}
+
+struct App {
+    stack: Vec<Box<dyn Screen>>,
+    message: Option<(String, Instant)>,
+    tx: Sender<Msg>,
+    env: Env,
+}
+
+const MESSAGE_FOR: Duration = Duration::from_secs(4);
+
+/// Runs the viewer on `screen` until a screen quits or the stack empties.
+pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()> {
+    let (tx, rx) = mpsc::channel();
+    let control_tx = tx.clone();
+    let server = env.block.as_ref().map(|block| {
+        control::serve(
+            control::socket_path(&env.dirs.state, block),
+            move |incoming| drop(control_tx.send(Msg::Control(incoming))),
+        )
+    });
+    let mut app = App {
+        stack: vec![screen],
+        message: None,
+        tx,
+        env,
+    };
+    if let Some(Err(err)) = &server {
+        app.say(format!("no control socket: {err:#}"));
+    }
+    let mut terminal = ratatui::try_init()?;
+    let outcome = app.run_effects(effects).and_then(|go| {
+        if go {
+            app.event_loop(&mut terminal, &rx)
+        } else {
+            Ok(())
+        }
+    });
+    ratatui::restore();
+    drop(server);
+    outcome
+}
+
+impl App {
+    fn event_loop(
+        &mut self,
+        terminal: &mut ratatui::DefaultTerminal,
+        rx: &Receiver<Msg>,
+    ) -> Result<()> {
+        loop {
+            let now = jiff::Timestamp::now();
+            if self
+                .message
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() > MESSAGE_FOR)
+            {
+                self.message = None;
+            }
+            terminal.draw(|frame| self.draw(frame, now))?;
+            let mut effects = Vec::new();
+            if event::poll(Duration::from_millis(100))? {
+                match event::read()? {
+                    Event::Key(key) if key.kind != KeyEventKind::Release => {
+                        if let Some(top) = self.stack.last_mut() {
+                            effects.extend(top.key(key));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            while let Ok(msg) = rx.try_recv() {
+                match msg {
+                    Msg::Done(done) => {
+                        for screen in &mut self.stack {
+                            effects.extend(screen.done(&done));
+                        }
+                    }
+                    Msg::Control(Incoming { request, reply }) => {
+                        let Request::Open(args) = request;
+                        match (self.env.open)(&args) {
+                            Ok(opened) => {
+                                effects.extend(opened);
+                                let _ = reply.send(Ok(()));
+                            }
+                            Err(err) => {
+                                let _ = reply.send(Err(format!("{err:#}")));
+                            }
+                        }
+                    }
+                }
+            }
+            if !self.run_effects(effects)? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Carries out effects in order. `false` once the viewer should exit.
+    fn run_effects(&mut self, effects: Vec<Effect>) -> Result<bool> {
+        let mut queue: std::collections::VecDeque<Effect> = effects.into();
+        while let Some(effect) = queue.pop_front() {
+            match effect {
+                Effect::Fetch(job) => queue.extend(self.start(job)),
+                Effect::OpenBrowser(url) => match open_browser(&url) {
+                    Ok(()) => self.say(format!("Opened {url}")),
+                    Err(err) => self.say(format!("Couldn't open a browser: {err:#}")),
+                },
+                Effect::Copy { text, what } => match crate::clipboard::copy(&text) {
+                    Ok(()) => self.say(format!("Copied {what}: {text}")),
+                    Err(err) => self.say(format!("Couldn't copy: {err:#}")),
+                },
+                Effect::Say(text) => self.say(text),
+                Effect::Push(screen) => self.stack.push(screen),
+                Effect::Replace(screen) => self.stack = vec![screen],
+                Effect::Pop => {
+                    self.stack.pop();
+                }
+                Effect::Quit => return Ok(false),
+            }
+            if self.stack.is_empty() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Starts a background job. A cached listing is read here, before the
+    /// next frame, so it paints at once.
+    fn start(&mut self, job: Job) -> Vec<Effect> {
+        let Job::List { scope, state } = job;
+        let mut effects = Vec::new();
+        if let Some(listing) = cache::load(&self.env.dirs.cache, &scope, state) {
+            let done = Done::Listing {
+                scope: scope.clone(),
+                state,
+                cached: true,
+                result: Ok(listing),
+            };
+            for screen in &mut self.stack {
+                effects.extend(screen.done(&done));
+            }
+        }
+        let forge = self.env.forge.clone();
+        let cache_dir = self.env.dirs.cache.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = forge.list(&scope, state);
+            if let Ok(listing) = &result {
+                let _ = cache::store(&cache_dir, listing);
+            }
+            let _ = tx.send(Msg::Done(Done::Listing {
+                scope,
+                state,
+                cached: false,
+                result,
+            }));
+        });
+        effects
+    }
+
+    fn say(&mut self, text: String) {
+        self.message = Some((text, Instant::now()));
+    }
+
+    fn draw(&self, frame: &mut Frame, now: jiff::Timestamp) {
+        let Some(top) = self.stack.last() else {
+            return;
+        };
+        let [body, status, footer] = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
+        top.draw(frame, body, now);
+        let status_line = match &self.message {
+            Some((text, _)) => Line::from(format!(" {text}")).fg(Color::Cyan),
+            None => top.status(now),
+        };
+        frame.render_widget(status_line, status);
+        frame.render_widget(top.keys(), footer);
+    }
+}
+
+pub fn open_browser(url: &str) -> Result<()> {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let status = std::process::Command::new(opener)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    anyhow::ensure!(status.success(), "{opener} exited with {status}");
+    Ok(())
+}

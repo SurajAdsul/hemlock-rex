@@ -10,6 +10,7 @@ mod pulls;
 mod rex;
 mod shortname;
 mod upgrade;
+mod view;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::process::ExitCode;
@@ -28,6 +29,9 @@ enum Cmd {
     /// Install, uninstall, or inspect HemLock's Rex plugin.
     #[command(subcommand)]
     Rex(rex::Cmd),
+    /// PRs and issues for this repo, or your queue outside one; a number,
+    /// owner/repo#number or link opens that PR or issue on GitHub.
+    Pr(pulls::PrArgs),
     /// Pick a prompt to type at this pane's prompt, or manage the library.
     Prompts(prompts::PromptsArgs),
     /// Show where HemLock's files are, check config.toml, or list keys.
@@ -52,6 +56,7 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         Some(Cmd::Rex(cmd)) => rex::run(cmd).map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Pr(args)) => pulls::run(args, viewer_open).map(|()| ExitCode::SUCCESS),
         Some(Cmd::Prompts(cmd)) => prompts::run(cmd).map(|()| ExitCode::SUCCESS),
         Some(Cmd::Config(args)) => config::cmd::run(args),
         Some(Cmd::Upgrade(args)) => upgrade::run(args),
@@ -62,5 +67,15 @@ fn main() -> ExitCode {
             eprintln!("{name}: {err:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// What a running viewer shows for a control request's arguments, read
+/// as this binary's own command line.
+fn viewer_open(args: &[String]) -> anyhow::Result<Vec<view::app::Effect>> {
+    let argv = std::iter::once("hl".to_owned()).chain(args.iter().cloned());
+    match Cli::try_parse_from(argv)?.cmd {
+        Some(Cmd::Pr(pr)) => pulls::open(pr),
+        _ => anyhow::bail!("a viewer can't show `{}`", args.join(" ")),
     }
 }

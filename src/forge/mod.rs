@@ -203,6 +203,7 @@ pub enum ForgeError {
         install: &'static str,
     },
     NotLoggedIn {
+        cli: &'static str,
         login: &'static str,
     },
     Network(String),
@@ -215,7 +216,9 @@ impl fmt::Display for ForgeError {
             ForgeError::Missing { cli, install } => {
                 write!(f, "{cli} isn't installed; install it with: {install}")
             }
-            ForgeError::NotLoggedIn { login } => write!(f, "not logged in; run: {login}"),
+            ForgeError::NotLoggedIn { cli, login } => {
+                write!(f, "{cli} isn't logged in; run: {login}")
+            }
             ForgeError::Network(why) => write!(f, "network error: {why}"),
             ForgeError::Failed(why) => f.write_str(why),
         }

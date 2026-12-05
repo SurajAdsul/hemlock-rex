@@ -5,12 +5,14 @@ pub mod doctor;
 pub mod ids;
 pub mod install;
 pub mod paste;
+pub mod place;
 
 use crate::config::load_plan;
 use crate::paths::{Dirs, invoked_binary, rex_init_lua};
 use crate::shortname;
 use anyhow::Result;
 use clap::Subcommand;
+use ids::{BlockId, SessionId};
 
 #[derive(Subcommand)]
 pub enum Cmd {
@@ -35,6 +37,21 @@ pub enum Cmd {
     Doctor {
         #[arg(long)]
         json: bool,
+    },
+    /// Open a viewer for a pane: switch a HemLock viewer in place, type the
+    /// command at a shell prompt, or split a busy pane (run by the Lua
+    /// plugin).
+    #[command(hide = true)]
+    Place {
+        block: BlockId,
+        /// The label of a pane or tab this opens.
+        label: String,
+        /// The pane's session; looked up when left out.
+        #[arg(long)]
+        session: Option<SessionId>,
+        /// What to run, such as `pr`.
+        #[arg(last = true, required = true)]
+        args: Vec<String>,
     },
 }
 
@@ -78,6 +95,12 @@ pub fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Doctor { json } => doctor::run(json),
+        Cmd::Place {
+            block,
+            label,
+            session,
+            args,
+        } => place::run(block, &label, session, args),
     }
 }
 

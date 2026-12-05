@@ -1,0 +1,4 @@
+//! The viewer app every viewer command runs in (architecture shape B).
+
+pub mod app;
+pub mod control;

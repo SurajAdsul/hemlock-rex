@@ -461,6 +461,7 @@ def in_pane(session):
     rex("block.method", {"session_id": session, "block_id": pane, "method": "write", "args": {"data": "hl\r"}})
     shown = wait_for(session, pane, "pick a prompt")
     check("bare hl opens the feature menu", " HemLock " in shown and "Prompts" in shown, shown[:600])
+    typing(session, pane, "j")
     press(session, pane, ENTER)
     shown = wait_for(session, pane, "HemLock prompts")
     check("enter in the menu runs the prompt picker in the same pane",

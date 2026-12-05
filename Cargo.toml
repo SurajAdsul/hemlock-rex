@@ -25,6 +25,7 @@ nucleo-matcher = "0.3"
 ratatui = "0.30"
 jiff = { version = "1", features = ["serde"] }
 toml = "1"
+unicode-width = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

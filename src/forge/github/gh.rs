@@ -66,6 +66,7 @@ const MISSING: ForgeError = ForgeError::Missing {
 };
 
 const NOT_LOGGED_IN: ForgeError = ForgeError::NotLoggedIn {
+    cli: "gh",
     login: "gh auth login",
 };
 

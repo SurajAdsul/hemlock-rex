@@ -15,6 +15,7 @@ use super::client::Keymap;
 use super::install::ManagedBlock;
 use crate::config::Plan;
 use crate::features::{FEATURES, Feature};
+use crate::forge::ForgeError;
 use crate::paths::Dirs;
 use crate::shortname;
 use anyhow::{Result, bail};
@@ -62,6 +63,9 @@ pub struct Facts {
     /// Where `hl` belongs and what's there; `None` when the `hemlock` on
     /// `PATH` isn't this binary.
     pub short_name: Result<Option<(PathBuf, shortname::Status)>>,
+    /// Whether `gh` is installed and logged in; `None` when the pulls
+    /// feature is off, so doctor didn't ask.
+    pub gh: Option<Result<(), ForgeError>>,
 }
 
 pub struct Installed {

@@ -8,8 +8,8 @@ use super::{Forge, ForgeError, ItemState, Listing, RepoId, Scope};
 use gh::Gh;
 use serde_json::{Value, json};
 
-/// Rows per list and per search. 50 PRs take about 2 s on cli/cli, most of
-/// it `reviewDecision`.
+/// Rows per list and per search. A whole listing of cli/cli takes 4 to 8 s
+/// (measured 2026-12-05); see `query::PR`.
 const FIRST: u32 = 50;
 
 pub struct GitHub {
