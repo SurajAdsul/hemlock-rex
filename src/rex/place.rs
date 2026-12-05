@@ -77,8 +77,8 @@ fn is_shell(process: &Process) -> bool {
 /// `bash`), and a script's line editor (`read -e`), a raw-mode child it
 /// runs without its own job (fzf, an agent under a wrapper) and a real
 /// prompt all read keys alike. What tells them apart is that a script's
-/// shell was started by another shell. So does a `bash` typed by hand at
-/// the prompt, which then gets a split instead.
+/// shell was started by another shell. So was a `bash` typed by hand at
+/// the prompt, which gets a split instead.
 fn top_shell(processes: &Processes) -> bool {
     processes.foreground.as_ref().is_some_and(is_shell) && !processes.ancestors.iter().any(is_shell)
 }

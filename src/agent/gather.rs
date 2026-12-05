@@ -54,17 +54,12 @@ impl Origin {
     /// repo is about that other repo.
     pub fn subject_repo(&self) -> Option<&RepoLoc> {
         let repo = self.repo.as_ref()?;
-        match &self.pr {
-            Some(pr)
-                if !repo
-                    .repo
-                    .as_ref()
-                    .is_some_and(|r| same_repo_id(r, &pr.item.repo)) =>
-            {
-                None
-            }
-            _ => Some(repo),
-        }
+        let about_it = self.pr.as_ref().is_none_or(|pr| {
+            repo.repo
+                .as_ref()
+                .is_some_and(|r| same_repo_id(r, &pr.item.repo))
+        });
+        about_it.then_some(repo)
     }
 }
 
