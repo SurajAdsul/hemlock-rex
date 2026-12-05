@@ -76,13 +76,11 @@ impl SendMenu {
     /// The send box for the filled-in text. Built when the effect runs:
     /// it starts finding agent panes, from this pane, at once.
     fn send_box(&self, action: &SendAction, text: String) -> Effect {
-        let (title, pr) = (
-            format!("{} · {}", action.title, self.pr.item),
-            PrOrigin {
-                item: self.pr.item.clone(),
-                head: self.pr.branch.clone(),
-            },
-        );
+        let title = format!("{} · {}", action.title, self.pr.item);
+        let pr = PrOrigin {
+            item: self.pr.item.clone(),
+            head: self.pr.branch.clone(),
+        };
         Effect::Open(Box::new(move |_| {
             let mut origin = Origin::here()?;
             origin.pr = Some(pr);

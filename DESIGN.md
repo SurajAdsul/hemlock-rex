@@ -186,7 +186,9 @@ Every feature is a top-level command that runs in the current pane, like leaf's 
 hl                                        feature menu
 hl pr [number | owner/repo#number | url]  PRs and issues: repo view (queue outside a repo); a link opens that PR or issue
 hl diff [--staged | --branch | --base <ref> | --range <spec> | --patch <file> | --inline]
-        [path | revision | PR url]        diff viewer (default: uncommitted changes)
+        [path | revision | PR url | owner/repo#n | #n]
+                                          diff viewer (default: uncommitted changes); a PR's
+                                          comments post to GitHub (ctrl+g, or p in m)
 hl comments [--json]                      saved diff comments, for tools and agents
 hl ask --title <name> [--question <text>] ask the agent pane about text on stdin (routing: pull-requests.md decision 9)
 hl send [--title <name>] [--yes] [file | -]  send text or output to the agent pane (roadmap item 2)

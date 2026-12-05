@@ -8,6 +8,8 @@ The decisions this implements are in `docs/pull-requests.md`, and the command sh
 - **Rex knows which pane runs an agent.** `program_status` returns `records`; the one without an `id` is the pane's own, with `app` (for example `claude-code`), `state` (`idle`, `working`, `done`, `blocked`, `error`), `kind` for a blocked one (`permission`, `question`, `auth`), `msg` and `updated_at`. Child records (with an `id`) are a program's sub-tasks. `process` returns the foreground process's `cwd`. Each call takes about 10 ms. (Probed on Rex 1.0.1 in phase 0.)
 - **Rex keeps a status after its program exits** (probed 2026-12-06): a pane whose claude has quit still reports `claude-code idle` while zsh sits at its prompt. A status counts only while its `owner.pid` is the pane's foreground process or one of its parents; otherwise a paste and Enter would run the prompt in the shell.
 - **gh records the chosen base repo.** `gh repo set-default` writes `remote.<name>.gh-resolved = base` to git config. Reading git config finds the PR repo without a network call.
+- **A PR's blobs load by the ids in its patch** (probed 2026-12-06). `gh pr diff` prints abbreviated blob ids (`index 36fc8afffd8..1466114c636`), and GraphQL `object(expression: "36fc8afffd8")` resolves one, so the contents are exactly the blobs GitHub diffed. GraphQL has no merge-base field, so `<base sha>:<path>` would have needed another call (REST `compare`) to find the base side.
+- **Loading a PR diff takes two round trips** (measured 2026-12-06, 3 runs each, from Enter to the first paint in a Rex pane): cli/cli#15223 (39 files) 2.7 to 3.5 s; cli/cli#14278 (252 files, 504 blobs, about 9 MB of text) 3.9 to 5.0 s. The limiter is GitHub's response time: `gh pr diff` alone takes 2.2 s for #14278's 767 KB patch, then the 11 blob calls run at once and the slowest, about 1 MB, takes 2.0 to 2.5 s. 25 blobs a call measured the same as 50, within the run-to-run spread.
 
 ## Shape
 
@@ -37,6 +39,7 @@ src/
       mod.rs         GitHub: Forge, built on Gh
       gh.rs          runs `gh` (the one place that spawns it); a fixture runner for tests
       query.rs       GraphQL documents (list, detail, threads, checks)
+      review.rs      a PR's patch and head commit, blobs by id, posting review comments
       parse.rs       JSON into forge types; all validation happens here
   view/              the viewer app (shape B)
     app.rs           screen stack, effect runner, background jobs over a channel
@@ -49,7 +52,9 @@ src/
     cache.rs         last listing per scope, shown first and then refreshed
     list.rs          List screen (repo and queue views, PRs and issues, open and closed)
     detail.rs        Detail screen: Summary, Timeline, Comments, Code, Checks
-    send.rs          built-in send-to-agent prompts, library override (decision 10)
+    send.rs          built-in send-to-agent prompts, library override (decision 10), the
+                     PR context they fill in (threads, the failing step's log)
+    sendmenu.rs      send menu screen: the actions that apply; picking opens the send box
   diff/
     mod.rs           FEATURE row, `hl diff` and `hl comments`
     source.rs        DiffSource into a unified patch (git or forge)
@@ -60,6 +65,7 @@ src/
     syntax.rs        tree-sitter: token colours, scope lines, outline, enclosing function
     watch.rs         reload working-tree diffs when files change (`notify`)
     comments.rs      comment store (JSON per diff key)
+    post.rs          posting a PR diff's comments to the forge
     screen.rs        Diff screen: navigation, selection, comments, ask box
   agent/
     mod.rs           `hl agents`, `hl ask`, `hl send`
@@ -118,9 +124,16 @@ pub trait Forge {
     fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>>;        // unresolved first, file:line
     fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckRun>>;
     fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String>;
-    fn patch(&self, pr: &ItemRef) -> Result<String>;                // unified diff
+    fn patch(&self, pr: &ItemRef) -> Result<PrPatch>;               // unified diff + head sha
+    fn blobs(&self, repo: &RepoId, ids: &[&str], max_bytes: u64) -> Result<Vec<Option<String>>>;
     fn act(&self, item: &ItemRef, action: Action) -> Result<()>;
     fn post_comment(&self, pr: &ItemRef, at: &Anchor, body: &str) -> Result<String>;  // url
+}
+pub struct PrPatch { diff: String, head: String }   // gh pr diff and headRefOid, asked at once
+pub enum Anchor {                                   // where a posted comment goes
+    Line { commit: String, path: String, side: DiffSide, start: u32, end: u32 },
+    File { commit: String, path: String },          // subject_type=file
+    Pr,                                             // a comment on the conversation
 }
 
 // pulls/section.rs, decision 3
@@ -148,10 +161,12 @@ pub struct Hunk { old_start: u32, new_start: u32, context: String /* git's funct
     lines: Vec<DiffLine> }
 pub struct DiffLine { kind: LineKind, old_no: Option<u32>, new_no: Option<u32>, text: String }
 
-pub struct DiffKey(String);  // repo common dir + source spec; a PR adds its head sha
-pub struct Anchor { file: String, side: Side, lines: RangeInclusive<u32> }
-pub struct Comment { id: u64, key: DiffKey, anchor: Option<Anchor> /* None: whole change */,
-    file_note: Option<String>, body: String, created: jiff::Timestamp, posted: Option<String> }
+// The review key: repo common dir + source spec; a PR's is `pr owner/repo#n <head sha>`,
+// so a push starts a fresh review whose line numbers match the new diff.
+pub enum Target { Line { file: String, side: Side, start: u32, end: u32 },
+    File { file: String }, Change }
+pub struct Comment { id: u64, target: Target, body: String, created: jiff::Timestamp,
+    posted: Option<String> /* the URL once posted */ }
 
 // agent, decision 9
 pub struct Origin { session: SessionId, block: Option<BlockId>, tab: Option<WindowId>,
@@ -182,7 +197,7 @@ Read 2026-12-05 from source: leaf (`Cargo.toml`, `src/diff.rs`, `src/linediff.rs
 | | leaf | lumen | HemLock |
 |---|---|---|---|
 | Where hunks come from | `git diff` patch, parsed by leaf | old and new full file contents, line-diffed by `similar` (`TextDiff::from_lines`) | `git diff` or GitHub's patch, as leaf |
-| Full file contents | no; context is what the patch has | yes: git locally; one `gh api …/contents` REST call per file for a PR, 8 at a time | yes: one `git cat-file --batch` process locally; for a PR, GraphQL `object(expression: "sha:path")` blobs, many files per call |
+| Full file contents | no; context is what the patch has | yes: git locally; one `gh api …/contents` REST call per file for a PR, 8 at a time | yes: one `git cat-file --batch` process locally; for a PR, GraphQL `object(expression: "<blob id>")` by the patch's blob ids, 50 per call, the calls at once |
 | Pairing removed and added lines | by similarity, so moved lines pair with their match (from `@pierre/diffs`) | by position, as GitHub does | by similarity, as leaf |
 | Changed words | `similar` word diff | `similar` unicode-word diff, shown only when at least 20% of the line is unchanged (git's diff-highlight rule) | `similar`, with both the similarity pairing and the 20% rule |
 | Syntax colours | WebAssembly lexers run by `wasmtime` | `tree-sitter-highlight` with about 19 grammars compiled in, run on whole files | `tree-sitter-highlight` on whole files, with a chosen set of grammars |
@@ -207,17 +222,21 @@ Why each HemLock choice:
 Toggling views or states runs the same steps for the new scope.
 
 **Send to agent** (for example "Address review comments"):
-1. Fetch the threads.
-2. Fill the built-in prompt, or the library override, with `{{pr.*}}`.
-3. Build the `Origin` (the PR plus the viewer's pane), gather candidates in parallel, and `rank` them.
-4. The send box shows the target, and Tab cycles through the ranked candidates. Enter delivers.
-5. Delivery reads the target's state again, sends a bracketed paste with Enter outside it, records continuity, and confirms where it went.
+1. `s` in Detail, or ctrl+s on a list row (plain keys there type the filter), opens the send menu. It lists the actions that apply: "Fix failing check" only with a failure, "Address review comments" only with an unresolved thread; library prompts always. A quick listing hasn't read CI or threads yet, so a row from one offers both.
+2. Picking one asks the forge only for what its text uses: the threads for `{{pr.comments}}`, and for `{{pr.failed_log}}` the checks and the first failed Actions job's log, cut from its failing step (`##[group]Run …`) to just past the first `##[error]`, at most 12 KB.
+3. Fill the built-in prompt, or the library override, with `{{pr.*}}`.
+4. Build the `Origin` (the PR and its head branch plus the viewer's pane), gather candidates in parallel, and `rank` them.
+5. The send box shows the target, and Tab cycles through the ranked candidates. Enter delivers.
+6. Delivery reads the target's state again, sends a bracketed paste with Enter outside it, records continuity, and confirms where it went. A PR send records and reads continuity under its PR alone (changed 2026-12-06): under the pane's session-and-repo key as well, a send about one PR followed the pane's last send about another PR instead of the agent on its own head branch.
 
 **Diff:**
-1. `DiffSource` produces a patch: `git diff --no-color --find-renames` for local sources, `Forge::patch` for a PR.
+1. `DiffSource` produces a patch: `git diff --no-color --find-renames` for local sources, `Forge::patch` for a PR (`gh pr diff` and the head commit, asked at once).
 2. `patch.rs` parses it into a `Diff`, and `layout.rs` lays it out as rows.
-3. `blobs.rs` loads the full old and new contents in one batch. Unchanged runs between hunks fold, labelled with the enclosing function from the parse tree, and expand from the contents already loaded.
+3. `blobs.rs` loads the full old and new contents in one batch: `git cat-file --batch` locally; for a PR, the blob ids from the patch's `index` lines, 50 aliased `object(expression:)` lookups per GraphQL call, the calls at once. Binary, truncated and over-2-MB blobs aren't kept, as locally. Unchanged runs between hunks fold, labelled with the enclosing function from the parse tree, and expand from the contents already loaded.
 4. Comments load from and save to `~/.local/state/hemlock/comments/<key-hash>.json`.
+5. In a PR's diff, ctrl+g in the comment box saves and posts the comment, and `p` in the comments list posts the picked one: a line or selection as a review comment at the head commit (`line`, `start_line`, `side`), a file note with `subject_type=file`, the whole-change note on the conversation. The URL is kept in `Comment.posted`, and the comments list marks it posted.
+
+**Code tab:** ↑↓ picks the whole change or a file; Enter pushes the PR's Diff screen at it. q and esc pop back to Detail as it was.
 
 **Placement and control:**
 1. ⇧⌘G runs `hemlock rex place <block> pulls -- pr`.

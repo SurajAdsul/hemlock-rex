@@ -423,6 +423,9 @@ def post_comments(pane):
     check("…and a selection as lines 10-11", "src/app.rs:10-11" in selection
           and two.get("start_line") == 10 and two.get("line") == 11, two)
     check("…marked posted in the comments list", "✓ posted" in managed, managed[-400:])
+    for c in ours:
+        print(f"     gh api: {c['path']} line {c.get('start_line')}..{c['line']} {c['side']} "
+              f"commit {c['commit_id'][:10]} {c['body']!r} {c['html_url']}")
     for comment in ours:
         gh("api", "-X", "DELETE", f"repos/{SANDBOX}/pulls/comments/{comment['id']}")
     left = [c for c in json.loads(gh("api", f"repos/{SANDBOX}/pulls/7/comments")) if STAMP in c["body"]]

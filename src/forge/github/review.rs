@@ -88,9 +88,11 @@ fn blob_text(blob: &Value, max_bytes: u64) -> Option<String> {
     let small = blob["byteSize"]
         .as_u64()
         .is_some_and(|size| size <= max_bytes);
-    (whole && small)
-        .then(|| blob["text"].as_str().map(str::to_owned))
-        .flatten()
+    if whole && small {
+        blob["text"].as_str().map(str::to_owned)
+    } else {
+        None
+    }
 }
 
 pub fn post_comment(gh: &Gh, pr: &ItemRef, at: &Anchor, body: &str) -> Result<String, ForgeError> {
