@@ -119,7 +119,7 @@ impl Target {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Readiness {
     Blocked,
-    /// Working, or a state HemLock can't read: the text queues.
+    /// Working, erroring, or reporting nothing: the text queues.
     Busy,
     Ready,
 }
