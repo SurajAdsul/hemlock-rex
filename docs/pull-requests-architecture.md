@@ -6,6 +6,7 @@ The decisions this implements are in `docs/pull-requests.md`, and the command sh
 
 - **One GraphQL call fills the list.** `gh api graphql` with one query returns, per PR: draft, updated, head and base branch, additions and deletions, author, `mergeable`, `mergeStateStatus`, `reviewDecision`, `viewerLatestReview`, requested reviewers, review threads with `isResolved`, and the last commit's `statusCheckRollup.state`. The same query can include aliased `search` fields such as `review-requested:@me`. Measured on cli/cli with 3 rows: rate-limit cost 1, 1.3 s wall time. So the list needs a cache that is shown first and then refreshed.
 - **Rex knows which pane runs an agent.** `program_status` returns `records`; the one without an `id` is the pane's own, with `app` (for example `claude-code`), `state` (`idle`, `working`, `done`, `blocked`, `error`), `kind` for a blocked one (`permission`, `question`, `auth`), `msg` and `updated_at`. Child records (with an `id`) are a program's sub-tasks. `process` returns the foreground process's `cwd`. Each call takes about 10 ms. (Probed on Rex 1.0.1 in phase 0.)
+- **Rex keeps a status after its program exits** (probed 2026-12-06): a pane whose claude has quit still reports `claude-code idle` while zsh sits at its prompt. A status counts only while its `owner.pid` is the pane's foreground process or one of its parents; otherwise a paste and Enter would run the prompt in the shell.
 - **gh records the chosen base repo.** `gh repo set-default` writes `remote.<name>.gh-resolved = base` to git config. Reading git config finds the PR repo without a network call.
 
 ## Shape
@@ -158,17 +159,19 @@ pub struct Origin { session: SessionId, block: Option<BlockId>, tab: Option<Wind
 pub struct Candidate { session: SessionId, block: BlockId, tab: WindowId, cli: AgentCli,
     state: ProgramState, updated: jiff::Timestamp, cwd: PathBuf,
     repo_match: RepoMatch, place: Place }
-pub enum ProgramState { Idle, Working, Done, Waiting, Input, Question, Blocked, Error, Other(String) }
+pub enum ProgramState { Idle, Working, Done, Blocked(Wait), Error, Other(String) }  // Rex keeps only these
+pub enum Wait { Permission, Question, Auth, Unknown }                              // a blocked record's kind
 pub enum RepoMatch { Unrelated, SameRemote, SameRepo, SameWorktree }   // Ord: last is best
 pub enum Place { OtherSession, SameSession, SameTab }                  // Ord: last is best
 pub enum Route {
     Send(Candidate),
     Choose(Vec<Candidate>),      // a real tie, best first
     Waiting(Candidate),          // the best pane is waiting on you; never pasted into
-    Start(AgentCli),
-    Clipboard(&'static str),     // reason
+    Start(Option<&'static Cli>), // None: no CLI chosen, so ask which
+    Clipboard(Why),
 }
-pub fn rank(cands: Vec<Candidate>, continuity: Option<&BlockId>, chosen: Option<&AgentCli>) -> Route;
+pub struct Ranking { candidates: Vec<Candidate> /* best first, blocked kept */, route: Route }
+pub fn rank(cands: Vec<Candidate>, continuity: Option<&BlockId>, chosen: Option<&'static Cli>) -> Ranking;
 //   sort key: (is continuity target, repo_match, place, idle/done before working, updated)
 ```
 
