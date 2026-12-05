@@ -4,7 +4,7 @@
 
 use super::clis::{self, App, Cli};
 use super::rank::{Candidate, Pane, Place, RepoMatch};
-use crate::forge::ItemRef;
+use crate::forge::{ItemRef, RepoId};
 use crate::git::RepoLoc;
 use crate::rex::client::panes::{
     BlockInfo, Owner, Processes, ProgramStatus, SessionInfo, SessionView,
@@ -55,7 +55,14 @@ impl Origin {
     pub fn subject_repo(&self) -> Option<&RepoLoc> {
         let repo = self.repo.as_ref()?;
         match &self.pr {
-            Some(pr) if repo.repo.as_ref() != Some(&pr.item.repo) => None,
+            Some(pr)
+                if !repo
+                    .repo
+                    .as_ref()
+                    .is_some_and(|r| same_repo_id(r, &pr.item.repo)) =>
+            {
+                None
+            }
             _ => Some(repo),
         }
     }
@@ -353,12 +360,14 @@ pub fn repo_match(origin: &Origin, pane: Option<&RepoLoc>) -> RepoMatch {
     };
     let here = origin.subject_repo();
     let same_repo = here.is_some_and(|o| o.common_dir == pane.common_dir);
-    let same_remote = pane.repo.is_some()
-        && (here.is_some_and(|o| o.repo == pane.repo)
+    let same_remote = pane.repo.as_ref().is_some_and(|remote| {
+        here.and_then(|o| o.repo.as_ref())
+            .is_some_and(|r| same_repo_id(r, remote))
             || origin
                 .pr
                 .as_ref()
-                .is_some_and(|pr| pane.repo.as_ref() == Some(&pr.item.repo)));
+                .is_some_and(|pr| same_repo_id(&pr.item.repo, remote))
+    });
     let on_head = origin
         .pr
         .as_ref()
@@ -373,6 +382,12 @@ pub fn repo_match(origin: &Origin, pane: Option<&RepoLoc>) -> RepoMatch {
     } else {
         RepoMatch::Unrelated
     }
+}
+
+/// GitHub ignores case in owner and repo names: a clone of `Me/Web` is
+/// a clone of `me/web`.
+fn same_repo_id(a: &RepoId, b: &RepoId) -> bool {
+    a.owner().eq_ignore_ascii_case(b.owner()) && a.name().eq_ignore_ascii_case(b.name())
 }
 
 #[cfg(test)]
@@ -489,6 +504,26 @@ mod tests {
         let scratch = loc("/w/notes", "/w/notes/.git", Some("fix-x"), None);
         let o = origin(Some(scratch.clone()), Some(("me/web#4", "fix-x")));
         assert_eq!(repo_match(&o, Some(&scratch)), RepoMatch::Unrelated);
+    }
+
+    #[test]
+    fn a_prs_repo_matches_a_remote_whatever_its_case() {
+        let web = loc("/w/web", "/w/web/.git", Some("main"), Some("me/web"));
+        let o = origin(Some(web.clone()), Some(("Me/Web#4", "fix-x")));
+        assert_eq!(o.subject_repo(), Some(&web));
+        assert_eq!(repo_match(&o, Some(&web)), RepoMatch::SameWorktree);
+
+        let queue = origin(None, Some(("Me/Web#4", "fix-x")));
+        let clone = loc("/c/web", "/c/web/.git", Some("main"), Some("ME/WEB"));
+        assert_eq!(repo_match(&queue, Some(&clone)), RepoMatch::SameRemote);
+        let elsewhere = loc("/c/web2", "/c/web2/.git", Some("main"), Some("Me/Web2"));
+        assert_eq!(repo_match(&queue, Some(&elsewhere)), RepoMatch::Unrelated);
+
+        let mixed = origin(
+            Some(loc("/w/web", "/w/web/.git", Some("main"), Some("Me/web"))),
+            None,
+        );
+        assert_eq!(repo_match(&mixed, Some(&clone)), RepoMatch::SameRemote);
     }
 
     fn process(pid: u32, name: &str, argv0: &str, cwd: &str) -> Process {
