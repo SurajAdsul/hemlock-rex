@@ -254,9 +254,9 @@ def blocks(session):
     return rex("session.list_blocks", {"session_id": session})["blocks"]
 
 
-def place(session, block):
+def place(session, block, extra=None):
     return subprocess.run([BIN, "rex", "place", block, "hemlock:pulls", "--session", session, "--", "pr"],
-                          env=ENV, capture_output=True, text=True)
+                          env=dict(ENV, **(extra or {})), capture_output=True, text=True)
 
 
 def placement(session, idle, busy):
@@ -398,12 +398,15 @@ def script_children(session):
     wrapper started without exec, a picker the pane's own zsh runs in a
     command substitution (as fzf's key bindings do). Typed at zsh's prompt
     or run as the pane's own command, all are busy; the pane's own zsh at
-    its prompt isn't."""
+    its prompt isn't. With COMMAND_MODE=legacy in the environment, macOS
+    `ps -g` takes no argument and lists only the leader, so place must not
+    pass it on."""
     answer = os.path.join(TMP, "answer-read-e")
     agent = os.path.join(TMP, "raw_agent.py")
     log = os.path.join(TMP, "raw_agent")
     picker = os.path.join(TMP, "picker.py")
     picked = os.path.join(TMP, "picker.log")
+    picked_legacy = os.path.join(TMP, "picker-legacy.log")
     for path, body in ((agent, RAW_AGENT), (picker, PICKER)):
         with open(path, "w") as f:
             f.write(body)
@@ -426,14 +429,17 @@ def script_children(session):
         ("a picker the pane's own zsh runs in $(…)", typed_into_zsh(
             f"x=$({sys.executable} {picker} {picked}); echo $x\r"), "picker>",
          lambda: not os.path.exists(picked)),
+        ("a picker the pane's own zsh runs in $(…), placed with COMMAND_MODE=legacy", typed_into_zsh(
+            f"x=$({sys.executable} {picker} {picked_legacy}); echo $x\r"), "picker>",
+         lambda: not os.path.exists(picked_legacy), {"COMMAND_MODE": "legacy"}),
     ]
-    for name, make, ready, untouched in cases:
+    for name, make, ready, untouched, *extra in cases:
         if os.path.exists(answer):
             os.remove(answer)
         pane = make(session)
         shown = wait_for(session, pane, lambda s: ready in s, timeout=5)
         before = labelled(session)
-        result = place(session, pane)
+        result = place(session, pane, *extra)
         time.sleep(1.0)
         new = [b for b in labelled(session) if b not in before]
         # The split narrows the pane, which rewraps long lines.

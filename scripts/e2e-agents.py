@@ -11,7 +11,8 @@ logs every byte it reads on stdin. No real agent runs: the `claude` that
 Session 1 (hemlock-e2e-agents): tab 1 holds the origin pane in repo A and a
 codex agent in repo B; tab 2 holds a claude agent in repo A. Session 2
 (hemlock-e2e-agents-start) holds only an origin pane in repo C, for the start
-case. Uses a temp HEMLOCK_HOME and a fake pbcopy, so the real config, state
+case. Session 3 (hemlock-e2e-agents-print) holds an origin pane and shells
+running a print-mode claude, which never reads the terminal. Uses a temp HEMLOCK_HOME and a fake pbcopy, so the real config, state
 and clipboard are never touched. Both sessions are destroyed at the end.
 
     python3 scripts/e2e-agents.py [path/to/hemlock]
@@ -44,6 +45,8 @@ PATH = f"{FAKEBIN}:{HLBIN}:{os.environ['PATH']}"
 ENV = dict(os.environ, HEMLOCK_HOME=HOME, PATH=PATH)
 ENV.pop("HEMLOCK_AGENT_PANE", None)
 ENV.pop("REX_BLOCK", None)
+PRINT_CLAUDE = os.path.join(AGENTS, "print", "claude")
+PRINT_SECS = 4
 PASTE_START, PASTE_END = b"\x1b[200~", b"\x1b[201~"
 failures = []
 
@@ -86,6 +89,15 @@ os.execv(sys.executable, [sys.executable, {FAKE["claude-code"]!r}, "claude-code"
 '''
 
 
+# `claude -p`: answers and exits without touching the terminal, as a real
+# print-mode run does, so whatever is typed meanwhile waits for the shell.
+PRINT_CLAUDE_SOURCE = f'''#!{sys.executable}
+import time
+time.sleep({PRINT_SECS})
+print("print-mode done")
+'''
+
+
 def executable(path, body):
     with open(path, "w") as f:
         f.write(body)
@@ -100,6 +112,8 @@ def setup():
             f.write(FAKE_AGENT_SOURCE)
     executable(os.path.join(FAKEBIN, "pbcopy"), f"#!/bin/sh\ncat > '{CLIPBOARD}'\n")
     executable(os.path.join(FAKEBIN, "claude"), FAKE_CLAUDE_SOURCE)
+    os.makedirs(os.path.dirname(PRINT_CLAUDE))
+    executable(PRINT_CLAUDE, PRINT_CLAUDE_SOURCE)
     os.symlink(BIN, os.path.join(HLBIN, "hl"))
     for repo in REPO.values():
         subprocess.run(["git", "-C", repo, "init", "-q", "-b", "main"], check=True)
@@ -223,6 +237,7 @@ def main():
         outside_rex(a, b)
         lua_action(session, origin)
         sessions.append(start_beside(a, b))
+        sessions.extend(print_mode())
     finally:
         for s in sessions:
             rex("session.destroy", {"session_id": s})
@@ -532,6 +547,56 @@ def start_beside(a, b):
     hl(["agents", "--unset"])
     return session
 
+
+def print_mode():
+    """A claude in print mode (`claude -p`) never reads the terminal, and
+    neither does the shell that runs it until it exits: anything typed into
+    the pane meanwhile waits there, and the shell then runs it (zsh and bash
+    run a fenced body as command substitution). Nor is a shell started under
+    claude's name an agent, even when readline has the terminal raw. Each
+    pane gets a send while the print run lasts, pinned or, in a session of
+    its own where it would be the only candidate, not; none may type into
+    it."""
+    def session(label):
+        created = rex("session.create", {"label": label, "initial_windows": [
+            {"window_label": "origin", "layout": zsh_layout("origin", REPO["C"])}]})
+        return created["session_id"], created["initial_windows"][0]["block_ids"][0]
+    pinned, unpinned = session("hemlock-e2e-agents-print"), session("hemlock-e2e-agents-print-alone")
+    wrapped = f"bash -c '{PRINT_CLAUDE} -p summarize; echo wrapper-done'"
+    cases = [
+        ("H", "a print-mode claude run by bash -c", pinned, wrapped),
+        ("HU", "the same, as the only candidate, with no pin", unpinned, wrapped),
+        ("H2", "a print-mode claude in the pane's own zsh's $(…)", pinned,
+         f"x=$({PRINT_CLAUDE} -p summarize); echo subst-done"),
+        ("H0", "a print-mode claude typed at the prompt", pinned, f"{PRINT_CLAUDE} -p summarize"),
+        ("I2", "a bash started as claude in a wrapper's job", pinned,
+         "bash -c '(exec -a claude /bin/bash --norc 2>/dev/null); true'"),
+        ("I3", "a bash started as claude in a wrapper's job, reading a line with readline", pinned,
+         "bash -c '(exec -a claude /bin/bash -c \"read -e x\"); true'"),
+    ]
+    panes = {}
+    for key, _, (s, _), command in cases:
+        pane = rex("session.new_window", {"session_id": s, "layout": zsh_layout(key, REPO["C"])})["block_ids"][0]
+        wait_for(lambda: screen(s, pane).rstrip().endswith("e2e%"), 5)
+        write(s, pane, command + "\r")
+        panes[key] = pane
+    time.sleep(1.0)
+    sent = {}
+    for key, _, (s, origin), _ in cases:
+        pwned = os.path.join(TMP, f"{key}.pwned")
+        if s == pinned[0]:
+            args, extra = ["send", "--yes", "--title", "t"], {"HEMLOCK_AGENT_PANE": panes[key]}
+        else:
+            args, extra = ["send", "--title", "t"], {}
+        sent[key] = (pwned, hl(args, origin, cwd=REPO["C"], stdin=f"touch {pwned}\n", extra=extra))
+    time.sleep(PRINT_SECS + 1.5)
+    for key, why, (s, _), _ in cases:
+        pwned, out = sent[key]
+        shown = screen(s, panes[key])
+        check(f"{why} gets nothing typed into it",
+              not os.path.exists(pwned) and pwned not in shown,
+              (out.returncode, out.stdout, out.stderr, shown[-300:]))
+    return [pinned[0], unpinned[0]]
 
 if __name__ == "__main__":
     main()
