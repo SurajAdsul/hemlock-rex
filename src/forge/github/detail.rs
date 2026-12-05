@@ -182,6 +182,7 @@ pub fn detail(repo: &RepoId, number: u64, data: &Value) -> Result<Detail> {
             .collect(),
         timeline,
         kind,
+        warning: None,
     })
 }
 

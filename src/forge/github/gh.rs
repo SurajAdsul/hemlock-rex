@@ -31,12 +31,36 @@ impl Gh {
         Gh { runner }
     }
 
-    /// Runs one GraphQL document and returns its `data`. The document and
-    /// variables go through stdin.
+    /// Runs one GraphQL document and returns its `data`; any `errors` fail
+    /// it. The document and variables go through stdin.
     pub fn graphql(&self, query: &str, variables: Value) -> Result<Value, ForgeError> {
         let body = json!({ "query": query, "variables": variables }).to_string();
         let reply = self.run(&["api", "graphql", "--input", "-"], body.as_bytes())?;
         data_of(reply)
+    }
+
+    /// Like [`Gh::graphql`], but a reply with both `data` and `errors`,
+    /// where GitHub nulled what it couldn't resolve, returns the data and
+    /// GitHub's words.
+    pub fn graphql_partial(
+        &self,
+        query: &str,
+        variables: Value,
+    ) -> Result<(Value, Option<String>), ForgeError> {
+        let body = json!({ "query": query, "variables": variables }).to_string();
+        let reply = self.run(&["api", "graphql", "--input", "-"], body.as_bytes())?;
+        let body: Option<Value> = serde_json::from_slice(&reply.stdout).ok();
+        let said = body
+            .as_ref()
+            .filter(|b| b.get("errors").is_some())
+            .and_then(github_said);
+        let data = body.and_then(|mut b| b.get_mut("data").map(Value::take));
+        match (data, said) {
+            (Some(data), Some(said)) if !data.is_null() && reply.code != Some(4) => {
+                Ok((data, Some(said)))
+            }
+            _ => data_of(reply).map(|data| (data, None)),
+        }
     }
 
     /// One REST call, with `body` as JSON on stdin. An empty reply reads as

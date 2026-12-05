@@ -17,6 +17,8 @@ pub struct Detail {
     /// Oldest first; the most recent 100 events.
     pub timeline: Vec<Event>,
     pub kind: DetailKind,
+    /// GitHub's errors about what it left out of a partial reply.
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -63,6 +63,7 @@ mod tests {
             },
             quick: false,
             fetched: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
+            warning: None,
         }
     }
 

@@ -1197,7 +1197,10 @@ pub fn status(d: &Detail) -> Line<'static> {
     if loading {
         return Line::from(" Loading…").fg(Color::DarkGray);
     }
-    Line::default()
+    match d.detail.value.as_ref().and_then(|v| v.warning.as_ref()) {
+        Some(warning) => Line::from(format!(" {warning}")).fg(Color::Yellow),
+        None => Line::default(),
+    }
 }
 
 pub fn keys(d: &Detail) -> Line<'static> {

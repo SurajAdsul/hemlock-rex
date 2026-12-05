@@ -213,6 +213,9 @@ pub struct Listing {
     /// From a [`Depth::Quick`] call: no CI, reviews, threads or conflicts.
     #[serde(default)]
     pub quick: bool,
+    /// GitHub's errors about what it left out of a partial reply.
+    #[serde(default)]
+    pub warning: Option<String>,
 }
 
 /// How much of each row a listing asks for.

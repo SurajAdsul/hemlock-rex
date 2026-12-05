@@ -628,6 +628,19 @@ fn pasted_text_goes_into_the_comment_box() {
 }
 
 #[test]
+fn a_partial_detail_shows_githubs_warning() {
+    let mut d = pr();
+    assert_eq!(draw::status(&d).to_string(), "");
+    if let Some(detail) = d.detail.value.as_mut() {
+        detail.warning = Some("GitHub said: You do not have permission".into());
+    }
+    assert_eq!(
+        draw::status(&d).to_string(),
+        " GitHub said: You do not have permission"
+    );
+}
+
+#[test]
 fn a_merge_refused_because_the_head_moved_says_to_reload() {
     let mut d = pr();
     let effects = d.done(&Done::Acted {

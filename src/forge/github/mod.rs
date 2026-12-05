@@ -48,25 +48,28 @@ impl Forge for GitHub {
         depth: Depth,
     ) -> Result<Listing, ForgeError> {
         let (document, variables) = request(scope, state, kind, depth, ME, FIRST);
-        let data = self.gh.graphql(&document, variables)?;
-        let rows = match (scope, kind) {
-            (Scope::Repo(_), Kind::Prs) => parse::repo_prs(&data).map(Rows::Prs),
-            (Scope::Repo(_), Kind::Issues) => parse::repo_issues(&data).map(Rows::Issues),
-            (Scope::Queue, Kind::Prs) => parse::queue_prs(&data).map(Rows::Prs),
-            (Scope::Queue, Kind::Issues) => parse::queue_issues(&data).map(Rows::Issues),
-        };
+        let (rows, warning) = self.partial(&document, variables, |data| match (scope, kind) {
+            (Scope::Repo(_), Kind::Prs) => parse::repo_prs(data).map(Rows::Prs),
+            (Scope::Repo(_), Kind::Issues) => parse::repo_issues(data).map(Rows::Issues),
+            (Scope::Queue, Kind::Prs) => parse::queue_prs(data).map(Rows::Prs),
+            (Scope::Queue, Kind::Issues) => parse::queue_issues(data).map(Rows::Issues),
+        })?;
         Ok(Listing {
             scope: scope.clone(),
             state,
-            rows: rows.map_err(failed)?,
+            rows,
             fetched: jiff::Timestamp::now(),
             quick: depth == Depth::Quick && kind == Kind::Prs,
+            warning,
         })
     }
 
     fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError> {
-        let data = self.gh.graphql(&query::detail(), item_vars(item))?;
-        detail::detail(&item.repo, item.number, &data).map_err(failed)
+        let (mut detail, warning) = self.partial(&query::detail(), item_vars(item), |data| {
+            detail::detail(&item.repo, item.number, data)
+        })?;
+        detail.warning = warning;
+        Ok(detail)
     }
 
     fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>, ForgeError> {
@@ -176,6 +179,23 @@ impl Forge for GitHub {
 }
 
 impl GitHub {
+    /// Runs a query whose reply may be partial. It counts if `parse` finds
+    /// what it needs, with GitHub's errors as a warning; if not, GitHub's
+    /// errors are the failure.
+    fn partial<T>(
+        &self,
+        document: &str,
+        variables: Value,
+        parse: impl FnOnce(&Value) -> anyhow::Result<T>,
+    ) -> Result<(T, Option<String>), ForgeError> {
+        let (data, said) = self.gh.graphql_partial(document, variables)?;
+        match (parse(&data), said) {
+            (Ok(value), said) => Ok((value, said.map(|s| format!("GitHub said: {s}")))),
+            (Err(_), Some(said)) => Err(ForgeError::Failed(format!("GitHub said: {said}"))),
+            (Err(err), None) => Err(failed(err)),
+        }
+    }
+
     fn rest(&self, method: &str, path: &str, body: Value) -> Result<(), ForgeError> {
         self.gh.rest(method, path, Some(&body)).map(drop)
     }
@@ -1074,6 +1094,111 @@ mod tests {
             ])
             .unwrap();
         std::fs::write(format!("{dir}/job-log.txt"), log).unwrap();
+    }
+
+    /// A field GitHub refuses to non-collaborators of cli/cli, so a reply
+    /// comes back partial: the rest of the data, and `errors`.
+    const REFUSED: &str = "refused: repository(owner: \"cli\", name: \"cli\") { collaborators(first: 1) { totalCount } }";
+
+    /// Re-records the partial replies: the queue's PR searches and a PR's
+    /// detail with [`REFUSED`] added, and a repo listing of a repo that
+    /// doesn't exist. Each file holds gh's exit code and what it printed.
+    /// `cargo test record_partial_fixtures -- --ignored`
+    #[test]
+    #[ignore = "calls GitHub through gh"]
+    fn record_partial_fixtures() {
+        let dir = format!("{}/src/forge/github/fixtures", env!("CARGO_MANIFEST_DIR"));
+        let record = |name: &str, document: String, variables: Value| {
+            let body = json!({ "query": document, "variables": variables }).to_string();
+            let mut child = std::process::Command::new("gh")
+                .args(["api", "graphql", "--input", "-"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(&mut child.stdin.take().unwrap(), body.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            let mut reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+            if let Some(login) = reply.pointer_mut("/data/viewer/login") {
+                *login = json!("hemlock-viewer");
+            }
+            let text = serde_json::to_string_pretty(&json!({
+                "exit": out.status.code(),
+                "reply": reply,
+            }))
+            .unwrap();
+            std::fs::write(format!("{dir}/{name}"), text + "\n").unwrap();
+        };
+        let (document, mut variables) = request(
+            &Scope::Queue,
+            ItemState::Open,
+            Kind::Prs,
+            Depth::Full,
+            "BagToad",
+            3,
+        );
+        for value in variables.as_object_mut().unwrap().values_mut() {
+            if let Some(q) = value.as_str() {
+                *value = json!(format!("{q} repo:cli/cli"));
+            }
+        }
+        let document = document.replacen(
+            "viewer { login }",
+            &format!("viewer {{ login }} {REFUSED}"),
+            1,
+        );
+        record("partial-queue.json", document, variables);
+        let document =
+            query::detail().replacen("  repository(", &format!("  {REFUSED}\n  repository("), 1);
+        record("partial-detail.json", document, item_vars(&cli_item(15163)));
+        let nope = Scope::Repo("cli/no-such-repo".parse().unwrap());
+        let (document, variables) =
+            request(&nope, ItemState::Open, Kind::Prs, Depth::Full, "BagToad", 3);
+        record("partial-no-repo.json", document, variables);
+    }
+
+    /// A recorded partial reply, as gh printed it with its exit code.
+    fn partial(name: &str) -> (GitHub, Arc<Replay>) {
+        let path = format!(
+            "{}/src/forge/github/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let file: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let code = file["exit"].as_i64().map(|c| c as i32);
+        replay(Replay::exit(code, file["reply"].to_string(), ""))
+    }
+
+    const SAID: &str = "GitHub said: You do not have permission to view repository collaborators.";
+
+    #[test]
+    fn a_partial_listing_keeps_its_rows_and_warns() {
+        let (github, _) = partial("partial-queue.json");
+        let listing = github
+            .list(&Scope::Queue, ItemState::Open, Kind::Prs, Depth::Full)
+            .unwrap();
+        assert!(listing.len() > 0, "{listing:?}");
+        assert_eq!(listing.warning.as_deref(), Some(SAID));
+    }
+
+    #[test]
+    fn a_partial_detail_keeps_the_item_and_warns() {
+        let (github, _) = partial("partial-detail.json");
+        let detail = github.detail(&cli_item(15163)).unwrap();
+        assert!(matches!(detail.kind, DetailKind::Issue(_)), "{detail:?}");
+        assert_eq!(detail.warning.as_deref(), Some(SAID));
+    }
+
+    #[test]
+    fn a_partial_reply_without_what_the_call_needs_fails_with_githubs_words() {
+        let (github, _) = partial("partial-no-repo.json");
+        let nope = Scope::Repo("cli/no-such-repo".parse().unwrap());
+        assert_eq!(
+            github.list(&nope, ItemState::Open, Kind::Prs, Depth::Full),
+            Err(ForgeError::Failed(
+                "GitHub said: Could not resolve to a Repository with the name 'cli/no-such-repo'."
+                    .into()
+            ))
+        );
     }
 
     /// Re-records the fixtures from public cli/cli data, with the same

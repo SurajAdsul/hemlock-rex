@@ -510,7 +510,13 @@ impl Screen for List {
                 Span::raw(format!(" · showing rows from {age}")).fg(Color::DarkGray),
             ]),
             (Some(err), None, false) => Line::from(format!(" {err}")).fg(Color::Red),
-            (None, Some(_), false) => dim(format!("updated {age}")),
+            (None, Some(l), false) => match &l.warning {
+                Some(warning) => Line::from(vec![
+                    Span::raw(format!(" {warning}")).fg(Color::Yellow),
+                    Span::raw(format!(" · updated {age}")).fg(Color::DarkGray),
+                ]),
+                None => dim(format!("updated {age}")),
+            },
             (None, None, false) => Line::default(),
         }
     }
@@ -807,6 +813,7 @@ mod tests {
             rows: Rows::Prs(prs),
             quick: false,
             fetched: jiff::Timestamp::from_second(fetched).unwrap(),
+            warning: None,
         }
     }
 
@@ -1025,6 +1032,20 @@ mod tests {
             "{status}"
         );
         assert!(status.contains("showing rows from"), "{status}");
+    }
+
+    #[test]
+    fn a_partial_listing_shows_its_rows_and_githubs_warning() {
+        let (mut list, _) = List::new(Some(cli()), &PullsConfig::default());
+        let mut partial = listing(Scope::Repo(cli()), ItemState::Open, vec![row(1)], 100);
+        partial.warning = Some("GitHub said: You do not have permission".into());
+        list.done(&done(partial, false));
+        assert!(screen(&list, 80, 12).contains("PR 1"));
+        let status = list.status(now()).to_string();
+        assert!(
+            status.starts_with(" GitHub said: You do not have permission · updated"),
+            "{status}"
+        );
     }
 
     #[test]
