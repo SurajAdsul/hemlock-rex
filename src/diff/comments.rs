@@ -1,0 +1,277 @@
+//! Review comments and viewed marks, kept per diff across runs in
+//! `<state>/comments/<key-hash>.json`. The key is the repo's common dir
+//! plus the source, so `hl diff --staged` and `hl diff` keep separate notes,
+//! and every worktree of a repo shares them.
+
+use super::patch::fnv1a;
+use crate::paths::write_atomic;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Old,
+    New,
+}
+
+/// What a comment is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "on", rename_all = "lowercase")]
+pub enum Target {
+    /// Lines `start..=end` of one side of a file.
+    Line {
+        file: String,
+        side: Side,
+        start: u32,
+        end: u32,
+    },
+    /// A note on a whole file.
+    File { file: String },
+    /// A note on the whole change.
+    Change,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: u64,
+    #[serde(flatten)]
+    pub target: Target,
+    pub body: String,
+    pub created: jiff::Timestamp,
+    /// The comment's URL once posted to the forge (phase 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posted: Option<String>,
+}
+
+/// One diff's comments and viewed marks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Review {
+    pub key: String,
+    #[serde(default)]
+    pub comments: Vec<Comment>,
+    /// Path to the fingerprint of the file when it was marked viewed; a
+    /// file that changed since isn't viewed any more.
+    #[serde(default)]
+    pub viewed: BTreeMap<String, u64>,
+}
+
+impl Comment {
+    pub fn file(&self) -> Option<&str> {
+        match &self.target {
+            Target::Line { file, .. } | Target::File { file } => Some(file),
+            Target::Change => None,
+        }
+    }
+
+    /// `app.rs:12-14`, `app.rs` or `whole change`.
+    pub fn place(&self) -> String {
+        match &self.target {
+            Target::Line {
+                file,
+                side,
+                start,
+                end,
+            } => {
+                let old = if *side == Side::Old { " (old)" } else { "" };
+                if start == end {
+                    format!("{file}:{start}{old}")
+                } else {
+                    format!("{file}:{start}-{end}{old}")
+                }
+            }
+            Target::File { file } => file.clone(),
+            Target::Change => "whole change".to_owned(),
+        }
+    }
+}
+
+/// `<state>/comments`.
+pub fn dir(state: &Path) -> PathBuf {
+    state.join("comments")
+}
+
+fn path(state: &Path, key: &str) -> PathBuf {
+    dir(state).join(format!("{:016x}.json", fnv1a(key.as_bytes())))
+}
+
+impl Review {
+    /// The review saved for `key`, or an empty one.
+    pub fn load(state: &Path, key: &str) -> Result<Review> {
+        let file = path(state, key);
+        match std::fs::read(&file) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("reading {}", file.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Review {
+                key: key.to_owned(),
+                ..Review::default()
+            }),
+            Err(e) => Err(e).with_context(|| format!("reading {}", file.display())),
+        }
+    }
+
+    pub fn save(&self, state: &Path) -> Result<()> {
+        let file = path(state, &self.key);
+        if self.comments.is_empty() && self.viewed.is_empty() {
+            return match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    Err(e).with_context(|| format!("removing {}", file.display()))
+                }
+                _ => Ok(()),
+            };
+        }
+        let mut json = serde_json::to_vec_pretty(self)?;
+        json.push(b'\n');
+        write_atomic(&file, &json)
+    }
+
+    pub fn add(&mut self, target: Target, body: String, now: jiff::Timestamp) -> u64 {
+        let id = self.comments.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        self.comments.push(Comment {
+            id,
+            target,
+            body,
+            created: now,
+            posted: None,
+        });
+        id
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Comment> {
+        self.comments.iter().find(|c| c.id == id)
+    }
+
+    pub fn edit(&mut self, id: u64, body: String) {
+        if let Some(comment) = self.comments.iter_mut().find(|c| c.id == id) {
+            comment.body = body;
+        }
+    }
+
+    pub fn delete(&mut self, id: u64) {
+        self.comments.retain(|c| c.id != id);
+    }
+
+    pub fn is_viewed(&self, path: &str, fingerprint: u64) -> bool {
+        self.viewed.get(path) == Some(&fingerprint)
+    }
+
+    /// Marks a file viewed, or not viewed when it already is.
+    pub fn toggle_viewed(&mut self, path: &str, fingerprint: u64) -> bool {
+        if self.is_viewed(path, fingerprint) {
+            self.viewed.remove(path);
+            false
+        } else {
+            self.viewed.insert(path.to_owned(), fingerprint);
+            true
+        }
+    }
+
+    /// Every comment as Markdown, for the clipboard.
+    pub fn markdown(&self, label: &str) -> String {
+        let mut out = format!("Review comments on {label}:\n");
+        for comment in &self.comments {
+            out.push_str(&format!("\n{}\n{}\n", comment.place(), comment.body));
+        }
+        out
+    }
+}
+
+/// Every saved review, for `hl comments`.
+pub fn all(state: &Path) -> Result<Vec<Review>> {
+    let dir = dir(state);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+    };
+    let mut reviews = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let bytes = std::fs::read(&path)?;
+            let review: Review = serde_json::from_slice(&bytes)
+                .with_context(|| format!("reading {}", path.display()))?;
+            if !review.comments.is_empty() {
+                reviews.push(review);
+            }
+        }
+    }
+    reviews.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(reviews)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(s: &str) -> jiff::Timestamp {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn comments_persist_per_key_and_list_for_tools() {
+        let state = tempfile::tempdir().unwrap();
+        let mut review = Review::load(state.path(), "/r/.git uncommitted").unwrap();
+        assert!(review.comments.is_empty());
+        let line = Target::Line {
+            file: "app.rs".into(),
+            side: Side::New,
+            start: 12,
+            end: 14,
+        };
+        let id = review.add(line, "why 5?".into(), at("2026-12-06T10:00:00Z"));
+        review.add(
+            Target::Change,
+            "looks good".into(),
+            at("2026-12-06T10:01:00Z"),
+        );
+        review.save(state.path()).unwrap();
+
+        let other = Review::load(state.path(), "/r/.git staged").unwrap();
+        assert!(other.comments.is_empty());
+        let mut back = Review::load(state.path(), "/r/.git uncommitted").unwrap();
+        assert_eq!(back, review);
+        assert_eq!(back.get(id).unwrap().place(), "app.rs:12-14");
+
+        back.edit(id, "why five?".into());
+        back.delete(2);
+        back.save(state.path()).unwrap();
+        let listed = all(state.path()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].comments.len(), 1);
+        assert_eq!(listed[0].comments[0].body, "why five?");
+
+        let json = serde_json::to_value(&listed[0].comments[0]).unwrap();
+        assert_eq!(json["on"], "line");
+        assert_eq!(json["file"], "app.rs");
+        assert_eq!(json["side"], "new");
+        assert_eq!(
+            (json["start"].as_u64(), json["end"].as_u64()),
+            (Some(12), Some(14))
+        );
+    }
+
+    #[test]
+    fn a_viewed_mark_lapses_when_the_file_changes() {
+        let mut review = Review::default();
+        assert!(review.toggle_viewed("a.rs", 1));
+        assert!(review.is_viewed("a.rs", 1));
+        assert!(!review.is_viewed("a.rs", 2));
+        assert!(!review.toggle_viewed("a.rs", 1));
+        assert!(!review.is_viewed("a.rs", 1));
+    }
+
+    #[test]
+    fn an_emptied_review_removes_its_file() {
+        let state = tempfile::tempdir().unwrap();
+        let mut review = Review::load(state.path(), "k").unwrap();
+        review.add(Target::Change, "x".into(), at("2026-12-06T10:00:00Z"));
+        review.save(state.path()).unwrap();
+        assert_eq!(std::fs::read_dir(dir(state.path())).unwrap().count(), 1);
+        review.delete(1);
+        review.save(state.path()).unwrap();
+        assert_eq!(std::fs::read_dir(dir(state.path())).unwrap().count(), 0);
+    }
+}
