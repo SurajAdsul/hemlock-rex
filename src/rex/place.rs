@@ -7,6 +7,7 @@ use super::client::Rex;
 use super::client::panes::{Process, Processes, Split};
 use super::doctor::{command_word, shell_quote};
 use super::ids::{BlockId, SessionId};
+use super::job::{Job, Member};
 use crate::config::{Config, Placement};
 use crate::paths::{Dirs, control_dir, invoked_binary, same_file};
 use crate::view::control::{self, Request};
@@ -72,22 +73,52 @@ fn is_shell(process: &Process) -> bool {
     crate::agent::clis::is_shell(&process.name)
 }
 
-/// The foreground is the pane's own shell: no shell runs it. Rex reports a
-/// shell running a script as the plain shell (`bash ./deploy.sh` is
-/// `bash`), and a script's line editor (`read -e`), a raw-mode child it
-/// runs without its own job (fzf, an agent under a wrapper) and a real
-/// prompt all read keys alike. What tells them apart is that a script's
-/// shell was started by another shell. So was a `bash` typed by hand at
-/// the prompt, which gets a split instead.
-fn top_shell(processes: &Processes) -> bool {
-    processes.foreground.as_ref().is_some_and(is_shell) && !processes.ancestors.iter().any(is_shell)
+/// The foreground is the pane's own interactive shell, waiting at its
+/// prompt as far as processes show: no shell started it, it was started
+/// with no command or script to run (`job`'s leader, as `ps` shows it), and
+/// nothing else runs in its job. Rex reports a pane whose command is
+/// `bash -c '…'` just as it reports a pane's own shell, with no ancestors,
+/// so only its arguments tell them apart. A command substitution's child
+/// (an fzf key binding) runs in the shell's job; a job the shell starts
+/// from its prompt gets a job of its own.
+fn top_shell(processes: &Processes, job: Option<&Job>) -> bool {
+    processes.foreground.as_ref().is_some_and(is_shell)
+        && !processes.ancestors.iter().any(is_shell)
+        && job.is_some_and(|job| job.alone() && job.leader_process().is_some_and(interactive))
 }
 
-/// The pane's shell is at its prompt: its own shell, with a line editor
-/// reading keys one at a time. A script's `read -p` reads a line, with the
-/// terminal in canonical mode.
+/// Flags that only choose a login or interactive shell and which startup
+/// files it reads. Anything else, such as `-c`, `-s` or a script, gives the
+/// shell something to run in place of its prompt.
+const INTERACTIVE_FLAGS: &[&str] = &[
+    "--login",
+    "--interactive",
+    "--norc",
+    "--noprofile",
+    "--no-rcs",
+    "--no-globalrcs",
+    "--no-config",
+];
+
+fn interactive(shell: &Member) -> bool {
+    shell.args().iter().all(|arg| {
+        INTERACTIVE_FLAGS.contains(&arg.as_str())
+            || arg
+                .strip_prefix('-')
+                .is_some_and(|flags| !flags.is_empty() && flags.chars().all(|c| "ilfd".contains(c)))
+    })
+}
+
+/// The pane's shell is at its prompt: its own interactive shell, with a
+/// line editor reading keys one at a time. A script's `read -p` reads a
+/// line, with the terminal in canonical mode.
 fn at_prompt(rex: &Rex, session: &SessionId, block: &BlockId, processes: &Processes) -> bool {
-    top_shell(processes) && rex.reads_keys(session, block).unwrap_or(false)
+    let job = processes
+        .foreground
+        .as_ref()
+        .and_then(|fg| fg.pid)
+        .and_then(|pid| Job::read(&[pid]).remove(&pid));
+    top_shell(processes, job.as_ref()) && rex.reads_keys(session, block).unwrap_or(false)
 }
 
 fn is_hemlock(process: &Process) -> bool {
@@ -273,22 +304,88 @@ mod tests {
     }
 
     #[test]
-    fn only_the_panes_own_shell_counts_as_at_its_prompt() {
-        // As Rex reported each case (probed 2026-12-06).
+    fn only_the_panes_own_interactive_shell_alone_in_its_job_counts_as_at_its_prompt() {
+        // As Rex and ps reported each case (probed 2026-12-06).
         let pane = |foreground: &str, ancestors: &[&str]| Processes {
-            foreground: Some(named(foreground)),
+            foreground: Some(Process {
+                pid: Some(10),
+                ..named(foreground)
+            }),
             ancestors: ancestors.iter().map(|a| named(a)).collect(),
             ..Processes::default()
         };
-        assert!(top_shell(&pane("zsh", &[])), "Rex started zsh");
-        assert!(top_shell(&pane("zsh", &["login"])), "a login shell");
-        assert!(
-            !top_shell(&pane("bash", &["zsh"])),
-            "bash -c 'read -e', a script's raw-mode child, sh -c 'claude; true', or bash typed by hand"
-        );
-        assert!(!top_shell(&pane("sleep", &["zsh"])));
-        assert!(!top_shell(&pane("claude", &["zsh", "login"])));
-        assert!(!top_shell(&Processes::default()));
+        let job = |lines: &[&str]| Job {
+            leader: 10,
+            members: lines
+                .iter()
+                .enumerate()
+                .map(|(i, line)| Member {
+                    pid: 10 + u32::try_from(i).unwrap(),
+                    ppid: if i == 0 { 1 } else { 10 },
+                    words: line.split(' ').map(str::to_owned).collect(),
+                })
+                .collect(),
+        };
+        let prompt = [
+            (
+                "a default pane's login shell",
+                pane("zsh", &["login"]),
+                job(&["-zsh"]),
+            ),
+            (
+                "a pane running zsh -f -i",
+                pane("zsh", &[]),
+                job(&["/bin/zsh -f -i"]),
+            ),
+            (
+                "shell = \"none\"",
+                pane("zsh", &["login"]),
+                job(&["-zsh -f -i"]),
+            ),
+            (
+                "bash --login",
+                pane("bash", &[]),
+                job(&["bash --noprofile --norc -il"]),
+            ),
+        ];
+        for (why, processes, job) in prompt {
+            assert!(top_shell(&processes, Some(&job)), "{why}");
+        }
+        let busy = [
+            (
+                "a pane whose command is bash -c 'read -e'",
+                pane("bash", &[]),
+                job(&["/bin/bash -c read -e -p 'deploy? ' x"]),
+            ),
+            (
+                "a pane whose command is a wrapper running an agent",
+                pane("bash", &[]),
+                job(&["/bin/bash -c python3 agent.py; true", "python3 agent.py"]),
+            ),
+            ("a script", pane("bash", &[]), job(&["bash ./deploy.sh"])),
+            ("a script on stdin", pane("bash", &[]), job(&["bash -s"])),
+            (
+                "a picker in $(…) at the prompt",
+                pane("zsh", &["login"]),
+                job(&["-zsh", "python3 picker.py"]),
+            ),
+            (
+                "a bash typed at zsh's prompt",
+                pane("bash", &["zsh", "login"]),
+                job(&["bash"]),
+            ),
+            ("not a shell", pane("sleep", &["zsh"]), job(&["sleep 600"])),
+            (
+                "a path with a space",
+                pane("fish", &[]),
+                job(&["/opt/my tools/fish"]),
+            ),
+        ];
+        for (why, processes, job) in busy {
+            assert!(!top_shell(&processes, Some(&job)), "{why}");
+        }
+        assert!(!top_shell(&pane("zsh", &[]), None), "ps failed");
+        assert!(!top_shell(&Processes::default(), Some(&job(&["-zsh"]))));
     }
 
     #[test]

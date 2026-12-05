@@ -4,6 +4,7 @@ pub mod client;
 pub mod doctor;
 pub mod ids;
 pub mod install;
+pub mod job;
 pub mod paste;
 pub mod place;
 pub mod tell;

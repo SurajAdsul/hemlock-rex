@@ -6,11 +6,10 @@ use super::clis::{self, App, Cli};
 use super::rank::{Candidate, Pane, Place, RepoMatch};
 use crate::forge::{ItemRef, RepoId};
 use crate::git::RepoLoc;
-use crate::rex::client::panes::{
-    BlockInfo, Owner, Processes, ProgramStatus, SessionInfo, SessionView,
-};
+use crate::rex::client::panes::{BlockInfo, Processes, ProgramStatus, SessionInfo, SessionView};
 use crate::rex::client::{Rex, join};
 use crate::rex::ids::{BlockId, SessionId, WindowId};
+use crate::rex::job::Job;
 use anyhow::{Context, Result, anyhow};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -189,15 +188,18 @@ fn session_candidates(
         (join(view), probes)
     });
     let view = view?;
+    let leaders: Vec<u32> = probes
+        .iter()
+        .filter_map(|p| p.processes.as_ref().ok()?.foreground.as_ref()?.pid)
+        .collect();
+    let mut jobs = Job::read(&leaders);
     // A pane that closed between listing and probing just drops out.
     let agents: Vec<(BlockInfo, Detected)> = probes
         .into_iter()
         .filter_map(|p| {
             let processes = p.processes.ok()?;
-            Some((
-                p.block,
-                detect(p.status.ok().flatten(), &processes, job_runs_more)?,
-            ))
+            let detected = detect(p.status.ok().flatten(), &processes, |pid| jobs.remove(&pid))?;
+            Some((p.block, detected))
         })
         .collect();
     let repos = find_repos(agents.iter().filter_map(|(_, d)| d.cwd.as_deref()));
@@ -229,9 +231,9 @@ fn session_candidates(
 /// The agent running in a pane.
 pub(super) struct Detected {
     pub cli: &'static Cli,
-    /// The agent process's directory.
+    /// The foreground process's directory.
     pub cwd: Option<PathBuf>,
-    /// `None` when the CLI reports none, or the last one is stale.
+    /// `None` when the agent reports none, or the last report isn't its.
     pub status: Option<ProgramStatus>,
 }
 
@@ -247,63 +249,56 @@ pub(super) fn agent_in(
         let processes = s.spawn(|| rex.process(session, block));
         (join(status), join(processes))
     });
-    Ok(detect(status?, &processes?, job_runs_more))
+    Ok(detect(status?, &processes?, |pid| {
+        Job::read(&[pid]).remove(&pid)
+    }))
 }
 
-/// The foreground process is the agent: the one Rex's status names as its
-/// owner (Rex's own `app`), or one that is an agent CLI by its name. Rex
-/// keeps a status after its program exits, and an agent can hand the
-/// terminal to an editor or a shell; either way a paste would land in
-/// something else, so an agent anywhere but the foreground doesn't count.
-///
-/// The owner is the foreground job's leader when the report arrived, not
-/// the reporter. For an agent a wrapper script started, that's the
-/// script's shell, which outlives the agent: it goes on to a `read`, or
-/// `exec`s a shell under the same pid. So a shell owner counts only while
-/// another process still runs in its job (`job_runs_more`).
+/// A pane runs an agent CLI only when a process in its foreground job is
+/// that CLI by its own name: the foreground process Rex names (the job's
+/// leader), or else one the leader started (`job`), as under a wrapper
+/// script; either reads the keys while it runs. The status a
+/// program reported proves nothing: Rex keeps it after the program exits,
+/// and names as its owner the job's leader at the time, which a wrapper
+/// outlives (it `exec`s a shell, reads a line, or forwards keys to a shell
+/// elsewhere). So the status only says what state the agent is in, and
+/// only while its owner is still the leader and it names the same CLI.
 fn detect(
     status: Option<ProgramStatus>,
     processes: &Processes,
-    job_runs_more: impl FnOnce(u32) -> bool,
+    job: impl FnOnce(u32) -> Option<Job>,
 ) -> Option<Detected> {
     let fg = processes.foreground.as_ref()?;
-    let owns = |owner: &Owner| {
-        Some(owner.pid) == fg.pid
-            && owner.name == fg.name
-            && (!clis::is_shell(&fg.name) || job_runs_more(owner.pid))
+    let cli = match App::from_process(fg.script.as_deref(), fg.argv0.as_deref(), Some(&fg.name)) {
+        App::Agent(cli) => cli,
+        _ => job_agent(&job(fg.pid?)?)?,
     };
-    if let Some(status) = status.filter(|s| s.owner.as_ref().is_some_and(owns))
-        && let Some(cli) = status.app.as_deref().and_then(clis::by_app)
-    {
-        return Some(Detected {
-            cli,
-            cwd: fg.cwd.clone(),
-            status: Some(status),
-        });
-    }
-    match App::from_process(fg.script.as_deref(), fg.argv0.as_deref(), Some(&fg.name)) {
-        App::Agent(cli) => Some(Detected {
-            cli,
-            cwd: fg.cwd.clone(),
-            status: None,
-        }),
-        _ => None,
-    }
+    let status = status.filter(|s| {
+        s.owner
+            .as_ref()
+            .is_some_and(|o| Some(o.pid) == fg.pid && o.name == fg.name)
+            && s.app.as_deref().and_then(clis::by_app) == Some(cli)
+    });
+    Some(Detected {
+        cli,
+        cwd: fg.cwd.clone(),
+        status,
+    })
 }
 
-/// Whether a process other than `leader` runs in the process group it
-/// leads. `pgrep` reads this machine's processes, as the `git` runs on an
-/// agent's directory do; when it can't run, the answer is no.
-fn job_runs_more(leader: u32) -> bool {
-    let leader = leader.to_string();
-    std::process::Command::new("pgrep")
-        .args(["-g", &leader])
-        .output()
-        .is_ok_and(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .split_whitespace()
-                .any(|pid| pid != leader)
-        })
+/// The one agent CLI among the processes a job's leader started; `None`
+/// for none, or for two different ones, since either could be reading
+/// the keys.
+fn job_agent(job: &Job) -> Option<&'static Cli> {
+    let mut found = job
+        .started_by_leader()
+        .into_iter()
+        .filter_map(|m| match m.app() {
+            App::Agent(cli) => Some(cli),
+            _ => None,
+        });
+    let first = found.next()?;
+    found.all(|cli| cli == first).then_some(first)
 }
 
 /// Each directory's repo, found with one `git` run per directory, in
@@ -388,7 +383,8 @@ fn same_repo_id(a: &RepoId, b: &RepoId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rex::client::panes::{Process, ProgramState};
+    use crate::rex::client::panes::{Owner, Process, ProgramState};
+    use crate::rex::job::Member;
 
     fn loc(top: &str, common: &str, branch: Option<&str>, repo: Option<&str>) -> RepoLoc {
         RepoLoc {
@@ -544,20 +540,35 @@ mod tests {
         }
     }
 
+    /// A job as `ps` lists it: (pid, ppid, command line), leader first.
+    fn job(members: &[(u32, u32, &str)]) -> Job {
+        Job {
+            leader: members[0].0,
+            members: members
+                .iter()
+                .map(|&(pid, ppid, line)| Member {
+                    pid,
+                    ppid,
+                    words: line.split(' ').map(str::to_owned).collect(),
+                })
+                .collect(),
+        }
+    }
+
     fn detected(
         status: Option<ProgramStatus>,
         processes: &Processes,
     ) -> Option<(&str, String, bool)> {
-        detected_with_job(status, processes, false)
+        detected_in(status, processes, None)
     }
 
-    /// `job_runs_more`: whether the owner's job runs another process.
-    fn detected_with_job(
+    /// `job`: what `ps` shows in the foreground's process group.
+    fn detected_in(
         status: Option<ProgramStatus>,
         processes: &Processes,
-        job_runs_more: bool,
+        job: Option<Job>,
     ) -> Option<(&str, String, bool)> {
-        detect(status, processes, |_| job_runs_more).map(|d| {
+        detect(status, processes, |_| job).map(|d| {
             (
                 d.cli.name,
                 d.cwd.unwrap().display().to_string(),
@@ -567,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_an_agent_by_its_reported_app_while_it_runs() {
+    fn detects_an_agent_by_its_process_with_its_reported_state() {
         let running = Processes {
             foreground: Some(process(10, "2.1.337", "claude", "/w/web")),
             ancestors: vec![process(5, "zsh", "-zsh", "/w")],
@@ -577,18 +588,45 @@ mod tests {
             detected(Some(status("claude-code", 10, "2.1.337")), &running),
             Some(("claude", "/w/web".into(), true))
         );
+        assert_eq!(
+            detected(None, &running),
+            Some(("claude", "/w/web".into(), false))
+        );
     }
 
     #[test]
-    fn a_status_left_by_a_program_that_exited_is_ignored() {
-        let at_prompt = Processes {
-            foreground: Some(process(5, "zsh", "-zsh", "/w")),
+    fn a_status_counts_only_from_its_owner_naming_the_same_cli() {
+        let running = Processes {
+            foreground: Some(process(10, "2.1.337", "claude", "/w/web")),
             ..Processes::default()
         };
-        assert_eq!(
-            detected(Some(status("claude-code", 10, "2.1.337")), &at_prompt),
-            None
-        );
+        for stale in [
+            status("claude-code", 9, "2.1.337"),
+            status("claude-code", 10, "node"),
+            status("codex", 10, "2.1.337"),
+        ] {
+            assert_eq!(
+                detected(Some(stale), &running),
+                Some(("claude", "/w/web".into(), false))
+            );
+        }
+    }
+
+    #[test]
+    fn a_status_alone_never_makes_an_agent() {
+        // Rex keeps a status after its program exits, and names the job's
+        // leader as its owner: a shell back at its prompt, a reused pid, a
+        // launcher that went on to read lines itself.
+        for (pid, name, argv0) in [(5, "zsh", "-zsh"), (10, "Python", "python3")] {
+            let after = Processes {
+                foreground: Some(process(pid, name, argv0, "/w")),
+                ..Processes::default()
+            };
+            assert_eq!(
+                detected(Some(status("claude-code", pid, name)), &after),
+                None
+            );
+        }
     }
 
     #[test]
@@ -611,68 +649,72 @@ mod tests {
     }
 
     #[test]
-    fn a_status_counts_only_while_its_owner_keeps_its_name() {
-        let reused = Processes {
-            foreground: Some(process(10, "Python", "python3", "/w/web")),
-            ..Processes::default()
-        };
-        assert_eq!(
-            detected(Some(status("claude-code", 10, "2.1.337")), &reused),
-            None
-        );
-    }
-
-    #[test]
-    fn an_agent_under_a_wrapper_shell_counts_only_while_the_shells_job_runs_it() {
-        // `sh -c 'claude; exec $SHELL'`: Rex records the wrapper's shell as
-        // the owner (sh is bash on macOS).
-        let wrapper = |name: &str| Processes {
-            foreground: Some(process(30, name, name, "/w/web")),
+    fn an_agent_a_wrapper_started_counts_only_while_it_runs_in_the_wrappers_job() {
+        // `bash -c 'claude; …'`: Rex names the wrapper, its job's leader, as
+        // the foreground and as the status owner.
+        let wrapper = Processes {
+            foreground: Some(process(30, "bash", "bash", "/w/web")),
             ancestors: vec![process(5, "zsh", "-zsh", "/w")],
             ..Processes::default()
         };
         let reported = || Some(status("claude-code", 30, "bash"));
+        let line = "bash -c claude; exec bash -i";
         assert_eq!(
-            detected_with_job(reported(), &wrapper("bash"), true),
+            detected_in(
+                reported(),
+                &wrapper,
+                Some(job(&[(30, 5, line), (31, 30, "claude")]))
+            ),
             Some(("claude", "/w/web".into(), true)),
-            "the agent still runs in the wrapper's job"
+            "the agent runs in the wrapper's job"
         );
-        assert_eq!(
-            detected_with_job(reported(), &wrapper("bash"), false),
-            None,
-            "the agent quit; the wrapper reads a line or exec'd bash"
-        );
-        assert_eq!(
-            detected_with_job(reported(), &wrapper("zsh"), true),
-            None,
-            "the wrapper exec'd zsh under its pid"
-        );
-    }
-
-    #[test]
-    fn a_job_runs_more_while_its_leader_waits_on_a_command() {
-        use std::os::unix::process::CommandExt;
-        let leader = |script: &str| {
-            std::process::Command::new("/bin/sh")
-                .args(["-c", script])
-                .process_group(0)
-                .spawn()
-                .unwrap()
+        let launcher = Processes {
+            foreground: Some(Process {
+                script: Some("/w/launch.py".into()),
+                ..process(30, "Python", "python3", "/w/web")
+            }),
+            ..Processes::default()
         };
-        let mut wrapper = leader("sleep 5; true");
-        let mut alone = leader("exec sleep 5");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while !job_runs_more(wrapper.id()) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        let npx = job(&[
+            (30, 5, "python3 /w/launch.py"),
+            (31, 30, "node /opt/bin/npx codex"),
+            (32, 31, "node /opt/lib/codex/bin/codex.js"),
+        ]);
+        assert_eq!(
+            detected_in(None, &launcher, Some(npx)),
+            Some(("codex", "/w/web".into(), false)),
+            "a launcher that isn't a shell, the agent two levels down"
+        );
+
+        let after = [
+            (
+                "the wrapper exec'd a shell",
+                job(&[(30, 5, "/bin/bash --norc -i")]),
+            ),
+            (
+                "it exec'd a shell, with a child the agent left behind",
+                job(&[(30, 5, "/bin/bash --norc -i"), (32, 1, "sleep 600")]),
+            ),
+            (
+                "it went on to forward keys to a shell on another terminal",
+                job(&[
+                    (30, 5, line),
+                    (33, 30, "python3 -c import pty; pty.spawn(['zsh'])"),
+                ]),
+            ),
+            (
+                "a process named like the agent, left behind",
+                job(&[(30, 5, line), (34, 1, "claude")]),
+            ),
+            (
+                "two agents in one job",
+                job(&[(30, 5, line), (31, 30, "claude"), (35, 30, "codex")]),
+            ),
+        ];
+        for (why, job) in after {
+            assert_eq!(detected_in(reported(), &wrapper, Some(job)), None, "{why}");
         }
-        assert!(job_runs_more(wrapper.id()), "sh waits on sleep");
-        assert!(!job_runs_more(alone.id()), "sleep alone in its job");
-        for child in [&mut wrapper, &mut alone] {
-            let group = -i32::try_from(child.id()).unwrap();
-            // SAFETY: kill(2) with a negative pid signals that process group.
-            unsafe { libc::kill(group, libc::SIGKILL) };
-            child.wait().unwrap();
-        }
+        assert_eq!(detected_in(reported(), &wrapper, None), None, "ps failed");
     }
 
     #[test]
@@ -688,20 +730,6 @@ mod tests {
         assert_eq!(
             detected(None, &aider),
             Some(("aider", "/w/api".into(), false))
-        );
-
-        let behind_a_shell = Processes {
-            foreground: Some(process(30, "vim", "vim", "/w")),
-            ancestors: vec![
-                process(5, "zsh", "-zsh", "/w"),
-                process(2, "2.1.3", "claude", "/w"),
-            ],
-            ..Processes::default()
-        };
-        assert_eq!(detected(None, &behind_a_shell), None);
-        assert_eq!(
-            detected(Some(status("make", 30, "vim")), &behind_a_shell),
-            None
         );
     }
 

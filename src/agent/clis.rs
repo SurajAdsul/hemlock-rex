@@ -152,20 +152,30 @@ pub enum App {
 impl App {
     /// From a name in frontmatter, or a process's label.
     pub fn named(name: &str) -> App {
-        let name = name.trim().trim_start_matches('-').to_ascii_lowercase();
-        let name = name.rsplit('/').next().unwrap_or(&name);
-        let stem = name.split('.').next().unwrap_or(name);
-        match named(stem) {
+        let stem = App::stem(name);
+        match named(&stem) {
             Some(cli) => App::Agent(cli),
-            None if is_shell(stem) => App::Shell,
-            None => App::Other(stem.to_owned()),
+            None if is_shell(&stem) => App::Shell,
+            None => App::Other(stem),
         }
     }
 
-    /// From what Rex reports about a pane's foreground process: the script
-    /// an interpreter runs, else argv0, else the executable's name. (Claude
-    /// Code's executable is named after its version, so `name` comes last.)
+    /// `claude` from `/opt/bin/claude`, `-zsh` or `Python3.13`'s `python3`:
+    /// the file name, lowercase, before its first dot.
+    pub fn stem(name: &str) -> String {
+        let name = name.trim().trim_start_matches('-').to_ascii_lowercase();
+        let name = name.rsplit('/').next().unwrap_or(&name);
+        name.split('.').next().unwrap_or(name).to_owned()
+    }
+
+    /// From what Rex reports about a process: the script an interpreter
+    /// runs, else argv0, else the executable's name. (Claude Code's
+    /// executable is named after its version, so `name` comes last.) A
+    /// shell's executable is a shell whatever its argv0 says.
     pub fn from_process(script: Option<&str>, argv0: Option<&str>, name: Option<&str>) -> App {
+        if name.is_some_and(|n| is_shell(&App::stem(n))) {
+            return App::Shell;
+        }
         [script, argv0, name]
             .into_iter()
             .flatten()
@@ -212,6 +222,11 @@ mod tests {
         assert_eq!(
             App::from_process(None, Some("vim"), None),
             App::Other("vim".into())
+        );
+        assert_eq!(
+            App::from_process(None, Some("claude"), Some("bash")),
+            App::Shell,
+            "exec -a claude bash"
         );
         assert_eq!(App::named("Claude"), agent("claude"));
         assert_eq!(App::named("kilocode"), agent("kilo"));

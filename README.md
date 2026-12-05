@@ -94,10 +94,19 @@ HemLock reads GitHub through `gh`. If `gh` is missing or logged out, the list sa
 
 | `open` | Where |
 |---|---|
-| `"smart"` (default) | A pane that already shows a HemLock viewer switches to the list in place. A pane at its own shell's prompt gets `hemlock pr` typed. Any other pane gets a split to the right, including a shell that another shell started, such as a `bash` you typed. |
+| `"smart"` (default) | A pane that already shows a HemLock viewer switches to the list in place. A pane at its own shell's prompt gets `hemlock pr` typed. Any other pane gets a split to the right. |
 | `"popup"` | A floating window |
 | `"tab"` | A new tab |
 | `"split"` | A split to the right |
+
+A pane counts as at its own shell's prompt only when all of these hold. Otherwise it gets a split, which is the safe side:
+
+- No other shell started the shell. A `bash` you typed inside zsh gets a split.
+- The shell was started with no command or script. A pane whose command is `bash -c '…'` gets a split.
+- Nothing else runs in the shell's job. A picker that a key binding runs, such as fzf's Ctrl+T, gets a split.
+- The shell reads keys one at a time, as its line editor does.
+
+A line that a shell builtin edits, such as zsh's `vared`, looks like the prompt, so `hemlock pr` is typed there.
 
 ### The list
 
@@ -324,7 +333,9 @@ The send box shows the text and the pane that will receive it. Nothing is sent u
 ### How a send picks its pane
 
 1. If `HEMLOCK_AGENT_PANE` is set, the text goes to that pane and nothing else is considered. Set it to a Rex block id, or the end of one. HemLock refuses if the pane runs no agent CLI or waits on you.
-2. HemLock collects the panes in this Rex session whose foreground program is an agent CLI it knows. It knows a CLI by the status the CLI reports to Rex, or by its process name. An agent that a wrapper script started counts only while it runs, not after it exits back to the script's shell.
+2. HemLock collects the panes in this Rex session whose foreground job runs an agent CLI it knows. It knows a CLI only by the name its process shows: argv0, or the script that node or python runs. The pane's foreground process can be the agent, or a wrapper that started it, such as a script or `npx`. A wrapper's pane counts only while the agent runs. When the agent exits, the wrapper may run a shell, read a line, or forward keys to another terminal, so its pane stops counting. The status a CLI reports to Rex only says whether it's idle, busy, or waiting on you.
+
+   HemLock skips an agent it can't name by its process, even when the agent reports a status: one run over ssh, inside tmux or a container, or from a path with a space in it. An agent that opens an editor in its own job, such as with Ctrl+G, still counts while the editor is open, so the text lands in the editor. A send checks the pane again right before the paste and right before the Enter, but a few milliseconds still pass between that check and the typing.
 3. If you chose an agent CLI with `hl agents` or `[agents] cli`, only that CLI's panes stay.
 4. If no pane in this session works in the same repo, HemLock also looks in other sessions. It keeps only panes there that work in the same repo.
 5. HemLock ranks the panes, best first, by each of these in turn:

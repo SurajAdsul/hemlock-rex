@@ -371,8 +371,9 @@ import os, sys, tty
 sys.stderr.write("picker> ")
 sys.stderr.flush()
 tty.setraw(0)
-with open(sys.argv[1], "ab", buffering=0) as out:
-    out.write(os.read(0, 65536))
+data = os.read(0, 65536)
+with open(sys.argv[1], "ab") as out:
+    out.write(data)
 print("picked")
 """
 
@@ -435,8 +436,10 @@ def script_children(session):
         result = place(session, pane)
         time.sleep(1.0)
         new = [b for b in labelled(session) if b not in before]
+        # The split narrows the pane, which rewraps long lines.
+        unwrapped = lambda text: "".join(text.split())
         check(f"{name} gets nothing typed into it",
-              result.returncode == 0 and untouched() and screen(session, pane) == shown,
+              result.returncode == 0 and untouched() and unwrapped(screen(session, pane)) == unwrapped(shown),
               (result.stderr, screen(session, pane)[-300:]))
         check("…and place splits beside it instead", len(new) == 1, new)
         for block in new:
