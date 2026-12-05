@@ -545,10 +545,8 @@ mod tests {
 
     #[test]
     fn the_comment_listing_escapes_control_characters() {
-        let mut review = comments::Review {
-            key: "/r/.git range a\x1b]0;title\x07..b".into(),
-            ..Default::default()
-        };
+        let mut review = comments::Review::default();
+        review.key = "/r/.git range a\x1b]0;title\x07..b".into();
         let at = "2026-12-06T10:00:00Z".parse().unwrap();
         let target = comments::Target::File {
             file: "evil\x1b[2J.rs".into(),

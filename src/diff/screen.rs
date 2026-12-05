@@ -484,8 +484,15 @@ impl DiffScreen {
     }
 
     fn save(&mut self) -> Vec<Effect> {
+        let before = (self.review.comments.clone(), self.review.viewed.clone());
         match self.review.save(&self.state) {
-            Ok(()) => Vec::new(),
+            Ok(()) => {
+                // Another viewer of this diff saved changes, now taken in.
+                if (&self.review.comments, &self.review.viewed) != (&before.0, &before.1) {
+                    self.relayout_keeping_place();
+                }
+                Vec::new()
+            }
             Err(err) => vec![Effect::Say(format!("Couldn't save comments: {err:#}"))],
         }
     }
@@ -2036,6 +2043,47 @@ mod tests {
                 end: 37,
                 start_side: None,
             })
+        );
+    }
+
+    #[test]
+    fn a_save_shows_the_comments_another_viewer_of_the_diff_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.diff");
+        let patch =
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n";
+        std::fs::write(&file, patch).unwrap();
+        let open = || {
+            let spec = Spec {
+                source: Source::Patch(file.clone()),
+                paths: Vec::new(),
+            };
+            let forge = crate::forge::fake::Fake::default();
+            let loaded = super::super::load(&spec, dir.path(), &forge).unwrap();
+            let (mut screen, _) = DiffScreen::new(
+                spec,
+                dir.path().to_owned(),
+                dir.path().join("state"),
+                Mode::Split,
+                Theme::default(),
+            );
+            screen.done(&Done::Diff(DiffDone::Loaded {
+                generation: 1,
+                result: Ok(Arc::new(loaded)),
+            }));
+            screen
+        };
+        let comment = |screen: &mut DiffScreen, keys: &str| {
+            keys.chars().for_each(|c| key(screen, c));
+            press(screen, KeyCode::Enter);
+        };
+        let (mut a, mut b) = (open(), open());
+        comment(&mut a, "jcfrom a");
+        comment(&mut b, "jjcfrom b");
+        let lines = shown(&b, 80, 8).join("\n");
+        assert!(
+            lines.contains("from a") && lines.contains("from b"),
+            "{lines}"
         );
     }
 
