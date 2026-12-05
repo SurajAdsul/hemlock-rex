@@ -26,18 +26,17 @@ struct Entry {
     at: i64,
 }
 
-/// The keys an origin records under, most specific first: its PR, then its
-/// session and repo (or directory, outside a repo).
+/// The keys an origin records under: a PR send's PR, else its session and
+/// repo (or directory, outside a repo). A PR send continues only that PR's
+/// conversation: another PR's agent, last sent to from the same pane, is
+/// no reason to pass over the agent on this PR's branch.
 pub fn keys(origin: &Origin, session: &SessionId) -> Vec<String> {
-    let mut keys = Vec::new();
-    if let Some(pr) = &origin.pr {
-        keys.push(format!("pr:{}#{}", pr.item.repo, pr.item.number));
-    }
-    keys.push(match &origin.repo {
-        Some(repo) => format!("repo:{session}:{}", repo.common_dir.display()),
-        None => format!("dir:{session}:{}", origin.cwd.display()),
-    });
-    keys
+    let key = match (&origin.pr, &origin.repo) {
+        (Some(pr), _) => format!("pr:{}#{}", pr.item.repo, pr.item.number),
+        (None, Some(repo)) => format!("repo:{session}:{}", repo.common_dir.display()),
+        (None, None) => format!("dir:{session}:{}", origin.cwd.display()),
+    };
+    vec![key]
 }
 
 fn path(state: &Path) -> PathBuf {
@@ -142,10 +141,11 @@ mod tests {
     }
 
     #[test]
-    fn keys_name_the_pr_then_the_session_and_repo() {
+    fn keys_name_the_pr_or_the_session_and_repo() {
+        assert_eq!(keys(&origin(true, true), &session()), ["pr:me/web#4"]);
         assert_eq!(
-            keys(&origin(true, true), &session()),
-            ["pr:me/web#4", "repo:session:s:/w/web/.git"]
+            keys(&origin(true, false), &session()),
+            ["repo:session:s:/w/web/.git"]
         );
         assert_eq!(
             keys(&origin(false, false), &session()),
@@ -190,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pr_send_prefers_the_pane_that_pr_last_went_to() {
+    fn a_pr_send_continues_only_that_prs_pane() {
         let dir = tempfile::tempdir().unwrap();
         let plain = origin(true, false);
         let pr = origin(true, true);
@@ -201,17 +201,22 @@ mod tests {
             1_000,
         )
         .unwrap();
-        record(
-            dir.path(),
-            &keys(&pr, &session())[..1],
-            &"block:b".parse().unwrap(),
-            1_000,
-        )
-        .unwrap();
         let open = [
             cand("block:a", RepoMatch::SameRepo),
             cand("block:b", RepoMatch::SameRepo),
         ];
+        assert_eq!(
+            target(dir.path(), &keys(&pr, &session()), &pr, &open),
+            None,
+            "the plain origin's pane doesn't carry over to a PR"
+        );
+        record(
+            dir.path(),
+            &keys(&pr, &session()),
+            &"block:b".parse().unwrap(),
+            1_000,
+        )
+        .unwrap();
         assert_eq!(
             target(dir.path(), &keys(&pr, &session()), &pr, &open),
             Some("block:b".parse().unwrap())
