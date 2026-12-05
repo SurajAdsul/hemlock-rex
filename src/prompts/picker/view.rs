@@ -24,7 +24,7 @@ pub fn draw(frame: &mut Frame, screen: &Screen, cx: &Context, warning: Option<&s
     let [header, body, footer] = frame_areas(frame.area());
     frame.render_widget(header_line(cx), header);
     match screen {
-        Screen::Browse { query, selected } => browse(frame, body, query, *selected, cx),
+        Screen::Browse(state) => browse(frame, body, &state.query, state.selected, cx),
         Screen::Fill {
             prompt,
             fields,
@@ -40,7 +40,7 @@ pub fn draw(frame: &mut Frame, screen: &Screen, cx: &Context, warning: Option<&s
     }
     let help = match (warning, screen) {
         (Some(w), _) => Line::from(w.to_owned()).fg(Color::Yellow),
-        (None, Screen::Browse { .. }) => {
+        (None, Screen::Browse(_)) => {
             hint("enter paste · ⇧enter/^s paste+submit · 1-9 pinned · ^e edit · ^n new · esc quit")
         }
         (None, Screen::Fill { .. }) => {

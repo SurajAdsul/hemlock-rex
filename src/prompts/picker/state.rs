@@ -9,10 +9,7 @@ use crate::prompts::template::{Bindings, Builtins, render, user_vars};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
-    Browse {
-        query: String,
-        selected: usize,
-    },
+    Browse(Browse),
     /// Asks for the prompt's own variables, one field each.
     Fill {
         prompt: PromptId,
@@ -24,6 +21,13 @@ pub enum Screen {
     Confirm(Paste),
     /// The pane didn't take the paste; says where the text went.
     Failed(Undelivered),
+}
+
+/// The list: what's typed in the search box and which row is selected.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Browse {
+    pub query: String,
+    pub selected: usize,
 }
 
 /// A prompt rendered for the pane: `text` as written, `keys` as typed.
@@ -54,10 +58,18 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     None,
-    OpenEditor(PromptId),
-    NewPrompt,
+    Change(Change),
     Deliver(Paste),
     Quit,
+}
+
+/// A change to the library on disk. The loop reloads the library after each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// Open the prompt's file in `$EDITOR`.
+    Edit(PromptId),
+    /// Write a new prompt in `$EDITOR`.
+    New,
 }
 
 /// What the picker reads but never changes.
@@ -70,10 +82,7 @@ pub struct Context<'a> {
 
 impl Screen {
     pub fn browse() -> Screen {
-        Screen::Browse {
-            query: String::new(),
-            selected: 0,
-        }
+        Screen::Browse(Browse::default())
     }
 }
 
@@ -84,7 +93,7 @@ pub fn visible<'a>(query: &str, cx: &Context<'a>) -> Vec<&'a Prompt> {
 
 pub fn update(screen: Screen, ev: Event, cx: &Context) -> (Screen, Effect) {
     match screen {
-        Screen::Browse { query, selected } => browse(query, selected, ev, cx),
+        Screen::Browse(state) => browse(state, ev, cx),
         Screen::Fill {
             prompt,
             fields,
@@ -102,48 +111,44 @@ pub fn update(screen: Screen, ev: Event, cx: &Context) -> (Screen, Effect) {
     }
 }
 
-fn browse(mut query: String, selected: usize, ev: Event, cx: &Context) -> (Screen, Effect) {
-    let shown = visible(&query, cx);
-    let current = shown
-        .get(selected.min(shown.len().saturating_sub(1)))
-        .copied();
-    let stay = |query, selected| (Screen::Browse { query, selected }, Effect::None);
-    match ev {
-        Event::Char(c @ '1'..='9') if query.is_empty() => {
+fn browse(mut state: Browse, ev: Event, cx: &Context) -> (Screen, Effect) {
+    let shown = visible(&state.query, cx);
+    let last = shown.len().saturating_sub(1);
+    let current = shown.get(state.selected.min(last)).copied();
+    let effect = match (ev, current) {
+        (Event::Char(c @ '1'..='9'), _) if state.query.is_empty() => {
             let slot = c.to_digit(10).and_then(|d| u8::try_from(d).ok());
-            match cx.lib.prompts.iter().find(|p| p.pinned == slot) {
-                Some(prompt) => choose(prompt, prompt.submit, cx),
-                None => stay(query, selected),
+            if let Some(prompt) = cx.lib.prompts.iter().find(|p| p.pinned == slot) {
+                return choose(prompt, prompt.submit, cx);
             }
+            Effect::None
         }
-        Event::Char(c) => {
-            query.push(c);
-            stay(query, 0)
+        (Event::Char(c), _) => {
+            state.query.push(c);
+            state.selected = 0;
+            Effect::None
         }
-        Event::Backspace => {
-            query.pop();
-            stay(query, 0)
+        (Event::Backspace, _) => {
+            state.query.pop();
+            state.selected = 0;
+            Effect::None
         }
-        Event::Up | Event::BackTab => stay(query, selected.saturating_sub(1)),
-        Event::Down | Event::Tab => stay(query, (selected + 1).min(shown.len().saturating_sub(1))),
-        Event::Enter => match current {
-            Some(prompt) => choose(prompt, prompt.submit, cx),
-            None => stay(query, selected),
-        },
-        Event::SubmitEnter => match current {
-            Some(prompt) => choose(prompt, true, cx),
-            None => stay(query, selected),
-        },
-        Event::Edit => match current {
-            Some(prompt) => (
-                Screen::Browse { query, selected },
-                Effect::OpenEditor(prompt.id.clone()),
-            ),
-            None => stay(query, selected),
-        },
-        Event::New => (Screen::Browse { query, selected }, Effect::NewPrompt),
-        Event::Esc => (Screen::Browse { query, selected }, Effect::Quit),
-    }
+        (Event::Up | Event::BackTab, _) => {
+            state.selected = state.selected.saturating_sub(1);
+            Effect::None
+        }
+        (Event::Down | Event::Tab, _) => {
+            state.selected = (state.selected + 1).min(last);
+            Effect::None
+        }
+        (Event::Enter, Some(prompt)) => return choose(prompt, prompt.submit, cx),
+        (Event::SubmitEnter, Some(prompt)) => return choose(prompt, true, cx),
+        (Event::Edit, Some(prompt)) => Effect::Change(Change::Edit(prompt.id.clone())),
+        (Event::New, _) => Effect::Change(Change::New),
+        (Event::Esc, _) => Effect::Quit,
+        (Event::Enter | Event::SubmitEnter | Event::Edit, None) => Effect::None,
+    };
+    (Screen::Browse(state), effect)
 }
 
 fn fill(
@@ -350,10 +355,10 @@ mod tests {
         assert_eq!(p.typing("1"), Effect::None);
         assert_eq!(
             p.screen,
-            Screen::Browse {
+            Screen::Browse(Browse {
                 query: "fix1".into(),
                 selected: 0
-            }
+            })
         );
     }
 
@@ -443,18 +448,18 @@ mod tests {
         p.press(&[Event::Down, Event::Down, Event::Down, Event::Down]);
         assert_eq!(
             p.screen,
-            Screen::Browse {
+            Screen::Browse(Browse {
                 query: String::new(),
                 selected: 2
-            }
+            })
         );
         p.press(&[Event::Up, Event::Up, Event::Up]);
         assert_eq!(
             p.screen,
-            Screen::Browse {
+            Screen::Browse(Browse {
                 query: String::new(),
                 selected: 0
-            }
+            })
         );
     }
 
@@ -463,9 +468,9 @@ mod tests {
         let mut p = Picker::new(true);
         assert_eq!(
             p.press(&[Event::Edit]),
-            Effect::OpenEditor("review".parse().unwrap())
+            Effect::Change(Change::Edit("review".parse().unwrap()))
         );
-        assert_eq!(p.press(&[Event::New]), Effect::NewPrompt);
+        assert_eq!(p.press(&[Event::New]), Effect::Change(Change::New));
     }
 
     #[test]

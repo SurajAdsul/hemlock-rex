@@ -1,6 +1,6 @@
 //! The picker's event loop: terminal keys into the reducer, effects out.
 
-use super::state::{Context, Effect, Event, Paste, Screen, choose, update};
+use super::state::{Change, Context, Effect, Event, Paste, Screen, choose, update};
 use super::view::{draw, draw_undelivered};
 use crate::paths::Dirs;
 use crate::prompts::model::PromptId;
@@ -139,15 +139,8 @@ fn event_loop(
                 None => return Ok(()),
                 Some(failed) => screen = failed,
             },
-            Effect::OpenEditor(id) => {
-                let path = store::path_of(&session.dirs, &id);
-                suspended(terminal, || open_in_editor(&path))?;
-                session.reload()?;
-            }
-            Effect::NewPrompt => {
-                suspended(terminal, || {
-                    open_in_editor(&store::create(&session.dirs, None)?)
-                })?;
+            Effect::Change(change) => {
+                apply(terminal, session, change)?;
                 session.reload()?;
             }
         }
@@ -160,6 +153,18 @@ fn event_loop(
             }
         };
         (screen, effect) = update(screen, ev, &session.cx());
+    }
+}
+
+/// Makes one change to the library on disk.
+fn apply(terminal: &mut DefaultTerminal, session: &Session, change: Change) -> Result<()> {
+    match change {
+        Change::Edit(id) => suspended(terminal, || {
+            open_in_editor(&store::path_of(&session.dirs, &id))
+        }),
+        Change::New => suspended(terminal, || {
+            open_in_editor(&store::create(&session.dirs, None)?)
+        }),
     }
 }
 
