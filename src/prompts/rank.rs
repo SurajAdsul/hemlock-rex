@@ -3,7 +3,8 @@
 
 use super::model::{App, Prompt};
 use super::store::{Library, Use};
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use super::template::Segment;
+use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::cmp::Reverse;
 
@@ -11,23 +12,46 @@ const APP_BONUS: f64 = 40.0;
 const FRECENCY_CAP: f64 = 30.0;
 const HALF_LIFE_DAYS: f64 = 14.0;
 
+/// Where the search found a prompt. A match in its title, id or tags
+/// always ranks above one found only in its body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Found {
+    Named,
+    InBody,
+}
+
 /// The prompts to show for `query`, best first. With no query, pinned
 /// prompts lead in slot order.
 pub fn rank<'a>(lib: &'a Library, query: &str, app: &App, now: i64) -> Vec<&'a Prompt> {
     let query = query.trim();
-    let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+    let named = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+    // Fuzzy matching across a whole body finds almost any short query, so
+    // the body has to contain each word as typed.
+    let in_body = Pattern::new(
+        query,
+        CaseMatching::Ignore,
+        Normalization::Smart,
+        AtomKind::Substring,
+    );
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut buf = Vec::new();
 
-    let mut scored: Vec<(f64, &Prompt)> = lib
+    let mut scored: Vec<(Found, f64, &Prompt)> = lib
         .prompts
         .iter()
         .filter_map(|prompt| {
-            let fuzzy = if query.is_empty() {
-                0.0
+            let (found, fuzzy) = if query.is_empty() {
+                (Found::Named, 0)
             } else {
-                let haystack = format!("{} {} {}", prompt.title, prompt.id, prompt.tags.join(" "));
-                f64::from(pattern.score(Utf32Str::new(&haystack, &mut buf), &mut matcher)?)
+                let name = format!("{} {} {}", prompt.title, prompt.id, prompt.tags.join(" "));
+                match named.score(Utf32Str::new(&name, &mut buf), &mut matcher) {
+                    Some(score) => (Found::Named, score),
+                    None => {
+                        let body = body_text(prompt);
+                        let score = in_body.score(Utf32Str::new(&body, &mut buf), &mut matcher)?;
+                        (Found::InBody, score)
+                    }
+                }
             };
             let app_bonus = if prompt.apps.contains(app) {
                 APP_BONUS
@@ -38,21 +62,35 @@ pub fn rank<'a>(lib: &'a Library, query: &str, app: &App, now: i64) -> Vec<&'a P
                 .usage
                 .of(&prompt.id)
                 .map_or(0.0, |u| frecency_bonus(u, now));
-            Some((fuzzy + app_bonus + used, prompt))
+            Some((found, f64::from(fuzzy) + app_bonus + used, prompt))
         })
         .collect();
 
-    scored.sort_by(|(a_score, a), (b_score, b)| {
+    scored.sort_by(|(a_found, a_score, a), (b_found, b_score, b)| {
         let pin = |p: &Prompt| match (query.is_empty(), p.pinned) {
             (true, Some(slot)) => Some(Reverse(slot)),
             _ => None,
         };
         pin(b)
             .cmp(&pin(a))
+            .then(a_found.cmp(b_found))
             .then(b_score.total_cmp(a_score))
             .then_with(|| a.title.cmp(&b.title))
     });
-    scored.into_iter().map(|(_, p)| p).collect()
+    scored.into_iter().map(|(_, _, p)| p).collect()
+}
+
+/// The body's own words, without its `{{variables}}`.
+fn body_text(prompt: &Prompt) -> String {
+    prompt
+        .body
+        .segments()
+        .iter()
+        .filter_map(|s| match s {
+            Segment::Text(text) => Some(text.as_str()),
+            Segment::Var(_) => None,
+        })
+        .collect()
 }
 
 /// Uses decay by half every two weeks; the bonus saturates, so habit can
@@ -72,7 +110,11 @@ mod tests {
     const NOW: i64 = 1_000 * DAY;
 
     fn prompt(id: &str, front: &str) -> Prompt {
-        parse_prompt(id.parse().unwrap(), &format!("---\n{front}\n---\nbody")).unwrap()
+        with_body(id, front, "body")
+    }
+
+    fn with_body(id: &str, front: &str, body: &str) -> Prompt {
+        parse_prompt(id.parse().unwrap(), &format!("---\n{front}\n---\n{body}")).unwrap()
     }
 
     fn library(prompts: Vec<Prompt>, usage: &[(&str, u32, i64)]) -> Library {
@@ -161,5 +203,44 @@ mod tests {
         assert_eq!(ids(rank(&lib, "rvw", &App::Shell, NOW)), ["review"]);
         assert_eq!(ids(rank(&lib, "git", &App::Shell, NOW)), ["review"]);
         assert!(rank(&lib, "zzz", &App::Shell, NOW).is_empty());
+    }
+
+    #[test]
+    fn search_finds_words_in_the_body_but_ranks_names_first() {
+        let lib = library(
+            vec![
+                with_body(
+                    "notes",
+                    "title: Release notes\napps: [shell]",
+                    "Write notes for the deploy to {{env}}.",
+                ),
+                prompt("ship", "title: Deploy"),
+                with_body("other", "title: Other", "Nothing relevant."),
+            ],
+            &[("notes", 50, NOW)],
+        );
+        assert_eq!(
+            ids(rank(&lib, "deploy", &App::Shell, NOW)),
+            ["ship", "notes"],
+            "a title match outranks a body match, even one that suits the pane and is used more"
+        );
+        assert_eq!(ids(rank(&lib, "the deploy", &App::Shell, NOW)), ["notes"]);
+    }
+
+    #[test]
+    fn body_search_needs_each_word_as_typed() {
+        let lib = library(
+            vec![with_body("a", "title: A", "Review the branch and report.")],
+            &[],
+        );
+        assert!(
+            rank(&lib, "rvw", &App::Shell, NOW).is_empty(),
+            "no fuzzy matching in bodies"
+        );
+        assert!(
+            rank(&lib, "env", &App::Shell, NOW).is_empty(),
+            "variable names aren't body text"
+        );
+        assert_eq!(ids(rank(&lib, "REPORT branch", &App::Shell, NOW)), ["a"]);
     }
 }

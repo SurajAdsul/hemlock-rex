@@ -35,7 +35,7 @@ Press ⌘' in a local Rex pane. Press ⌘' again to close the picker.
 
 | Key | Action |
 |---|---|
-| type | Search titles, ids and tags |
+| type | Search titles, ids, tags and prompt text |
 | ↑ ↓ | Move the selection |
 | Enter | Paste the prompt |
 | Shift+Enter, Ctrl+S, Alt+Enter | Paste the prompt, then press Enter in the pane |
@@ -44,7 +44,7 @@ Press ⌘' in a local Rex pane. Press ⌘' again to close the picker.
 | Ctrl+N | Write a new prompt in `$EDITOR` |
 | Esc | Close the picker, or leave the variable form |
 
-Prompts for the program in the pane rank first. Prompts you use often and recently rank next.
+Prompts for the program in the pane rank first. Prompts you use often and recently rank next. When you search, prompts whose title, id or tags match rank above prompts that match only in their text, which must contain each word you type.
 
 If the pane's program has turned on bracketed paste, HemLock wraps the prompt so the program receives it as one paste. If bracketed paste is off, a shell would run a multi-line prompt line by line, so HemLock asks before it pastes.
 
