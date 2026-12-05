@@ -1,0 +1,242 @@
+# Pull requests, issues and diff review: architecture sketch
+
+The decisions this implements are in `docs/pull-requests.md`, and the command shape (`hl pr`, `hl diff`, `hl agents`, …) is in the CLI section of `DESIGN.md`. This file covers how the code is organised: modules, core types, data flow, and the order to build it in.
+
+## Facts this rests on (checked 2026-12-05)
+
+- **One GraphQL call fills the list.** `gh api graphql` with one query returns, per PR: draft, updated, head and base branch, additions and deletions, author, `mergeable`, `mergeStateStatus`, `reviewDecision`, `viewerLatestReview`, requested reviewers, review threads with `isResolved`, and the last commit's `statusCheckRollup.state`. The same query can include aliased `search` fields such as `review-requested:@me`. Measured on cli/cli with 3 rows: rate-limit cost 1, 1.3 s wall time. So the list needs a cache that is shown first and then refreshed.
+- **Rex knows which pane runs an agent.** `program_status` returns `app` (for example `claude-code`), `state` (`idle`, `working`, `done`, `waiting`, `input`, `question`, `blocked`, `error`) and `updated_at`. `process` returns the foreground process's `cwd`. Each call takes about 10 ms.
+- **gh records the chosen base repo.** `gh repo set-default` writes `remote.<name>.gh-resolved = base` to git config. Reading git config finds the PR repo without a network call.
+
+## Shape
+
+Two shapes were compared.
+
+- **A. One TUI per command.** `hl pr` and `hl diff` are separate apps, and the PR Code tab embeds the diff viewer as a component.
+- **B. One viewer app with a screen stack.** Every viewer command starts the same app on a different screen: `hl pr` on List, `hl pr 42` on Detail, `hl diff` on Diff. Detail's Code tab pushes the same Diff screen.
+
+**B is chosen.** It gives decision 6 ("take over a pane that already shows HemLock") and the ⇧⌘A ask a single place to land. A running viewer listens on a control socket, and a request such as "open diff --staged" or "ask" pushes a screen or opens the ask box, with no second process. Under A, each app would need its own control channel and its own embedding rules.
+
+The prompts popup stays separate. It has a different lifecycle: a floating layer, a paste target, and it closes after one use.
+
+Each screen keeps its state in plain data. Its key handler returns **effects** (`Fetch`, `RunAction`, `Send`, `OpenBrowser`, `Push(Screen)`, `Pop`), and the app loop runs them, so screen logic is tested without a terminal, `gh` or Rex. This is the pattern `prompts/picker/state.rs` already uses.
+
+## Layout
+
+```
+src/
+  main.rs            clap; bin name taken from argv0 (hl or hemlock); bare command opens menu
+  menu.rs            bare `hl`: pick a feature, then exec this binary with its subcommand
+  shortname.rs       the hl link: ensure, remove, check (rex install, upgrade, doctor)
+  features.rs        + pulls, diff, agents rows
+  git.rs             RepoLoc from a directory: toplevel, common dir, branch, RepoId from remotes
+  forge/
+    mod.rs           Forge trait, RepoId, ItemRef, PrRow, IssueRow, Detail, Action
+    github/
+      mod.rs         GitHub: Forge, built on Gh
+      gh.rs          runs `gh` (the one place that spawns it); a fixture runner for tests
+      query.rs       GraphQL documents (list, detail, threads, checks)
+      parse.rs       JSON into forge types; all validation happens here
+  view/              the viewer app (shape B)
+    app.rs           screen stack, effect runner, background jobs over a channel
+    term.rs          terminal setup, event loop (keys, resize, job results, control requests)
+    control.rs       control socket server: open <args>, ask
+    widgets.rs       sectioned list, status bar, text input, tabs
+  pulls/
+    mod.rs           FEATURE row, `hl pr` command
+    section.rs       pure: PrRow into Section (decision 3)
+    cache.rs         last listing per scope, shown first and then refreshed
+    list.rs          List screen (repo and queue views, PRs and issues, open and closed)
+    detail.rs        Detail screen: Summary, Timeline, Comments, Code, Checks
+    send.rs          built-in send-to-agent prompts, library override (decision 10)
+  diff/
+    mod.rs           FEATURE row, `hl diff` and `hl comments`
+    source.rs        DiffSource into a unified patch (git or forge)
+    patch.rs         unified diff parser into Diff
+    layout.rs        pure: Diff and settings into display rows (split, inline, folds)
+    comments.rs      comment store (JSON per diff key)
+    screen.rs        Diff screen: navigation, selection, comments, ask box
+  agent/
+    mod.rs           `hl agents`, `hl ask`, `hl send`
+    gather.rs        candidates from Rex (list_blocks, program_status, process)
+    rank.rs          pure: candidates and continuity into a Route (decision 9)
+    clis.rs          known agent CLIs: names, aliases, how to start one already asked
+    continuity.rs    the last pane each origin sent to
+  rex/
+    client.rs        + list_sessions, list_blocks, program_status, process (cwd), new_split, inspect
+    paste.rs         moved from prompts/paste.rs, shared by prompts and agent
+    place.rs         `hemlock rex place` (decision 6)
+    tell.rs          `hemlock rex tell <block> <request>` (client side of view/control.rs)
+lua/
+  pulls.lua          ⇧⌘G: place `hl pr`
+  diff.lua           ⇧⌘D: place `hl diff`; palette: staged, branch
+  agent.lua          ⇧⌘A: tell the viewer in this tab to ask; palette: Choose Agent
+```
+
+## Core types
+
+```rust
+// forge
+pub struct RepoId { owner: String, name: String }            // "owner/name", parsed once
+pub enum ItemRef { Pr(RepoId, u64), Issue(RepoId, u64) }
+pub enum Scope { Repo(RepoId), Queue }
+
+pub struct PrRow {
+    item: ItemRef, title: String, author: String, url: String,
+    updated: jiff::Timestamp, draft: bool, head: String, base: String,
+    ci: Ci, review: Review, unresolved: u32,
+    size: Size, conflict: bool,
+    you: Involvement,
+}
+pub enum Ci { None, Pending, Passing, Failing }
+pub enum Review { None, Required, Approved, ChangesRequested }
+pub struct Size { added: u32, removed: u32 }
+pub struct Involvement { review_requested: bool, authored: bool, assigned: bool, reviewed: bool }
+
+pub struct IssueRow { item: ItemRef, title: String, author: String, url: String,
+    updated: jiff::Timestamp, labels: Vec<String>, comments: u32, assigned_to_you: bool }
+
+pub struct Listing { scope: Scope, state: ItemState, prs: Vec<PrRow>, issues: Vec<IssueRow>,
+    fetched: jiff::Timestamp }
+pub enum ItemState { Open, Closed }  // closed includes merged
+
+pub enum Action {
+    Approve { body: Option<String> }, RequestChanges { body: String }, Comment { body: String },
+    Reply { thread: String, body: String },
+    Merge(MergeMethod), SetDraft(bool), Close, Reopen,
+    CloseIssue(CloseReason), RerunChecks { run: u64 },
+}
+
+pub trait Forge {
+    fn list(&self, scope: &Scope, state: ItemState) -> Result<Listing>;
+    fn detail(&self, item: &ItemRef) -> Result<Detail>;
+    fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>>;        // unresolved first, file:line
+    fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckRun>>;
+    fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String>;
+    fn patch(&self, pr: &ItemRef) -> Result<String>;                // unified diff
+    fn act(&self, item: &ItemRef, action: Action) -> Result<()>;
+    fn post_comment(&self, pr: &ItemRef, at: &Anchor, body: &str) -> Result<String>;  // url
+}
+
+// pulls/section.rs, decision 3
+pub enum Section { NeedsYourReview, YourPrsNeedAction, ReadyToMerge, WaitingOnOthers, Everything }
+pub fn section(row: &PrRow) -> Section;
+//   review requested and not yours                     -> NeedsYourReview
+//   yours and (CI failing, changes requested,
+//              conflict or unresolved threads)          -> YourPrsNeedAction
+//   yours, approved, CI passing or none,
+//              no conflict, not draft                   -> ReadyToMerge
+//   yours otherwise                                    -> WaitingOnOthers
+//   anything else                                      -> Everything
+
+// git.rs
+pub struct RepoLoc { toplevel: PathBuf, common_dir: PathBuf, branch: Option<String>,
+    repo: Option<RepoId> }  // remote with gh-resolved=base, else upstream, else origin
+
+// diff
+pub enum DiffSource { Uncommitted, Staged, Branch { base: Option<String> }, Range(String),
+    Revision(String), Patch(PathBuf), Pr(ItemRef) }
+pub struct Diff { files: Vec<FileDiff> }
+pub struct FileDiff { old_path: Option<String>, new_path: Option<String>, status: FileStatus,
+    hunks: Vec<Hunk> }
+pub struct Hunk { old_start: u32, new_start: u32, context: String /* git's function name */,
+    lines: Vec<DiffLine> }
+pub struct DiffLine { kind: LineKind, old_no: Option<u32>, new_no: Option<u32>, text: String }
+
+pub struct DiffKey(String);  // repo common dir + source spec; a PR adds its head sha
+pub struct Anchor { file: String, side: Side, lines: RangeInclusive<u32> }
+pub struct Comment { id: u64, key: DiffKey, anchor: Option<Anchor> /* None: whole change */,
+    file_note: Option<String>, body: String, created: jiff::Timestamp, posted: Option<String> }
+
+// agent, decision 9
+pub struct Origin { session: SessionId, block: Option<BlockId>, tab: Option<WindowId>,
+    repo: Option<RepoLoc>, pr: Option<ItemRef> }
+pub struct Candidate { session: SessionId, block: BlockId, tab: WindowId, cli: AgentCli,
+    state: ProgramState, updated: jiff::Timestamp, cwd: PathBuf,
+    repo_match: RepoMatch, place: Place }
+pub enum ProgramState { Idle, Working, Done, Waiting, Input, Question, Blocked, Error, Other(String) }
+pub enum RepoMatch { Unrelated, SameRemote, SameRepo, SameWorktree }   // Ord: last is best
+pub enum Place { OtherSession, SameSession, SameTab }                  // Ord: last is best
+pub enum Route {
+    Send(Candidate),
+    Choose(Vec<Candidate>),      // a real tie, best first
+    Waiting(Candidate),          // the best pane is waiting on you; never pasted into
+    Start(AgentCli),
+    Clipboard(&'static str),     // reason
+}
+pub fn rank(cands: Vec<Candidate>, continuity: Option<&BlockId>, chosen: Option<&AgentCli>) -> Route;
+//   sort key: (is continuity target, repo_match, place, idle/done before working, updated)
+```
+
+## Data flow
+
+**`hl pr`:**
+1. Find `RepoLoc` from the cwd. Choose the scope: repo, or the queue when outside a repo or `default_view = "queue"`.
+2. Show the cached `Listing` for that scope at once, marked with its age.
+3. A background job runs `Forge::list`, which is one GraphQL call; the queue view uses four aliased searches in that call. The fresh listing replaces the cached one and is written back to the cache.
+4. `section()` groups the rows, and the List screen renders them.
+
+Toggling views or states runs the same steps for the new scope.
+
+**Send to agent** (for example "Address review comments"):
+1. Fetch the threads.
+2. Fill the built-in prompt, or the library override, with `{{pr.*}}`.
+3. Build the `Origin` (the PR plus the viewer's pane), gather candidates in parallel, and `rank` them.
+4. The send box shows the target, and Tab cycles through the ranked candidates. Enter delivers.
+5. Delivery reads the target's state again, sends a bracketed paste with Enter outside it, records continuity, and confirms where it went.
+
+**Diff:**
+1. `DiffSource` produces a patch: `git diff --no-color --find-renames` for local sources, `Forge::patch` for a PR.
+2. `patch.rs` parses it into a `Diff`, and `layout.rs` lays it out as rows.
+3. Unchanged runs between hunks fold, labelled with git's hunk-header function name. Unfolding reads the file blob (`git show <rev>:<path>`).
+4. Comments load from and save to `~/.local/state/hemlock/comments/<key-hash>.json`.
+
+**Placement and control:**
+1. ⇧⌘G runs `hemlock rex place <block> pulls -- pr`.
+2. If the pane runs a HemLock viewer, `place` sends `open pr` over that viewer's control socket (`~/.local/state/hemlock/control/<block>.sock`). If the pane is at a shell prompt, it types `hl pr`. If the pane is busy, it splits right.
+3. ⇧⌘A runs `hemlock rex tell <viewer block in this tab> ask`, and the viewer opens its ask box on the current line or selection.
+
+## Storage additions
+
+```
+~/.cache/hemlock/pulls/<scope>-<state>.json      last listing, shown first
+~/.local/state/hemlock/comments/<key-hash>.json  diff comments
+~/.local/state/hemlock/agent-routes.json         {origin key: {block, at}} for continuity
+~/.local/state/hemlock/control/<block>.sock      a running viewer's control socket
+~/.config/hemlock/config.toml                    [pulls] default_view, order, open, hide;
+                                                 [diff] layout; [agents] cli
+```
+
+## Phases
+
+Each phase ends with a release and a check against the real thing: a throwaway Rex session for the panes, and read-only live `gh` calls against a public repo. Parsers are tested against recorded GraphQL responses.
+
+0. **Groundwork (release with upgrade and config).**
+   - Move `prompts/paste.rs` to `rex/paste.rs` and add the Rex client methods.
+   - Add the `hl` link and argv0 naming, `hl version`, and the bare-`hl` feature menu.
+   - Check: install, `hl --help`, an `hl` collision, doctor.
+1. **PR list.**
+   - Add `git.rs`, the GitHub list query and parser, `section.rs`, the cache, and the List screen.
+   - The List screen covers repo and queue views, PRs and issues tabs, open and closed, the type-to-filter, the needs-you sections, the two-line rows, and the config defaults.
+   - Enter opens the item on GitHub (Detail comes in phase 3). `y` copies.
+   - Add `view/` (app, loop, control socket), `rex place` and ⇧⌘G.
+   - Check: the list against `gh pr list` for the same repo; the section of every row in a fixture; placement in a throwaway session.
+2. **Agent routing and send to agent** (HemLock's own idea, so it comes before parity).
+   - Add `agent/` (gather, rank, continuity, start), `hl agents`, `hl ask` and `hl send`.
+   - Add the built-in send prompts with library override, and the "Address review comments" and "Fix failing check" actions on list rows.
+   - Check: `rank` table tests for every rule in decision 9; a throwaway session with agents in two repos and two tabs, where the ask reaches the right pane, never a waiting one, and starts one beside you when none is open.
+3. **Detail and actions (leaf parity).**
+   - Add the Detail screen (Summary, Timeline, Comments, Checks with job logs), every PR and issue action, and reply.
+   - Check: read-only views against a public repo; write actions against a sandbox repo.
+4. **Diff viewer.**
+   - Add `hl diff` with every source, split and inline layouts, folds, the file list, navigation, wrap, sideways scroll, and viewed marks.
+   - Add comments and `hl comments --json`, the ask box with `@` and ⇧⌘A, and the PR Code tab.
+   - Check: parser tests on real `git diff` output (renames, binary files, new and deleted files, no newline at end of file), and a throwaway-session run of ask from the diff.
+5. **Diff extras.**
+   - Add syntax highlighting (measure the binary size cost first), the outline sidebar, and posting comments to GitHub.
+
+## Open questions
+
+- **Sandbox repo.** Write actions (merge, approve, close, post comment) need a sandbox GitHub repo for checks in phase 3. Which repo?
+- **Syntax highlighting.** `syntect` with its bundled syntaxes adds a few MB to the binary. Phase 5 measures the cost before choosing.
+- **Ask box speed.** Gathering candidates takes about two Rex calls per pane. Measure on a real session in phase 2, and cache the candidates while the ask box is open if the delay shows.

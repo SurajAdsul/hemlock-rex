@@ -84,4 +84,4 @@ Goal: an ideal pull request workflow inside Rex that any developer can use, fill
 
 ## Open questions
 
-None left from the first round. Next: an architecture sketch (types, modules, the host interface, the shared diff viewer) and a phased build plan.
+None left from the first round. The architecture sketch and phased build plan are in `docs/pull-requests-architecture.md`.
