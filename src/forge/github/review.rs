@@ -12,7 +12,7 @@ const BLOBS_PER_CALL: usize = 50;
 
 const HEAD: &str = "
 query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid } }
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid headRefName } }
 }";
 
 /// `gh pr diff` and the head commit, asked at once. A push landing between
@@ -26,11 +26,17 @@ pub fn patch(gh: &Gh, pr: &ItemRef) -> Result<PrPatch, ForgeError> {
         (diff.join().expect("gh pr diff doesn't panic"), head)
     });
     let head = head?;
-    let head = head["repository"]["pullRequest"]["headRefOid"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| ForgeError::Failed(format!("GitHub has no pull request {pr}")))?;
-    Ok(PrPatch { diff: diff?, head })
+    let field = |name: &str| {
+        head["repository"]["pullRequest"][name]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| ForgeError::Failed(format!("GitHub has no pull request {pr}")))
+    };
+    Ok(PrPatch {
+        head: field("headRefOid")?,
+        branch: field("headRefName")?,
+        diff: diff?,
+    })
 }
 
 pub fn blobs(
@@ -187,14 +193,17 @@ mod tests {
     }
 
     #[test]
-    fn the_patch_comes_with_its_head_commit() {
+    fn the_patch_comes_with_its_head_commit_and_branch() {
         let (github, fake) = github(
-            |_| json!({"repository": {"pullRequest": {"headRefOid": "abc123"}}}),
+            |_| json!({"repository": {"pullRequest": {"headRefOid": "abc123", "headRefName": "fix"}}}),
             Value::Null,
         );
         let patch = github.patch(&pr()).unwrap();
         assert_eq!(patch.diff, "diff --git a/x b/x\n");
-        assert_eq!(patch.head, "abc123");
+        assert_eq!(
+            (patch.head.as_str(), patch.branch.as_str()),
+            ("abc123", "fix")
+        );
         let calls = fake.calls.lock().unwrap();
         assert!(
             calls

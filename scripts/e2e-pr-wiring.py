@@ -163,16 +163,21 @@ class Agent:
         self.name, self.cwd = name, cwd
         self.log = os.path.join(AGENTS, f"{name}.log")
         self.block = None
+        self.seen = 0
 
     def layout(self):
         return {"block": {"flavor": SHELL, "label": self.name, "options": {
             "cwd": self.cwd, "command": [sys.executable, FAKE_AGENT, "claude-code", self.log]}}}
 
     def read(self):
+        """What the agent read since the last `mark`."""
         try:
-            return open(self.log, "rb").read().decode(errors="replace")
+            return open(self.log, "rb").read()[self.seen:].decode(errors="replace")
         except OSError:
             return ""
+
+    def mark(self):
+        self.seen += len(self.read().encode())
 
 
 def zsh_layout(cwd):
@@ -207,6 +212,7 @@ def main():
         pr_diff(pane)
         load_time(pane)
         code_tab(pane)
+        pr_structure_and_ask(pane, decoy, on_multiply, on_shout)
         send_actions(pane, decoy, on_multiply, on_shout)
         list_row(pane)
         if WRITE:
@@ -323,6 +329,46 @@ def code_tab(pane):
     back = pane.wait_for("enter review", 5)
     check("esc comes back too, with the file still picked", "▌ M  src/app.rs" in back, back[-400:])
     pane.quit()
+
+
+def pr_structure_and_ask(pane, decoy, on_multiply, on_shout):
+    """From a directory outside any repo, so the PR alone says where an ask goes."""
+    pane.run(f"hl diff {SANDBOX}#7")
+    shown = pane.wait(lambda s: "text.trim().to_uppercase()" in s, 30)
+    vt = subprocess.run(["rex", "capture", "-s", pane.session, "-b", pane.block, "--format", "vt"],
+                        capture_output=True, text=True).stdout
+    colours = {name: re.search(r"\x1b\[[0-9;]*38;5;" + code + r"[;m][^\x1b]*" + word, vt) is not None
+               for name, code, word in [("keyword", "5", "pub"), ("type", "3", "String")]}
+    print(f"     colours found: {colours}")
+    check("a PR's Rust file shows syntax colours from its blobs (keyword, type)", all(colours.values()),
+          repr(vt[:600]))
+    check("the fold is labelled with the function above it, from the PR blob's parse tree",
+          re.search(r"⋯ 6 unmodified lines · pub fn add\(a: i32, b: i32\) -> i32", shown) is not None, shown[:400])
+    pane.keys(["T"])
+    outline = pane.wait(lambda s: re.search(r"ƒ .*fn whisper", s) is not None, 5)
+    check("the outline lists the PR file's functions", re.search(r"ƒ .*fn shout", outline) is not None
+          and re.search(r"ƒ .*fn whisper", outline) is not None, outline[-600:])
+    pane.keys([*"shout", "\r"])
+    pane.wait_for("src/app.rs:9", 5)
+    pane.keys(["@"])
+    target = pane.wait(lambda s: "→ claude" in s, 30)
+    line = next((l.strip() for l in target.splitlines() if "→ claude" in l), "")
+    check("@ in a PR's diff aims at the agent on the PR's head branch", "wt-shout-trim" in line, target[-600:])
+    pane.keys([*"Why trim?", "\r"], settle=0.05)
+    deadline = time.time() + 10
+    while time.time() < deadline and "\x1b[201~" not in on_shout.read():
+        time.sleep(0.1)
+    prompt = prompt_of(on_shout.read())
+    print("     --- the ask the agent on shout-trim received ---")
+    print("\n".join("     " + l for l in prompt.splitlines()))
+    check("…and delivers the question with the PR, its head branch and the enclosing function",
+          prompt.startswith(f"Why trim?\n\nsrc/app.rs line 9 (new side) · PR {SANDBOX}#7 (on branch shout-trim):") and "pub fn shout" in prompt, prompt)
+    check("…and no other agent receives it", decoy.read() == "" and on_multiply.read() == "",
+          (decoy.read()[-200:], on_multiply.read()[-200:]))
+    pane.wait_for("Sent to claude", 5)
+    pane.keys(["\x1b"], settle=0.5)
+    pane.quit()
+    on_shout.mark()
 
 
 def send(pane, number, action, agent):

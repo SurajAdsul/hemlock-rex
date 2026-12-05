@@ -1,24 +1,24 @@
 //! The Diff screen: one scrolling diff of every file, with folds, a file
-//! list, visual selection and review comments.
-//!
-//! Phase 5 adds the `@` ask (see [`DiffScreen::excerpt`], which `y` already
-//! uses), posting comments to the forge (`Comment::posted`), and tree-sitter
-//! colours and outline (drawn in `render.rs`).
+//! list, an outline, sticky scope lines, visual selection, review
+//! comments, and asking an agent about the lines selected.
 
 use super::comments::{Review, Side, Target};
 use super::layout::{Folds, Layout, Mode, Row};
 use super::patch::{Body, Kind, Status};
 use super::render::{Look, Mark};
 use super::source::Spec;
+use super::syntax::{Scope, ScopeKind, Syntax};
 use super::theme::Theme;
 use super::{Done as DiffDone, Job as DiffJob, Loaded};
+use crate::agent::gather::Origin;
+use crate::agent::sendbox::{self, SendBox};
 use crate::view::app::{Done, Effect, Job, Screen};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout as Split, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,6 +27,14 @@ use std::sync::Arc;
 const SIDEWAYS: usize = 8;
 /// Rows kept visible above and below the cursor.
 const SCROLL_OFF: usize = 3;
+/// Scope headers pinned above the code at most.
+const MAX_PINNED: usize = 3;
+/// The outline sidebar's width at first, and its bounds.
+const OUTLINE_WIDTH: u16 = 32;
+const OUTLINE_MIN: u16 = 16;
+const OUTLINE_MAX: u16 = 80;
+/// An ask sends the enclosing scope's text when it's at most this long.
+const MAX_CONTEXT_LINES: u32 = 200;
 
 pub struct DiffScreen {
     spec: Spec,
@@ -34,6 +42,7 @@ pub struct DiffScreen {
     state: PathBuf,
     theme: Theme,
     loaded: Option<Arc<Loaded>>,
+    syntax: Syntax,
     error: Option<String>,
     review: Review,
     folds: Folds,
@@ -46,6 +55,7 @@ pub struct DiffScreen {
     /// Where visual selection started.
     select_from: Option<usize>,
     overlay: Overlay,
+    outline: Outline,
     /// The load in flight answers with this number; older answers are dropped.
     generation: u64,
     loading: bool,
@@ -66,6 +76,16 @@ enum Overlay {
     Files { filter: String, selected: usize },
     Comments { selected: usize },
     Input { purpose: Purpose, text: String },
+    Outline { filter: String, selected: usize },
+}
+
+/// The outline sidebar (`t`).
+struct Outline {
+    shown: bool,
+    /// Keys go to the sidebar instead of the diff.
+    focused: bool,
+    width: u16,
+    selected: usize,
 }
 
 enum Purpose {
@@ -107,6 +127,7 @@ impl DiffScreen {
             state,
             theme,
             loaded: None,
+            syntax: Syntax::default(),
             error: None,
             review: Review::default(),
             folds: Folds::default(),
@@ -118,6 +139,12 @@ impl DiffScreen {
             top: Cell::new(0),
             select_from: None,
             overlay: Overlay::None,
+            outline: Outline {
+                shown: false,
+                focused: false,
+                width: OUTLINE_WIDTH,
+                selected: 0,
+            },
             generation: 0,
             loading: false,
             reload_again: false,
@@ -168,6 +195,7 @@ impl DiffScreen {
             }
         }
         let first = self.loaded.is_none();
+        self.syntax = Syntax::new(&loaded);
         self.loaded = Some(loaded);
         self.relayout();
         if let (true, Some(path)) = (first, self.start_file.take()) {
@@ -283,6 +311,7 @@ impl DiffScreen {
             layout: &self.layout,
             diff: &loaded.patch.diff,
             review: &self.review,
+            syntax: &self.syntax,
             theme: self.theme,
             width: self.size.get().0,
             mode: self.mode,
@@ -525,6 +554,228 @@ impl DiffScreen {
         }]
     }
 
+    /// `@`: the send box, asking about the selected lines, or the cursor's,
+    /// with the scope they sit in.
+    fn ask(&mut self) -> Vec<Effect> {
+        let Some(excerpt) = self.excerpt() else {
+            return vec![Effect::Say("Move to a line to ask about it".into())];
+        };
+        let context = self
+            .layout
+            .file_at(self.range().0)
+            .and_then(|file| self.context(file, &excerpt));
+        let origin = self.ask_origin();
+        let (title, text) = ask_text(&excerpt, context.as_ref(), &origin);
+        vec![Effect::Push(Box::new(SendBox::new(
+            origin,
+            text,
+            Some(title),
+            sendbox::Mode::Ask,
+        )))]
+    }
+
+    /// A PR's diff asks about the PR, so the ask goes to the agent on its
+    /// head branch and continues that PR's agent.
+    pub(super) fn ask_origin(&self) -> Origin {
+        let pr = self.loaded.as_ref().and_then(|l| l.patch.pr.as_ref());
+        Origin {
+            cwd: self.cwd.clone(),
+            repo: crate::git::RepoLoc::find(&self.cwd).ok().flatten(),
+            pr: pr.map(|pr| crate::agent::gather::PrOrigin {
+                item: pr.item.clone(),
+                head: pr.branch.clone(),
+            }),
+            block: std::env::var("REX_BLOCK").ok().and_then(|b| b.parse().ok()),
+        }
+    }
+
+    /// The scope an excerpt sits in and its text, unless the excerpt
+    /// covers it, or it's too long to send whole.
+    fn context(&self, file: usize, excerpt: &Excerpt) -> Option<(Scope, String)> {
+        let scope = self
+            .syntax
+            .get(file, excerpt.side)?
+            .enclosing(excerpt.start)?
+            .clone();
+        if excerpt.start <= scope.start && scope.end <= excerpt.end {
+            return None;
+        }
+        let last = if scope.end - scope.start < MAX_CONTEXT_LINES {
+            scope.end
+        } else {
+            scope.start
+        };
+        let text: Vec<&str> = (scope.start..=last)
+            .map(|no| self.syntax.line(file, excerpt.side, no).unwrap_or_default())
+            .collect();
+        Some((scope, text.join("\n")))
+    }
+
+    /// The file, side and line a row shows, for the scopes pinned above
+    /// it. A comment row counts as the code line it sits under.
+    fn line_at(&self, row: usize) -> Option<(usize, Side, u32)> {
+        for row in self.layout.rows[..=row].iter().rev() {
+            match row {
+                Row::Code(code) => {
+                    return match (&code.new, &code.old) {
+                        (Some(new), _) => Some((code.file, Side::New, new.no)),
+                        (None, Some(old)) => Some((code.file, Side::Old, old.no)),
+                        (None, None) => None,
+                    };
+                }
+                Row::Fold { file, new, .. } => return Some((*file, Side::New, *new)),
+                Row::Comment { .. } => continue,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The scope headers to pin above row `top`, outermost first.
+    fn pinned(&self, top: usize, room: usize) -> Vec<(usize, Side, &Scope)> {
+        let Some((file, side, no)) = self.line_at(top) else {
+            return Vec::new();
+        };
+        let Some(parsed) = self.syntax.get(file, side) else {
+            return Vec::new();
+        };
+        let scopes = parsed.sticky(no);
+        let skip = scopes.len().saturating_sub(room.min(MAX_PINNED));
+        scopes[skip..].iter().map(|s| (file, side, *s)).collect()
+    }
+
+    /// The side of the cursor's file the outline lists, with its scopes.
+    fn outline_scopes(&self) -> Option<(usize, Side, &[Scope])> {
+        let file = self.current_file()?;
+        let deleted = self.loaded.as_ref()?.patch.diff.files.get(file)?.status == Status::Deleted;
+        let side = if deleted { Side::Old } else { Side::New };
+        Some((file, side, self.syntax.get(file, side)?.scopes()))
+    }
+
+    /// The outline entry the cursor is in.
+    fn current_scope(&self) -> Option<usize> {
+        let (file, side, scopes) = self.outline_scopes()?;
+        let (at_file, at_side, no) = self.line_at(self.cursor)?;
+        if (at_file, at_side) != (file, side) {
+            return None;
+        }
+        scopes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.start <= no && no <= s.end)
+            .max_by_key(|(_, s)| s.depth)
+            .map(|(i, _)| i)
+    }
+
+    /// Outline entries whose header has every word of `filter`.
+    fn matching_scopes(&self, filter: &str) -> Vec<usize> {
+        let Some((_, _, scopes)) = self.outline_scopes() else {
+            return Vec::new();
+        };
+        let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
+        scopes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                let header = s.header.to_lowercase();
+                words.iter().all(|w| header.contains(w.as_str()))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Moves the cursor to line `no` of a side, opening its file and the
+    /// folded run it's in.
+    fn jump_to(&mut self, file: usize, side: Side, no: u32) {
+        let Some(path) = self.path_of(file).map(str::to_owned) else {
+            return;
+        };
+        self.folds.files.insert(path.clone(), false);
+        self.relayout();
+        let gap = self.layout.rows.iter().find_map(|row| match row {
+            Row::Fold {
+                file: f,
+                gap,
+                old,
+                new,
+                lines,
+                expandable: true,
+                ..
+            } if *f == file => {
+                let start = if side == Side::New { *new } else { *old };
+                (start <= no && no < start + lines).then_some(*gap)
+            }
+            _ => None,
+        });
+        if let Some(gap) = gap {
+            self.folds.gaps.insert((path.clone(), gap));
+            self.relayout();
+        }
+        self.cursor = self.find(&Anchor::Line { path, side, no });
+        self.top.set(self.cursor);
+        self.select_from = None;
+    }
+
+    fn jump_to_scope(&mut self, index: usize) {
+        let Some((file, side, scopes)) = self.outline_scopes() else {
+            return;
+        };
+        if let Some(start) = scopes.get(index).map(|s| s.start) {
+            self.jump_to(file, side, start);
+        }
+    }
+
+    /// `t`: shows the sidebar and focuses it; again, closes it.
+    fn toggle_outline(&mut self) -> Vec<Effect> {
+        if self.outline.shown && self.outline.focused {
+            self.outline.shown = false;
+            self.outline.focused = false;
+            return Vec::new();
+        }
+        if self.outline_scopes().is_none_or(|(_, _, s)| s.is_empty()) && !self.outline.shown {
+            return vec![Effect::Say(
+                "No outline for this file: its language isn't one HemLock parses".into(),
+            )];
+        }
+        self.outline.shown = true;
+        self.outline.focused = true;
+        self.outline.selected = self.current_scope().unwrap_or(0);
+        Vec::new()
+    }
+
+    fn resize_outline(&mut self, by: i32) {
+        let width = i32::from(self.outline.width) + by;
+        self.outline.width =
+            u16::try_from(width.clamp(i32::from(OUTLINE_MIN), i32::from(OUTLINE_MAX)))
+                .unwrap_or(OUTLINE_WIDTH);
+    }
+
+    fn outline_key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        let count = self.outline_scopes().map_or(0, |(_, _, s)| s.len());
+        let last = count.saturating_sub(1);
+        let selected = &mut self.outline.selected;
+        match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                return vec![Effect::Quit];
+            }
+            KeyCode::Char('j') | KeyCode::Down => *selected = (*selected + 1).min(last),
+            KeyCode::Char('k') | KeyCode::Up => *selected = selected.saturating_sub(1),
+            KeyCode::Char('g') | KeyCode::Home => *selected = 0,
+            KeyCode::Char('G') | KeyCode::End => *selected = last,
+            KeyCode::Enter => {
+                let index = *selected;
+                self.outline.focused = false;
+                self.jump_to_scope(index);
+            }
+            KeyCode::Esc | KeyCode::Tab => self.outline.focused = false,
+            KeyCode::Char('t') => return self.toggle_outline(),
+            KeyCode::Char('<') => self.resize_outline(-4),
+            KeyCode::Char('>') => self.resize_outline(4),
+            _ => {}
+        }
+        Vec::new()
+    }
+
     fn label(&self) -> String {
         self.loaded
             .as_ref()
@@ -580,7 +831,7 @@ impl DiffScreen {
                 }
                 self.set_file_fold(false);
             }
-            KeyCode::Enter => match self.layout.rows.get(self.cursor) {
+            KeyCode::Enter if !ctrl => match self.layout.rows.get(self.cursor) {
                 Some(Row::Fold { .. }) => return self.open_gap(),
                 Some(Row::Header { folded, .. }) => {
                     let folded = *folded;
@@ -659,11 +910,22 @@ impl DiffScreen {
                     what: format!("{n} comment{}", if n == 1 { "" } else { "s" }),
                 }];
             }
-            KeyCode::Char('@') => {
-                return vec![Effect::Say(
-                    "Asking an agent comes in a later phase; y copies these lines for now".into(),
-                )];
+            KeyCode::Char('@') => return self.ask(),
+            KeyCode::Enter if ctrl => return self.ask(),
+            KeyCode::Char('t') => return self.toggle_outline(),
+            KeyCode::Char('T') => {
+                if self.outline_scopes().is_none_or(|(_, _, s)| s.is_empty()) {
+                    return vec![Effect::Say(
+                        "No outline for this file: its language isn't one HemLock parses".into(),
+                    )];
+                }
+                self.overlay = Overlay::Outline {
+                    filter: String::new(),
+                    selected: self.current_scope().unwrap_or(0),
+                };
             }
+            KeyCode::Char('<') if self.outline.shown => self.resize_outline(-4),
+            KeyCode::Char('>') if self.outline.shown => self.resize_outline(4),
             _ => {}
         }
         Vec::new()
@@ -771,6 +1033,43 @@ impl DiffScreen {
                     }
                     _ => {}
                 }
+                Vec::new()
+            }
+            Overlay::Outline { filter, selected } => {
+                let (mut filter, mut selected) = (std::mem::take(filter), *selected);
+                match key.code {
+                    KeyCode::Esc => {
+                        self.overlay = Overlay::None;
+                        return Vec::new();
+                    }
+                    KeyCode::Enter => {
+                        self.overlay = Overlay::None;
+                        if let Some(index) = self.matching_scopes(&filter).get(selected).copied() {
+                            self.jump_to_scope(index);
+                        }
+                        return Vec::new();
+                    }
+                    KeyCode::Down => selected += 1,
+                    KeyCode::Char('n') if ctrl => selected += 1,
+                    KeyCode::Up => selected = selected.saturating_sub(1),
+                    KeyCode::Char('p') if ctrl => selected = selected.saturating_sub(1),
+                    KeyCode::Backspace => {
+                        filter.pop();
+                        selected = 0;
+                    }
+                    KeyCode::Char('u') if ctrl => {
+                        filter.clear();
+                        selected = 0;
+                    }
+                    KeyCode::Char(c) if !ctrl => {
+                        filter.push(c);
+                        selected = 0;
+                    }
+                    _ => {}
+                }
+                let count = self.matching_scopes(&filter).len();
+                selected = selected.min(count.saturating_sub(1));
+                self.overlay = Overlay::Outline { filter, selected };
                 Vec::new()
             }
             Overlay::Input { text, .. } => {
@@ -919,11 +1218,21 @@ impl DiffScreen {
             return;
         }
         let height = usize::from(area.height);
-        let top = self.visible_top(&look, height);
+        let room = height / 3;
+        let mut top = self.visible_top(&look, height);
+        let mut pinned = self.pinned(top, room);
+        if !pinned.is_empty() {
+            let first = pinned.len();
+            top = self.visible_top(&look, height - first);
+            pinned = self.pinned(top, first);
+        }
         self.top.set(top);
         let (from, to) = self.range();
         let selecting = self.select_from.is_some();
         let mut lines: Vec<Line> = Vec::with_capacity(height);
+        for (k, (file, side, scope)) in pinned.iter().enumerate() {
+            lines.push(look.sticky(*file, *side, scope, k + 1 == pinned.len()));
+        }
         let mut row = top;
         while lines.len() < height && row < self.layout.rows.len() {
             let mark = if row == self.cursor {
@@ -961,6 +1270,9 @@ impl DiffScreen {
                 );
             }
             Overlay::Files { filter, selected } => self.draw_files(frame, area, filter, *selected),
+            Overlay::Outline { filter, selected } => {
+                self.draw_outline_overlay(frame, area, filter, *selected);
+            }
             Overlay::Comments { selected } => self.draw_comments(frame, area, *selected),
             Overlay::Input { purpose, text } => {
                 let title = match purpose {
@@ -1070,6 +1382,128 @@ impl DiffScreen {
         );
     }
 
+    /// An outline entry: indented by depth, marked by kind.
+    fn outline_line(scope: &Scope, width: usize, selected: bool, current: bool) -> Line<'static> {
+        let mark = match scope.kind {
+            ScopeKind::Function => "ƒ ",
+            ScopeKind::Type => "◆ ",
+            ScopeKind::Module => "▸ ",
+        };
+        let pointer = if selected { "▸" } else { " " };
+        let mut text = format!(
+            "{pointer}{}{mark}{}",
+            "  ".repeat(scope.depth),
+            scope.header
+        );
+        if text.chars().count() > width {
+            text = text
+                .chars()
+                .take(width.saturating_sub(1))
+                .collect::<String>()
+                + "…";
+        }
+        let style = match (selected, current) {
+            (true, _) => Style::new().bold(),
+            (false, true) => Style::new().fg(Color::Cyan),
+            (false, false) => Style::new(),
+        };
+        Line::from(Span::styled(text, style))
+    }
+
+    fn draw_outline(&self, frame: &mut Frame, area: Rect) {
+        let Some((_, _, scopes)) = self.outline_scopes() else {
+            frame.render_widget(
+                Paragraph::new(Line::from(" no outline").fg(Color::DarkGray))
+                    .block(Block::new().borders(Borders::RIGHT)),
+                area,
+            );
+            return;
+        };
+        let current = self.current_scope();
+        let selected = if self.outline.focused {
+            Some(self.outline.selected)
+        } else {
+            current
+        };
+        let rows = usize::from(area.height.saturating_sub(1));
+        let start = selected.unwrap_or(0).saturating_sub(rows.saturating_sub(1));
+        let width = usize::from(area.width.saturating_sub(1));
+        let mut lines = vec![Line::from(
+            if self.outline.focused {
+                " outline · enter jumps"
+            } else {
+                " outline · t focuses"
+            }
+            .fg(Color::DarkGray),
+        )];
+        lines.extend(
+            scopes
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(rows)
+                .map(|(i, s)| {
+                    Self::outline_line(
+                        s,
+                        width,
+                        self.outline.focused && Some(i) == selected,
+                        Some(i) == current,
+                    )
+                }),
+        );
+        let border = if self.outline.focused {
+            Color::Blue
+        } else {
+            Color::DarkGray
+        };
+        frame.render_widget(
+            Paragraph::new(lines).block(
+                Block::new()
+                    .borders(Borders::RIGHT)
+                    .border_style(Style::new().fg(border)),
+            ),
+            area,
+        );
+    }
+
+    fn draw_outline_overlay(&self, frame: &mut Frame, area: Rect, filter: &str, selected: usize) {
+        let Some((file, _, scopes)) = self.outline_scopes() else {
+            return;
+        };
+        let matching = self.matching_scopes(filter);
+        let rect = centered(area, 80, (matching.len() as u16 + 4).min(area.height));
+        let rows = usize::from(rect.height.saturating_sub(4));
+        let start = selected.saturating_sub(rows.saturating_sub(1));
+        let width = usize::from(rect.width.saturating_sub(2));
+        let mut lines = vec![Line::from(vec![
+            Span::styled(" / ", Style::new().fg(Color::Blue)),
+            Span::raw(filter.to_owned()),
+            Span::styled("▏", Style::new().fg(Color::Blue)),
+        ])];
+        for (n, &index) in matching.iter().enumerate().skip(start).take(rows) {
+            lines.push(Self::outline_line(
+                &scopes[index],
+                width,
+                n == selected,
+                false,
+            ));
+        }
+        lines.push(Line::from(
+            format!(
+                " ↑↓ move · enter jump · esc close   {} of {}",
+                matching.len(),
+                scopes.len()
+            )
+            .fg(Color::DarkGray),
+        ));
+        let path = self.path_of(file).unwrap_or_default();
+        frame.render_widget(Clear, rect);
+        frame.render_widget(
+            Paragraph::new(lines).block(Block::bordered().title(format!(" outline of {path} "))),
+            rect,
+        );
+    }
+
     fn draw_comments(&self, frame: &mut Frame, area: Rect, selected: usize) {
         let comments = &self.review.comments;
         let rect = centered(area, 90, (comments.len() as u16 + 3).min(area.height));
@@ -1128,6 +1562,8 @@ const HELP: &[(&str, &str)] = &[
         "show a folded run of unchanged lines; fold or open a file",
     ),
     ("f", "files: filter by path, open one"),
+    ("t  T", "outline: sidebar (again: close it) or overlay"),
+    ("< >", "narrow or widen the outline sidebar"),
     ("i", "split or inline layout"),
     ("W  H/←  L/→", "wrap long lines, or scroll sideways"),
     ("w", "mark this file viewed and fold it (again: not viewed)"),
@@ -1140,9 +1576,52 @@ const HELP: &[(&str, &str)] = &[
     ("m", "comments: jump, edit, delete, copy, post to the PR"),
     ("ctrl+g", "in a comment box: save it and post it to the PR"),
     ("y  Y", "copy these lines, or every comment"),
+    ("@  ctrl+enter", "ask an agent about the line or selection"),
     ("r", "reload (working-tree diffs reload by themselves)"),
     ("q", "quit"),
 ];
+
+/// The send box's title and the text an ask sends: the excerpt fenced
+/// under its place and source, then the scope it sits in.
+fn ask_text(
+    excerpt: &Excerpt,
+    context: Option<&(Scope, String)>,
+    origin: &Origin,
+) -> (String, String) {
+    let side = match excerpt.side {
+        Side::Old => "old",
+        Side::New => "new",
+    };
+    let lines = if excerpt.start == excerpt.end {
+        format!("line {}", excerpt.start)
+    } else {
+        format!("lines {}-{}", excerpt.start, excerpt.end)
+    };
+    let title = format!(
+        "{} {lines} ({side} side) · {}",
+        excerpt.file, excerpt.source
+    );
+    let mut text = crate::agent::fenced(&title, origin, &excerpt.text);
+    if let Some((scope, body)) = context {
+        let whole = scope.end - scope.start < MAX_CONTEXT_LINES;
+        let span = if whole {
+            format!("lines {}-{}", scope.start, scope.end)
+        } else {
+            format!(
+                "line {}; its {} lines are too many to send",
+                scope.start,
+                scope.end - scope.start + 1
+            )
+        };
+        text.push_str(&format!(
+            "\n\nThey sit in `{}` ({} {span}, {side} side):\n\n{}",
+            scope.header,
+            excerpt.file,
+            crate::agent::fence(body)
+        ));
+    }
+    (title, text)
+}
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width.saturating_sub(2)).max(10);
@@ -1157,11 +1636,19 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 
 impl Screen for DiffScreen {
     fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
-        if matches!(self.overlay, Overlay::None) {
-            self.normal_key(key)
-        } else {
+        if !matches!(self.overlay, Overlay::None) {
             self.overlay_key(key)
+        } else if self.outline.shown && self.outline.focused {
+            self.outline_key(key)
+        } else {
+            self.normal_key(key)
         }
+    }
+
+    fn ask(&mut self) -> Option<Vec<Effect>> {
+        self.overlay = Overlay::None;
+        self.outline.focused = false;
+        Some(DiffScreen::ask(self))
     }
 
     fn done(&mut self, done: &Done) -> Vec<Effect> {
@@ -1210,10 +1697,18 @@ impl Screen for DiffScreen {
     }
 
     fn draw(&self, frame: &mut Frame, area: Rect, _now: jiff::Timestamp) {
-        self.size.set((area.width, area.height));
-        let [body] = Split::vertical([Constraint::Fill(1)]).areas(area);
+        let body = if self.outline.shown {
+            let width = self.outline.width.min(area.width / 2);
+            let [sidebar, body] =
+                Split::horizontal([Constraint::Length(width), Constraint::Fill(1)]).areas(area);
+            self.draw_outline(frame, sidebar);
+            body
+        } else {
+            area
+        };
+        self.size.set((body.width, body.height));
         self.draw_body(frame, body);
-        self.draw_overlay(frame, body);
+        self.draw_overlay(frame, area);
     }
 
     fn status(&self, _now: jiff::Timestamp) -> Line<'static> {
@@ -1272,10 +1767,14 @@ impl Screen for DiffScreen {
             (Overlay::Comments { .. }, _) => {
                 " enter jump · e edit · d delete · y copy · p post · esc close"
             }
+            (Overlay::Outline { .. }, _) => " type to filter · ↑↓ move · enter jump · esc close",
             (Overlay::Help, _) => " any key closes",
-            (Overlay::None, true) => " selecting · c comment · y copy · esc clear",
+            (Overlay::None, _) if self.outline.shown && self.outline.focused => {
+                " j/k move · enter jump · < > resize · esc back to the diff · t close"
+            }
+            (Overlay::None, true) => " selecting · @ ask · c comment · y copy · esc clear",
             (Overlay::None, false) => {
-                " j/k move · ]/[ file · f files · h/l fold · i inline · w viewed · c comment · m comments · ? keys · q quit"
+                " j/k move · ]/[ file · f files · t outline · h/l fold · i inline · w viewed · c comment · @ ask · ? keys · q quit"
             }
         };
         Line::from(text).fg(Color::DarkGray)
@@ -1328,7 +1827,7 @@ mod tests {
             paths: Vec::new(),
         };
         let loaded =
-            super::super::load(&spec, dir.path(), &crate::forge::github::GitHub::new()).unwrap();
+            super::super::load(&spec, dir.path(), &crate::forge::fake::Fake::default()).unwrap();
         let (mut screen, _) = DiffScreen::new(
             spec,
             dir.path().to_owned(),
@@ -1350,5 +1849,144 @@ mod tests {
         let start = shown(&screen, 80, 12);
         assert!(start[0].contains("long.txt +3000 −3000"), "{start:#?}");
         assert!(start[1].contains("old line 1 "), "{start:#?}");
+    }
+
+    /// `src/lib.rs` with an impl whose long method changes near its end,
+    /// uncommitted, opened in a screen.
+    fn rust_screen() -> (super::super::source::tests::TempRepo, DiffScreen) {
+        let repo = super::super::source::tests::TempRepo::new();
+        let mut text = String::from(
+            "use std::fmt;\n\nstruct Tints {\n    removed: u8,\n}\n\nimpl Tints {\n    fn new() -> Tints {\n",
+        );
+        for i in 0..30 {
+            writeln!(text, "        let v{i} = {i};").unwrap();
+        }
+        text.push_str("        let retries = 3;\n        Tints { removed: 0 }\n    }\n}\n");
+        repo.write("src/lib.rs", &text);
+        repo.commit("init");
+        repo.write("src/lib.rs", &text.replace("retries = 3", "retries = 5"));
+        let spec = Spec {
+            source: Source::Uncommitted,
+            paths: Vec::new(),
+        };
+        let loaded =
+            super::super::load(&spec, &repo.path(), &crate::forge::fake::Fake::default()).unwrap();
+        let (mut screen, _) = DiffScreen::new(
+            spec,
+            repo.path(),
+            repo.path().join("state"),
+            Mode::Split,
+            Theme::default(),
+        );
+        screen.done(&Done::Diff(DiffDone::Loaded {
+            generation: 1,
+            result: Ok(Arc::new(loaded)),
+        }));
+        (repo, screen)
+    }
+
+    fn press(screen: &mut DiffScreen, code: KeyCode) -> Vec<Effect> {
+        screen.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn cursor_line(screen: &DiffScreen) -> Option<u32> {
+        match screen.layout.rows.get(screen.cursor) {
+            Some(Row::Code(code)) => code.new.as_ref().map(|c| c.no),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_fold_is_labelled_with_the_function_the_code_below_it_sits_in() {
+        let (_repo, screen) = rust_screen();
+        let top = shown(&screen, 100, 12);
+        let fold = top.iter().find(|l| l.contains("unmodified lines")).unwrap();
+        assert!(
+            fold.ends_with("· fn new() -> Tints"),
+            "git would say impl Tints: {top:#?}"
+        );
+    }
+
+    #[test]
+    fn the_headers_of_the_scopes_scrolled_into_stay_pinned_at_the_top() {
+        let (_repo, mut screen) = rust_screen();
+        press(&mut screen, KeyCode::Char('j'));
+        press(&mut screen, KeyCode::Enter);
+        for _ in 0..25 {
+            press(&mut screen, KeyCode::Char('j'));
+        }
+        let lines = shown(&screen, 100, 12);
+        assert!(
+            lines[0].trim_start().starts_with("7 impl Tints {"),
+            "{lines:#?}"
+        );
+        assert!(
+            lines[1]
+                .trim_start()
+                .starts_with("8     fn new() -> Tints {"),
+            "{lines:#?}"
+        );
+        assert!(!lines[2].contains("impl Tints"), "{lines:#?}");
+    }
+
+    #[test]
+    fn the_outline_lists_the_files_scopes_and_enter_jumps_into_a_fold() {
+        let (_repo, mut screen) = rust_screen();
+        press(&mut screen, KeyCode::Char('t'));
+        let lines = shown(&screen, 100, 12);
+        assert!(lines[1].contains("◆ struct Tints"), "{lines:#?}");
+        assert!(lines[2].contains("◆ impl Tints"), "{lines:#?}");
+        assert!(lines[3].contains("  ƒ fn new() -> Tints"), "{lines:#?}");
+        press(&mut screen, KeyCode::Char('g'));
+        press(&mut screen, KeyCode::Enter);
+        assert_eq!(cursor_line(&screen), Some(3));
+        assert!(!screen.outline.focused && screen.outline.shown);
+
+        press(&mut screen, KeyCode::Char('T'));
+        for c in "new".chars() {
+            press(&mut screen, KeyCode::Char(c));
+        }
+        press(&mut screen, KeyCode::Enter);
+        assert_eq!(cursor_line(&screen), Some(8));
+    }
+
+    #[test]
+    fn an_ask_sends_the_selection_with_its_place_and_the_function_around_it() {
+        let (repo, mut screen) = rust_screen();
+        let row = screen
+            .layout
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Code(c) if c.old.as_ref().is_some_and(|o| o.kind == Kind::Removed)))
+            .unwrap();
+        screen.cursor = row - 1;
+        press(&mut screen, KeyCode::Char('V'));
+        press(&mut screen, KeyCode::Char('j'));
+        let excerpt = screen.excerpt().unwrap();
+        let context = screen.context(0, &excerpt);
+        let origin = Origin {
+            cwd: repo.path(),
+            repo: None,
+            pr: None,
+            block: None,
+        };
+        let (title, text) = ask_text(&excerpt, context.as_ref(), &origin);
+        assert_eq!(
+            title,
+            "src/lib.rs lines 38-39 (new side) · uncommitted changes"
+        );
+        let want_start = format!(
+            "src/lib.rs lines 38-39 (new side) · uncommitted changes (in {}):\n\n```\n         let v29 = 29;\n-        let retries = 3;\n+        let retries = 5;\n```\n\nThey sit in `fn new() -> Tints` (src/lib.rs lines 8-41, new side):\n\n```\n    fn new() -> Tints {{\n",
+            repo.path().display()
+        );
+        assert!(text.starts_with(&want_start), "{text}");
+        assert!(
+            text.ends_with("        Tints { removed: 0 }\n    }\n```"),
+            "{text}"
+        );
+        assert!(matches!(
+            &press(&mut screen, KeyCode::Char('@'))[..],
+            [Effect::Push(_)]
+        ));
     }
 }

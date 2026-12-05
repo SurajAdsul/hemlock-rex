@@ -1,9 +1,10 @@
 //! Colours. Text and markers use the terminal's 16-colour palette, so they
 //! follow the Rex theme in light and dark. Only the added and removed line
 //! tints need real colours: they blend the theme's green and red into the
-//! real background, asked from the terminal (OSC 11) as the viewer starts.
-//! A terminal that doesn't answer gets git's look instead: red and green
-//! text, with changed words in reverse video.
+//! real background. Inside Rex that comes from the Rex app's preferences;
+//! elsewhere it's asked from the terminal (OSC 11) as the viewer starts.
+//! Neither answering gets git's look instead: red and green text, with
+//! changed words in reverse video.
 
 use ratatui::style::{Color, Modifier, Style};
 use std::sync::OnceLock;
@@ -77,6 +78,12 @@ impl Theme {
         }
     }
 
+    /// Whether line tints were worked out; without them changed lines are
+    /// told apart by their text colour.
+    pub fn has_tints(&self) -> bool {
+        self.tints.is_some()
+    }
+
     /// The colour of a changed line's marker and number.
     pub fn accent(kind: Kind) -> Color {
         match kind {
@@ -124,15 +131,28 @@ impl Theme {
 
 static DETECTED: OnceLock<Theme> = OnceLock::new();
 
-/// Asks the terminal once, before the viewer takes it over. Later calls,
-/// and a viewer already running, get the first answer.
+/// Reads Rex's theme, else asks the terminal, once, before the viewer
+/// takes the terminal over. Later calls get the first answer.
 pub fn detect() -> Theme {
-    *DETECTED.get_or_init(|| Theme::from_answers(&query(Duration::from_millis(150))))
+    *DETECTED.get_or_init(|| {
+        Theme::from_answers(&rex_answers().unwrap_or_else(|| query(Duration::from_millis(150))))
+    })
 }
 
-/// The detected theme, or git's look when nothing was asked.
+/// The detected theme. A viewer that didn't detect one, such as `hl pr`
+/// opening a diff over its control socket, reads Rex's theme now: the
+/// terminal can't be asked while the viewer reads its keys.
 pub fn current() -> Theme {
-    DETECTED.get().copied().unwrap_or_default()
+    *DETECTED.get_or_init(|| Theme::from_answers(&rex_answers().unwrap_or_default()))
+}
+
+fn rex_answers() -> Option<Answers> {
+    let theme = crate::rex::theme::active()?;
+    let rgb = |[r, g, b]: [u8; 3]| Rgb(r, g, b);
+    Some(Answers {
+        background: Some(rgb(theme.background)),
+        palette: theme.ansi.map(|c| c.map(rgb)),
+    })
 }
 
 /// Asks the background (OSC 11) and the palette entries the tints use

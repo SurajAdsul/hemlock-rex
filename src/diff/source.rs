@@ -62,6 +62,8 @@ pub struct PrRev {
     pub item: ItemRef,
     /// The head commit's full id.
     pub head: String,
+    /// The head branch's name.
+    pub branch: String,
 }
 
 /// An untracked file larger than this is named but not read.
@@ -327,6 +329,7 @@ pub fn load_pr(item: &ItemRef, forge: &dyn Forge) -> Result<Patch> {
         pr: Some(PrRev {
             item: item.clone(),
             head: fetched.head,
+            branch: fetched.branch,
         }),
     })
 }

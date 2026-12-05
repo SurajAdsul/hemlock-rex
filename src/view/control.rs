@@ -1,7 +1,7 @@
-//! The control socket: how `hemlock rex place` reaches a viewer already
-//! running in a pane. One newline-delimited JSON request per line, such as
-//! `{"open": ["pr"]}`, each answered with `{"ok": true}` or
-//! `{"error": "…"}`.
+//! The control socket: how `hemlock rex place` and `hemlock rex tell`
+//! reach a viewer already running in a pane. One newline-delimited JSON
+//! request per line, such as `{"open": ["pr"]}` or `"ask"`, each answered
+//! with `{"ok": true}` or `{"error": "…"}`.
 
 use crate::rex::ids::BlockId;
 use anyhow::{Context, Result, bail};
@@ -19,6 +19,8 @@ pub enum Request {
     /// Show what this binary would show for these arguments, such as
     /// `["pr"]`.
     Open(Vec<String>),
+    /// Ask an agent about the line or selection shown (⇧⌘A).
+    Ask,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -213,5 +215,6 @@ mod tests {
     fn the_request_format_is_one_json_object() {
         let line = serde_json::to_string(&Request::Open(vec!["pr".into(), "42".into()])).unwrap();
         assert_eq!(line, r#"{"open":["pr","42"]}"#);
+        assert_eq!(serde_json::to_string(&Request::Ask).unwrap(), r#""ask""#);
     }
 }

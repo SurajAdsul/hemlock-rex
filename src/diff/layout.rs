@@ -53,6 +53,9 @@ pub enum Row {
     Fold {
         file: usize,
         gap: usize,
+        /// The run's first line on each side.
+        old: u32,
+        new: u32,
         lines: u32,
         /// Git's function context for the code below the run.
         label: String,
@@ -416,6 +419,8 @@ impl Builder {
         self.push(Row::Fold {
             file,
             gap,
+            old,
+            new,
             lines,
             label: label.to_owned(),
             expandable,

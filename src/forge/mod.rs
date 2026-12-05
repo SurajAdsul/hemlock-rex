@@ -314,6 +314,8 @@ pub struct PrPatch {
     pub diff: String,
     /// The head commit's full id.
     pub head: String,
+    /// The head branch's name.
+    pub branch: String,
 }
 
 /// Where a posted comment goes.

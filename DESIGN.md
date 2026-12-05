@@ -181,6 +181,7 @@ Every feature is a top-level command that runs in the current pane, like leaf's 
 - **`hl` is a link, not a second binary.** Every installer ships only `hemlock`. Homebrew's main repository already has a log viewer named `hl` (pamburus/hl), and a formula that also installed `bin/hl` would fail to link for anyone who has it, `hemlock` included. `hemlock rex install` and `hemlock upgrade` create `hl → hemlock` (a relative link) in the folder where `hemlock` is found on `PATH`. For Homebrew that is `/opt/homebrew/bin`, never the Cellar, so the link survives upgrades. If an `hl` that isn't HemLock's already exists, HemLock leaves it alone, says so, and suggests `alias hl=hemlock`; doctor reports it as the `short-name` check. `hemlock rex uninstall` removes the link only if it points to `hemlock`.
 - **Help uses the name you typed.** clap takes the binary name from argv0, so `hl --help` shows `hl`.
 - **Bare `hl` opens a feature menu:** PRs and issues, diff, prompts, agents, and later ports, tasks and layouts. Enter runs the selected feature in this pane.
+- **In `hl diff`, `@` asks an agent** about the line or selection (ctrl+enter too, where the terminal has the kitty keyboard protocol), sending it fenced with its file, side, lines and source, plus the function or type it sits in. In a PR's diff the ask is about the PR: it goes to the agent on the PR's head branch, names that branch instead of this directory, and continues that PR's agent. ⇧⌘A does the same from any pane in the viewer's tab. `t` and `T` show the file's outline, as a sidebar or an overlay.
 
 ```
 hl                                        feature menu
@@ -204,6 +205,8 @@ hl version
 # Internal, run by the Lua plugin, hidden from help:
 hemlock prompts pick  --session S --target B
 hemlock prompts paste <id> --session S --target B
+hemlock rex place <block> <label> [--session S] -- <args>   open a viewer for a pane (decision 6)
+hemlock rex tell <block> ask [--session S]                   ⇧⌘A: the viewer in this pane or tab asks
 ```
 
 The PR list, diff and comments commands work in any terminal. Commands that send to an agent need Rex; outside Rex they copy the text to the clipboard and say so.

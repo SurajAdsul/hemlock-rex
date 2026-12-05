@@ -6,6 +6,8 @@ pub mod ids;
 pub mod install;
 pub mod paste;
 pub mod place;
+pub mod tell;
+pub mod theme;
 
 use crate::config::load_plan;
 use crate::paths::{Dirs, invoked_binary, rex_init_lua};
@@ -53,6 +55,17 @@ pub enum Cmd {
         /// What to run, such as `pr`.
         #[arg(last = true, required = true)]
         args: Vec<String>,
+    },
+    /// Hand a request to the HemLock viewer in a pane, or in another pane
+    /// of its tab, and focus that pane (run by the Lua plugin for ⇧⌘A).
+    #[command(hide = true)]
+    Tell {
+        block: BlockId,
+        #[arg(value_enum)]
+        what: tell::Tell,
+        /// The pane's session; looked up when left out.
+        #[arg(long)]
+        session: Option<SessionId>,
     },
 }
 
@@ -102,6 +115,11 @@ pub fn run(cmd: Cmd) -> Result<()> {
             session,
             args,
         } => place::run(block, &label, session, args),
+        Cmd::Tell {
+            block,
+            what,
+            session,
+        } => tell::run(block, session, what),
     }
 }
 

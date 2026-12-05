@@ -10,6 +10,7 @@ pub mod post;
 pub mod render;
 pub mod screen;
 pub mod source;
+pub mod syntax;
 pub mod theme;
 pub mod watch;
 pub mod words;
@@ -144,6 +145,7 @@ pub fn load(spec: &Spec, cwd: &Path, forge: &dyn Forge) -> Result<Loaded> {
         Source::Pr(item) => source::load_pr(item, forge)?,
         _ => source::load(spec, cwd)?,
     };
+    syntax::warm(&patch.diff);
     let contents = blobs::load(&patch, forge);
     Ok(Loaded { patch, contents })
 }
@@ -386,6 +388,7 @@ mod tests {
             patch: Some(crate::forge::PrPatch {
                 diff: patch.into(),
                 head: "abc123".into(),
+                branch: "feature".into(),
             }),
             blobs: [
                 ("1111111", "a\nb\nc\n"),
@@ -411,7 +414,8 @@ mod tests {
             loaded.patch.pr,
             Some(source::PrRev {
                 item,
-                head: "abc123".into()
+                head: "abc123".into(),
+                branch: "feature".into(),
             })
         );
         let lines = |text: &[&str]| Some(text.iter().map(|l| (*l).to_owned()).collect());
@@ -436,6 +440,7 @@ mod tests {
                     })
                     .collect(),
                 head: "abc".into(),
+                branch: "feature".into(),
             }),
             ..Default::default()
         };

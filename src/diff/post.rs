@@ -121,6 +121,7 @@ mod tests {
             patch: Some(PrPatch {
                 diff: PATCH.into(),
                 head: "abc123".into(),
+                branch: "feature".into(),
             }),
             ..Fake::default()
         };
@@ -241,6 +242,17 @@ mod tests {
         assert!(
             matches!(effects.last(), Some(Effect::Warn(w)) if w.contains("GitHub said: no")),
             "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn an_ask_in_a_pr_diff_is_about_the_pr_and_its_head_branch() {
+        let state = tempfile::tempdir().unwrap();
+        let origin = pr_screen(state.path()).ask_origin();
+        let pr = origin.pr.unwrap();
+        assert_eq!(
+            (pr.item.to_string(), pr.head),
+            ("o/r#7".into(), "feature".into())
         );
     }
 

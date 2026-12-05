@@ -416,6 +416,7 @@ mod tests {
                         "hemlock_prompts_open",
                         "hemlock_prompts_paste",
                         "hemlock_agents_choose",
+                        "hemlock_agents_ask",
                     ]
                     .map(String::from)
                     .to_vec(),
@@ -426,6 +427,8 @@ mod tests {
                           "source": "plugins/hemlock/diff.lua:72" },
                         { "keys": ["cmd+'"], "action": "hemlock_prompts_open",
                           "source": "plugins/hemlock/prompts.lua:90" },
+                        { "keys": ["shift+cmd+a"], "action": "hemlock_agents_ask",
+                          "source": "plugins/hemlock/agent.lua:95" },
                         { "keys": ["ctrl+a", "c"], "action": "client.tab.new", "source": "init.lua:25" },
                     ])),
                 }),
@@ -682,6 +685,7 @@ mod tests {
             { "keys": ["Cmd+SHIFT+d"], "action": "hemlock_diff_open" },
             { "keys": ["cmd+shift+p"], "action": "hemlock_prompts_open" },
             { "keys": ["ctrl+a", "v"], "action": "hemlock_prompts_paste" },
+            { "keys": ["Shift+CMD+a"], "action": "hemlock_agents_ask" },
         ]));
         let report = examine(&f);
         assert_eq!(

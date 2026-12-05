@@ -2,9 +2,10 @@
 //! and sideways scrolling. Only rows on screen are drawn, so the cost
 //! follows the pane's height, not the diff's length.
 
-use super::comments::{Review, Target};
+use super::comments::{Review, Side, Target};
 use super::layout::{Cell, Code, Layout, Mode, Row};
 use super::patch::{Diff, FileDiff, Kind, Status};
+use super::syntax::{Scope, Span as Token, Syntax};
 use super::theme::Theme;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -18,6 +19,7 @@ pub struct Look<'a> {
     pub layout: &'a Layout,
     pub diff: &'a Diff,
     pub review: &'a Review,
+    pub syntax: &'a Syntax,
     pub theme: Theme,
     pub width: u16,
     pub mode: Mode,
@@ -101,11 +103,16 @@ impl Look<'_> {
                 )]
             }
             Row::Fold {
+                file,
+                new,
                 lines,
                 label,
                 expandable,
                 ..
-            } => vec![self.fold(*lines, label, *expandable, mark)],
+            } => {
+                let label = self.fold_label(*file, new + lines, label);
+                vec![self.fold(*lines, &label, *expandable, mark)]
+            }
             Row::Code(code) => match self.code_mode(code.file) {
                 Mode::Split => self.split(code, mark),
                 Mode::Inline => self.inline(code, mark),
@@ -197,6 +204,48 @@ impl Look<'_> {
         self.marked(Line::from(spans), mark)
     }
 
+    /// What a folded run is labelled with: the scope the code below it sits
+    /// in, from the parse tree, or git's function context for a language
+    /// with no structure.
+    fn fold_label(&self, file: usize, below: u32, git: &str) -> String {
+        match self.syntax.get(file, Side::New) {
+            Some(parsed) if parsed.structured() => parsed
+                .enclosing(below)
+                .map(|scope| scope.header.clone())
+                .unwrap_or_default(),
+            _ => git.to_owned(),
+        }
+    }
+
+    /// A scope's first line, pinned above the code while it scrolls: its
+    /// number and coloured text across the full width, underlined when
+    /// it's the last pinned line.
+    pub fn sticky(&self, file: usize, side: Side, scope: &Scope, last: bool) -> Line<'static> {
+        let w = self.num_width();
+        let text = self
+            .syntax
+            .line(file, side, scope.start)
+            .unwrap_or_default();
+        let tokens = self
+            .syntax
+            .get(file, side)
+            .map_or(&[][..], |p| p.tokens(scope.start));
+        let pad = self.text_column().saturating_sub(w + 1);
+        let mut spans = vec![Span::styled(
+            format!("{}{:>w$} ", " ".repeat(pad), scope.start),
+            Style::new().fg(Color::DarkGray),
+        )];
+        let width = usize::from(self.width).saturating_sub(self.text_column());
+        let glyphs = glyphs(text, &[], tokens, Style::new(), Style::new());
+        spans.extend(padded(&window(&glyphs, 0, width), width, Style::new()));
+        let line = Line::from(spans);
+        if last {
+            line.patch_style(Style::new().add_modifier(Modifier::UNDERLINED))
+        } else {
+            line
+        }
+    }
+
     fn fold(&self, lines: u32, label: &str, expandable: bool, mark: Mark) -> Line<'static> {
         let dim = Style::new().fg(Color::DarkGray);
         let s = if lines == 1 { "" } else { "s" };
@@ -233,7 +282,13 @@ impl Look<'_> {
         let width = usize::from(self.width).saturating_sub(indent + 2).max(10);
         let bar = Span::styled("▍ ", Style::new().fg(Color::Yellow));
         let text_style = Style::new().fg(Color::Yellow);
-        let mut glyphs = glyphs(&lead, &[], Style::new().fg(Color::DarkGray), Style::new());
+        let mut glyphs = glyphs(
+            &lead,
+            &[],
+            &[],
+            Style::new().fg(Color::DarkGray),
+            Style::new(),
+        );
         for (n, line) in comment.body.lines().enumerate() {
             if n > 0 {
                 glyphs.push(Glyph {
@@ -242,7 +297,13 @@ impl Look<'_> {
                     style: text_style,
                 });
             }
-            glyphs.extend(super::render::glyphs(line, &[], text_style, text_style));
+            glyphs.extend(super::render::glyphs(
+                line,
+                &[],
+                &[],
+                text_style,
+                text_style,
+            ));
         }
         let mut out = Vec::new();
         for chunk in wrap_glyphs(&glyphs, width) {
@@ -256,8 +317,24 @@ impl Look<'_> {
         out
     }
 
-    /// A cell's code as glyphs, with its tint and word marks.
-    fn cell_glyphs(&self, cell: &Cell, marks: &[Range<usize>], mark: Mark) -> Vec<Glyph> {
+    /// A cell's code as glyphs, with its syntax colours, tint and word
+    /// marks. Without tints a changed line keeps git's red or green text,
+    /// so only unchanged lines take syntax colours.
+    fn cell_glyphs(
+        &self,
+        file: usize,
+        side: Side,
+        cell: &Cell,
+        marks: &[Range<usize>],
+        mark: Mark,
+    ) -> Vec<Glyph> {
+        let tokens = if self.theme.has_tints() || cell.kind == Kind::Context {
+            self.syntax
+                .get(file, side)
+                .map_or(&[][..], |p| p.tokens(cell.no))
+        } else {
+            &[]
+        };
         let mut base = self.theme.line(cell.kind);
         if cell.kind == Kind::Context {
             base = base.patch(match mark {
@@ -267,10 +344,11 @@ impl Look<'_> {
             });
         }
         let word = base.patch(self.theme.word(cell.kind));
-        let mut out = glyphs(&cell.text, marks, base, word);
+        let mut out = glyphs(&cell.text, marks, tokens, base, word);
         if cell.no_eol {
             out.extend(glyphs(
                 " ⊘ no newline at end of file",
+                &[],
                 &[],
                 base.fg(Color::DarkGray).italic(),
                 base,
@@ -342,17 +420,19 @@ impl Look<'_> {
     fn split(&self, code: &Code, mark: Mark) -> Vec<Line<'static>> {
         let width = self.text_width(Mode::Split);
         let (old_marks, new_marks) = self.marks(code);
-        let side = |cell: Option<&Cell>, marks: &[Range<usize>]| -> Vec<Vec<Span<'static>>> {
-            match cell {
-                Some(cell) => {
-                    let fill = self.fill(cell, mark);
-                    self.side_lines(&self.cell_glyphs(cell, marks, mark), width, fill)
+        let column =
+            |cell: Option<&Cell>, side: Side, marks: &[Range<usize>]| -> Vec<Vec<Span<'static>>> {
+                match cell {
+                    Some(cell) => {
+                        let fill = self.fill(cell, mark);
+                        let glyphs = self.cell_glyphs(code.file, side, cell, marks, mark);
+                        self.side_lines(&glyphs, width, fill)
+                    }
+                    None => vec![vec![Span::raw(" ".repeat(width))]],
                 }
-                None => vec![vec![Span::raw(" ".repeat(width))]],
-            }
-        };
-        let left = side(code.old.as_ref(), old_marks);
-        let right = side(code.new.as_ref(), new_marks);
+            };
+        let left = column(code.old.as_ref(), Side::Old, old_marks);
+        let right = column(code.new.as_ref(), Side::New, new_marks);
         let height = left.len().max(right.len());
         let blank = vec![Span::raw(" ".repeat(width))];
         (0..height)
@@ -380,9 +460,9 @@ impl Look<'_> {
     fn inline(&self, code: &Code, mark: Mark) -> Vec<Line<'static>> {
         let width = self.text_width(Mode::Inline);
         let (old_marks, new_marks) = self.marks(code);
-        let (cell, marks) = match (&code.old, &code.new) {
-            (Some(old), None) => (old, old_marks),
-            (_, Some(new)) => (new, new_marks),
+        let (cell, side, marks) = match (&code.old, &code.new) {
+            (Some(old), None) => (old, Side::Old, old_marks),
+            (_, Some(new)) => (new, Side::New, new_marks),
             (None, None) => return vec![Line::default()],
         };
         let w = self.num_width();
@@ -391,7 +471,8 @@ impl Look<'_> {
             None => " ".repeat(w + 1),
         };
         let fill = self.fill(cell, mark);
-        let lines = self.side_lines(&self.cell_glyphs(cell, marks, mark), width, fill);
+        let glyphs = self.cell_glyphs(code.file, side, cell, marks, mark);
+        let lines = self.side_lines(&glyphs, width, fill);
         let first = self.gutter(Some(cell), mark, false);
         let number_style = match mark {
             Mark::Cursor => Style::new().bold(),
@@ -436,17 +517,31 @@ impl Look<'_> {
 
 /// `text` as glyphs: tabs to the next stop, control characters made
 /// visible, wide and combining characters counted right. Bytes inside
-/// `marks` get `marked`, the rest `base`.
-fn glyphs(text: &str, marks: &[Range<usize>], base: Style, marked: Style) -> Vec<Glyph> {
+/// `marks` get `marked`, the rest `base`, each with the colour of the
+/// syntax token they're in.
+fn glyphs(
+    text: &str,
+    marks: &[Range<usize>],
+    tokens: &[Token],
+    base: Style,
+    marked: Style,
+) -> Vec<Glyph> {
     let text = text.strip_suffix('\r').unwrap_or(text);
     let mut out: Vec<Glyph> = Vec::with_capacity(text.len());
     let mut column = 0;
+    let mut token = tokens.iter().peekable();
     for (at, c) in text.char_indices() {
-        let style = if marks.iter().any(|r| r.contains(&at)) {
+        let mut style = if marks.iter().any(|r| r.contains(&at)) {
             marked
         } else {
             base
         };
+        while token.next_if(|t| t.end <= at).is_some() {}
+        if let Some(t) = token.peek()
+            && t.start <= at
+        {
+            style = style.fg(t.token.colour());
+        }
         if c == '\t' {
             let spaces = TAB - column % TAB;
             out.push(Glyph {
@@ -629,6 +724,7 @@ mod tests {
             layout: &layout,
             diff: &diff,
             review: &review,
+            syntax: &Syntax::default(),
             theme: Theme::default(),
             width,
             mode,
@@ -690,6 +786,7 @@ mod tests {
             layout: &layout,
             diff: &diff,
             review: &review,
+            syntax: &Syntax::default(),
             theme: Theme::default(),
             width: 60,
             mode: Mode::Split,
@@ -708,11 +805,11 @@ mod tests {
 
     #[test]
     fn glyphs_expand_tabs_and_show_control_characters() {
-        let g = glyphs("\tx\u{1}é\r", &[], Style::new(), Style::new());
+        let g = glyphs("\tx\u{1}é\r", &[], &[], Style::new(), Style::new());
         let shown: String = g.iter().map(|g| g.text.as_str()).collect();
         assert_eq!(shown, "    x␁é");
         assert_eq!(g.iter().map(|g| g.width).sum::<usize>(), 7);
-        let wide = glyphs("日本", &[], Style::new(), Style::new());
+        let wide = glyphs("日本", &[], &[], Style::new(), Style::new());
         assert_eq!(wide.iter().map(|g| g.width).sum::<usize>(), 4);
     }
 }
