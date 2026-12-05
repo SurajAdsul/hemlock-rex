@@ -223,3 +223,12 @@ Accepted 2026-12-05 by Claude (parent review of the scaffold, branch `scaffold`)
 10. `rex.log` is a no-op during config load, so a failed plan is silent. A visible "HemLock: setup problem" action would contradict "register nothing"; `hemlock rex doctor` surfaces it instead.
 
 Open questions settled: `{{clipboard}}` reads the system clipboard (`pbpaste`; wl-paste/xclip/xsel on Linux) because Rex's `clipboard_read` only sees OSC 52 copies. One `rex api call` is ~10 ms; a full `prompts paste` is 0.05–0.07 s, so no socket client is needed.
+
+Accepted 2026-12-05 by Claude (parent review of 0.1.1):
+
+11. A failed paste copies the plain text to the clipboard (`vars.rs` owns the clipboard tools in both directions) and keeps the popup open on a `Failed` screen until a key is pressed. The direct `prompts paste` path copies first, then opens a popup running the hidden `hemlock prompts undelivered <file>`, where the file is a 0600 temp file, so the prompt text stays out of the process list.
+12. Picker library edits are one effect, `Effect::Change(Edit | New | Delete | SetPin | Duplicate)`, each followed by the existing reload. A failed change shows a `Notice` instead of ending the picker.
+13. Keys: `^D` delete (asks first), `^P` pin to the lowest free slot or unpin, `^Y` duplicate to `<id>-copy` and open the editor, PageUp/PageDown, Home/End, `^U` clear, `^W` delete word.
+14. Search covers the body as plain words, not fuzzy (fuzzy matching over a whole body matched almost anything); any title, id or tag match outranks a body-only match.
+15. Known test gap: the form popup that `prompts paste` opens doesn't inherit `HEMLOCK_HOME`, so in e2e it points at the default library location (the test only presses Esc there). No effect for users.
+
