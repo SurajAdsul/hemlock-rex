@@ -344,25 +344,42 @@ pub fn run_comments(args: CommentsArgs) -> Result<()> {
     if reviews.is_empty() {
         println!("No comments yet. In hl diff, c comments on a line.");
     }
-    for review in &reviews {
-        println!("{}", review.key);
+    print!("{}", listing(&reviews));
+    Ok(())
+}
+
+/// `hl comments`' text: each review's key, then its comments under it.
+/// Control characters in keys, paths and bodies are escaped, so a saved
+/// comment can't drive the terminal it's printed to.
+fn listing(reviews: &[comments::Review]) -> String {
+    let mut out = String::new();
+    for review in reviews {
+        out.push_str(&format!("{}\n", printable(&review.key)));
         for comment in &review.comments {
+            let place = printable(&comment.place());
             let mut lines = comment.body.lines();
-            println!(
-                "  {}  {}",
-                comment.place(),
-                lines.next().unwrap_or_default()
-            );
+            let first = printable(lines.next().unwrap_or_default());
+            out.push_str(&format!("  {place}  {first}\n"));
             for more in lines {
-                println!(
-                    "  {:width$}  {more}",
-                    "",
-                    width = comment.place().chars().count()
-                );
+                let width = place.chars().count();
+                out.push_str(&format!("  {:width$}  {}\n", "", printable(more)));
             }
         }
     }
-    Ok(())
+    out
+}
+
+/// `text` with control characters other than tab escaped, as `\u{1b}`.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() && c != '\t' {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -523,6 +540,25 @@ mod tests {
         assert_eq!(
             ended.recv_timeout(Duration::from_secs(5)),
             Err(RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn the_comment_listing_escapes_control_characters() {
+        let mut review = comments::Review {
+            key: "/r/.git range a\x1b]0;title\x07..b".into(),
+            ..Default::default()
+        };
+        let at = "2026-12-06T10:00:00Z".parse().unwrap();
+        let target = comments::Target::File {
+            file: "evil\x1b[2J.rs".into(),
+        };
+        review.add(target, "first\x1b[31m\tred\nsecond\r".into(), at);
+        assert_eq!(
+            listing(&[review]),
+            "/r/.git range a\\u{1b}]0;title\\u{7}..b\n\
+             \x20 evil\\u{1b}[2J.rs  first\\u{1b}[31m\tred\n\
+             \x20                   second\\r\n"
         );
     }
 
