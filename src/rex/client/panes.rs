@@ -1,11 +1,6 @@
 //! Finding panes and what runs in them: sessions, blocks, processes and
 //! the status programs report. Each reply is parsed here into types.
 
-#![expect(
-    dead_code,
-    reason = "agent routing (phase 2) and pane placement use the rest of this API"
-)]
-
 use super::Rex;
 use crate::rex::ids::{BlockId, SessionId, WindowId};
 use anyhow::{Context, Result, bail};
@@ -27,6 +22,10 @@ pub struct Process {
     /// Symlinks resolved.
     pub path: Option<PathBuf>,
     /// The path it was started through, before symlinks were resolved.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "parsed from Rex's reply; nothing reads it yet")
+    )]
     pub invoked_path: Option<PathBuf>,
 }
 
@@ -35,6 +34,10 @@ pub struct Processes {
     /// The shell at its prompt, or the command it runs.
     pub foreground: Option<Process>,
     /// The process the terminal started; `login` for a macOS login shell.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "parsed from Rex's reply; nothing reads it yet")
+    )]
     pub child: Option<Process>,
     /// From the foreground's parent out to `child`, nearest first. Empty
     /// when the foreground is the child.
@@ -159,6 +162,7 @@ impl TryFrom<StatusRecord> for ProgramStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Split {
     Right,
+    #[expect(dead_code, reason = "nothing opens a pane below yet")]
     Below,
 }
 
@@ -166,6 +170,10 @@ pub enum Split {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SessionView {
     #[serde(rename = "active_window_id")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "parsed from Rex's reply; nothing reads it yet")
+    )]
     pub active_window: Option<WindowId>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub windows: Vec<WindowFocus>,
@@ -176,6 +184,10 @@ pub struct WindowFocus {
     #[serde(rename = "window_id")]
     pub window: WindowId,
     #[serde(rename = "focused_block_id")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "parsed from Rex's reply; nothing reads it yet")
+    )]
     pub focused: Option<BlockId>,
 }
 
