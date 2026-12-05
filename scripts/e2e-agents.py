@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Drives agent routing end to end in throwaway Rex sessions, with fake agents.
 
-A fake agent is a small Python program that reports a status to Rex with OSC
-7501 (app=claude-code or app=codex; idle, or blocked with kind=permission,
-read from a state file it watches; "exit" quits it) and logs every byte it
-reads on stdin. No
-real agent runs: the `claude` that `hl` starts is a fake on a temp PATH.
+A fake agent is a small Python program, saved as `claude` or `codex` so its
+process names the CLI as a real one's does, that reports a status to Rex
+with OSC 7501 (app=claude-code or app=codex; idle, or blocked with
+kind=permission, read from a state file it watches; "exit" quits it) and
+logs every byte it reads on stdin. No real agent runs: the `claude` that
+`hl` starts is a fake on a temp PATH.
 
 Session 1 (hemlock-e2e-agents): tab 1 holds the origin pane in repo A and a
 codex agent in repo B; tab 2 holds a claude agent in repo A. Session 2
@@ -31,7 +32,7 @@ HOME = os.path.join(TMP, "h")
 FAKEBIN = os.path.join(TMP, "bin")
 HLBIN = os.path.join(TMP, "hl-bin")
 AGENTS = os.path.join(TMP, "agents")
-FAKE_AGENT = os.path.join(AGENTS, "fake_agent.py")
+FAKE = {"claude-code": os.path.join(AGENTS, "claude"), "codex": os.path.join(AGENTS, "codex")}
 CLIPBOARD = os.path.join(TMP, "clipboard")
 STARTED_ARGV = os.path.join(TMP, "started-claude.argv")
 REPO = {name: os.path.join(TMP, f"repo{name}") for name in "ABC"}
@@ -43,8 +44,10 @@ PASTE_START, PASTE_END = b"\x1b[200~", b"\x1b[201~"
 failures = []
 
 FAKE_AGENT_SOURCE = r'''
-import os, select, sys, termios, tty
+import os, select, subprocess, sys, termios, tty
 app, state_file, log = sys.argv[1:4]
+if sys.argv[4:] == ["leave-child"]:
+    subprocess.Popen(["sleep", "600"])  # outlives the agent, in its job
 os.write(1, f"fake {app} ready\r\n".encode())
 os.write(1, b"\x1b[?2004h")
 saved = termios.tcgetattr(0)
@@ -74,7 +77,7 @@ FAKE_CLAUDE_SOURCE = f'''#!/usr/bin/env python3
 import json, os, sys
 with open({STARTED_ARGV!r}, "w") as f:
     json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd()}}, f)
-os.execv(sys.executable, [sys.executable, {FAKE_AGENT!r}, "claude-code",
+os.execv(sys.executable, [sys.executable, {FAKE["claude-code"]!r}, "claude-code",
          {os.path.join(AGENTS, "started.state")!r}, {os.path.join(AGENTS, "started.log")!r}])
 '''
 
@@ -88,8 +91,9 @@ def executable(path, body):
 def setup():
     for d in (HOME, FAKEBIN, HLBIN, AGENTS, *REPO.values()):
         os.makedirs(d)
-    with open(FAKE_AGENT, "w") as f:
-        f.write(FAKE_AGENT_SOURCE)
+    for path in FAKE.values():
+        with open(path, "w") as f:
+            f.write(FAKE_AGENT_SOURCE)
     executable(os.path.join(FAKEBIN, "pbcopy"), f"#!/bin/sh\ncat > '{CLIPBOARD}'\n")
     executable(os.path.join(FAKEBIN, "claude"), FAKE_CLAUDE_SOURCE)
     os.symlink(BIN, os.path.join(HLBIN, "hl"))
@@ -138,7 +142,13 @@ class Agent:
 
     def layout(self):
         return {"block": {"flavor": SHELL, "label": self.name, "options": {
-            "cwd": self.repo, "command": [sys.executable, FAKE_AGENT, self.app, self.state, self.log]}}}
+            "cwd": self.repo, "command": self.argv()}}}
+
+    def argv(self, *extra):
+        return [sys.executable, FAKE[self.app], self.app, self.state, self.log, *extra]
+
+    def command(self, *extra):
+        return " ".join(self.argv(*extra))
 
     def set(self, state):
         with open(self.state, "w") as f:
@@ -352,7 +362,7 @@ def agent_quits(session, origin, a, b):
           shell.returncode == 1 and "runs no agent" in shell.stderr and screen(session, x.block) == shown
           and not os.path.exists(pwned), (shell.returncode, shell.stderr, screen(session, x.block)[-300:]))
 
-    write(session, x.block, f"{sys.executable} {FAKE_AGENT} claude-code {x.state} {x.log}\r")
+    write(session, x.block, x.command() + "\r")
     check("…the agent started in that shell reports its status", x.wait_reported(session, "idle"))
     write(session, origin, f"printf 'z' | HEMLOCK_AGENT_PANE={x.block} hl ask --title quit.rs\r")
     opened = wait_for(lambda: "(pinned)" in screen(session, origin), 10)
@@ -372,35 +382,64 @@ def agent_quits(session, origin, a, b):
     wait_for(lambda: screen(session, origin).rstrip().endswith("e2e%"), 5)
 
 
+LAUNCHER = r'''
+import subprocess, sys
+subprocess.call(sys.argv[2:])
+print("py> ", end="", flush=True)
+with open(sys.argv[1], "ab", buffering=0) as log:
+    for line in sys.stdin.buffer:
+        log.write(line)
+'''
+
+
 def wrapper_quits(session, origin, a, b):
-    """An agent started by a wrapper script reports its status from inside
-    the wrapper's job, so Rex records the wrapper shell as its owner. While
-    the agent runs it gets the text; once it quits and the wrapper `exec`s a
-    shell in the same pid, nothing is typed into that shell. Covers a shell
-    of another name (sh is bash on macOS, then zsh) and of the same name."""
+    """An agent a wrapper started runs inside the wrapper's job, and Rex
+    records the job's leader, the wrapper, as its status owner. While the
+    agent runs it gets the text. Once it quits, the job goes on to something
+    else under the same leader, and nothing is typed into it: a shell the
+    wrapper `exec`s (sh is bash on macOS, then zsh; bash, then bash), a bash
+    with a child the agent left in the job, a program that forwards keys to
+    a shell on another terminal (as ssh, tmux attach or docker exec do), and
+    a wrapper that isn't a shell and reads lines itself (as a REPL does)."""
     pwned = os.path.join(TMP, "pwned")
-    for name, then in [("sh-zsh", "exec /bin/zsh -f -i"), ("bash-bash", "exec /bin/bash --norc --noprofile -i")]:
-        w = Agent(f"w-{name}", "claude-code", REPO["A"])
+    pty_zsh = f"{sys.executable} -c \"import pty; pty.spawn([\\\"/bin/zsh\\\", \\\"-f\\\", \\\"-i\\\"])\""
+    launcher = os.path.join(TMP, "launcher.py")
+    with open(launcher, "w") as f:
+        f.write(LAUNCHER)
+    cases = [
+        ("an sh wrapper", "exec zsh", lambda w: f"sh -c '{w.command()}; exec /bin/zsh -f -i'"),
+        ("a bash wrapper", "exec bash",
+         lambda w: f"bash -c '{w.command()}; exec /bin/bash --norc --noprofile -i'"),
+        ("a bash wrapper", "exec bash, with a child the agent left in the job",
+         lambda w: f"bash -c '{w.command('leave-child')}; exec /bin/bash --norc --noprofile -i'"),
+        ("a bash wrapper", "run a program that forwards keys to a shell",
+         lambda w: f"bash -c '{w.command()}; {pty_zsh}'"),
+        ("a Python launcher", "read lines itself",
+         lambda w: f"{sys.executable} {launcher} {w.log}.after {w.command()}"),
+    ]
+    for i, (wrapper, then, command) in enumerate(cases):
+        w = Agent(f"w{i}", "claude-code", REPO["A"])
         w.block = split_right(session, origin, zsh_layout(w.name, REPO["A"]))
         wait_for(lambda: screen(session, w.block).rstrip().endswith("e2e%"), 5)
-        shell = name.split("-")[0]
-        write(session, w.block, f"{shell} -c '{sys.executable} {FAKE_AGENT} claude-code {w.state} {w.log}; {then}'\r")
+        write(session, w.block, command(w) + "\r")
         w.wait_reported(session, "idle")
         live = hl(["send", "--yes", "--title", "t"], origin, stdin="Wrapped?\n",
                   extra={"HEMLOCK_AGENT_PANE": w.block})
-        check(f"an agent run by a {shell} wrapper gets a pinned send while it runs",
+        check(f"an agent run by {wrapper} gets a pinned send while it runs",
               live.returncode == 0 and wait_for(lambda: b"Wrapped?" in w.read() and w.read().endswith(PASTE_END + b"\r")),
               (live.returncode, live.stdout, live.stderr, w.read()))
         w.set("exit")
-        back = wait_for(lambda: screen(session, w.block).rstrip().endswith(("%", "$")), 5)
+        back = wait_for(lambda: screen(session, w.block).rstrip().endswith(("%", "$", "py>")), 5)
         shown = screen(session, w.block)
         stale = hl(["send", "--yes", "--title", "t"], origin, stdin=f"touch {pwned}\n",
                    extra={"HEMLOCK_AGENT_PANE": w.block})
         time.sleep(0.5)
-        check(f"…once it quits and the wrapper becomes {then.split()[1]}, a pinned send is refused, nothing typed",
+        after = w.log + ".after"
+        read_after = open(after, "rb").read() if os.path.exists(after) else b""
+        check(f"…once it quits and the wrapper goes on to {then}, a pinned send is refused, nothing typed",
               bool(back) and stale.returncode == 1 and "runs no agent" in stale.stderr
-              and not os.path.exists(pwned) and screen(session, w.block) == shown,
-              (bool(back), stale.returncode, stale.stdout, stale.stderr, screen(session, w.block)[-300:]))
+              and not os.path.exists(pwned) and screen(session, w.block) == shown and read_after == b"",
+              (bool(back), stale.returncode, stale.stdout, stale.stderr, screen(session, w.block)[-300:], read_after))
     check("…and no other agent received it", b"touch" not in a.read() + b.read())
 
 

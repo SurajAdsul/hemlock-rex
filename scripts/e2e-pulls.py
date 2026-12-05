@@ -362,26 +362,70 @@ with open(log, "ab", buffering=0) as out:
 """
 
 
-def script_children(session):
-    """A shell a script runs reads keys the way a prompt does when its line
-    editor or a child in raw mode has the terminal: `read -e`, or an agent a
-    wrapper started without exec. Both are busy; the pane's own zsh isn't."""
-    answer = os.path.join(TMP, "answer-read-e")
-    agent = os.path.join(TMP, "raw_agent.py")
-    log = os.path.join(TMP, "raw_agent.log")
-    with open(agent, "w") as f:
-        f.write(RAW_AGENT)
-    cases = [
-        ("bash -c 'read -e', a script's line editor,",
-         f"bash -c 'read -e -p \"deploy to? \" x; echo \"$x\" > {answer}; sleep 600'\r", "deploy to?",
-         lambda: not os.path.exists(answer)),
-        ("an agent a wrapper runs without exec,",
-         f"sh -c '{sys.executable} {agent} {log}; true'\r", "agent ready",
-         lambda: not os.path.exists(log) or open(log, "rb").read() == b""),
-    ]
-    for name, command, ready, untouched in cases:
+PICKER = r"""
+import os, sys, tty
+sys.stderr.write("picker> ")
+sys.stderr.flush()
+tty.setraw(0)
+with open(sys.argv[1], "ab", buffering=0) as out:
+    out.write(os.read(0, 65536))
+print("picked")
+"""
+
+
+def command_pane(session, argv):
+    """A pane whose command Rex starts with no shell of the user's around it."""
+    return rex("session.new_window", {"session_id": session, "layout": {"block": {
+        "flavor": SHELL, "label": "command", "options": {"cwd": REPO, "command": argv}}}})["block_ids"][0]
+
+
+def typed_into_zsh(command):
+    def pane(session):
         pane = zsh_pane(session)
         write(session, pane, command)
+        return pane
+    return pane
+
+
+def script_children(session):
+    """A shell reads keys the way a prompt does while its line editor, or a
+    child in raw mode, has the terminal: a script's `read -e`, an agent a
+    wrapper started without exec, a picker the pane's own zsh runs in a
+    command substitution (as fzf's key bindings do). Typed at zsh's prompt
+    or run as the pane's own command, all are busy; the pane's own zsh at
+    its prompt isn't."""
+    answer = os.path.join(TMP, "answer-read-e")
+    agent = os.path.join(TMP, "raw_agent.py")
+    log = os.path.join(TMP, "raw_agent")
+    picker = os.path.join(TMP, "picker.py")
+    picked = os.path.join(TMP, "picker.log")
+    for path, body in ((agent, RAW_AGENT), (picker, PICKER)):
+        with open(path, "w") as f:
+            f.write(body)
+    read_e = f'read -e -p "deploy to? " x; echo "$x" > {answer}; sleep 600'
+    no_answer = lambda: not os.path.exists(answer)
+
+    def agent_read_nothing(log):
+        return lambda: not os.path.exists(log) or open(log, "rb").read() == b""
+    cases = [
+        ("bash -c 'read -e' typed at zsh's prompt", typed_into_zsh(f"bash -c '{read_e}'\r"), "deploy to?",
+         no_answer),
+        ("an agent a wrapper typed at zsh's prompt runs without exec", typed_into_zsh(
+            f"sh -c '{sys.executable} {agent} {log}.typed; true'\r"), "agent ready",
+         agent_read_nothing(f"{log}.typed")),
+        ("a pane whose command is bash -c 'read -e'",
+         lambda s: command_pane(s, ["/bin/bash", "-c", read_e]), "deploy to?", no_answer),
+        ("a pane whose command is a wrapper running an agent without exec",
+         lambda s: command_pane(s, ["/bin/bash", "-c", f"{sys.executable} {agent} {log}.command; true"]),
+         "agent ready", agent_read_nothing(f"{log}.command")),
+        ("a picker the pane's own zsh runs in $(…)", typed_into_zsh(
+            f"x=$({sys.executable} {picker} {picked}); echo $x\r"), "picker>",
+         lambda: not os.path.exists(picked)),
+    ]
+    for name, make, ready, untouched in cases:
+        if os.path.exists(answer):
+            os.remove(answer)
+        pane = make(session)
         shown = wait_for(session, pane, lambda s: ready in s, timeout=5)
         before = labelled(session)
         result = place(session, pane)
