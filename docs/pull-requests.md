@@ -20,7 +20,7 @@ Goal: an ideal pull request workflow inside Rex that any developer can use, fill
 
 ## Decisions
 
-0. **Parity scope (2026-12-05).** HemLock aims to replace leaf for **pull requests, issues and code review**: leaf's diff review (working tree, staged, branch, a revision or range, a patch, file by file with comments) and plan review for agents. The PR Code tab and the standalone diff review share one diff viewer. leaf's browser, simulators, document reader and voices, and whiteboard stay out of scope for now; each is a separate roadmap decision later.
+0. **Parity scope (2026-12-05, narrowed the same day).** HemLock aims to replace leaf for **pull requests, issues and diff review**: browsing and acting on PRs and issues, and reading changes (working tree, staged, branch, a revision or range, a patch, a PR) in one diff viewer that the PR Code tab shares. Out of scope for now: leaf's agent review loop (`leaf review --wait` with its approve / approve with notes / request changes verdict), plan review (`leaf plan`), and leaf's browser, simulators, document reader and voices, and whiteboard.
 
 1. **Scope (2026-12-05).** Default to the **repo view**: the open PRs of the repo the current pane is in. One key toggles to the **queue view**, your PRs across repos (authored, review requested, reviewed, assigned). The default view is configurable in `config.toml` (for example `[pulls] default_view = "repo" | "queue"`). Outside a git repo, the queue view is shown whatever the setting.
 
@@ -42,9 +42,10 @@ Goal: an ideal pull request workflow inside Rex that any developer can use, fill
 
    How leaf does it (from `~/.config/rex/plugins/leaf/init.lua`): the palette action runs `leaf rex place <pane> <label> -- pr`, which types the command at an idle prompt, replaces a leaf view in place, or splits right when the pane is busy. Popups are used only for small pickers.
 
+7. **Diff review (2026-12-05).** The diff viewer is for reading and discussing changes, not an agent sign-off step. It keeps leaf's viewing and navigation (side-by-side and inline layouts, folded unchanged runs with the enclosing function, file list, outline, viewed marks, wrap and sideways scroll) and its **comments**: line and selection comments, file notes and a whole-change note, persisted across runs, listable as JSON for tools, and postable to GitHub on a PR. It adds **ask the agent**: select a line or range, press a key (⇧⌘A in Rex, `@` in the viewer), type a question, and HemLock pastes the code with its file, lines and source (PR, branch, working tree) plus the question into a **running agent pane**, chosen as in roadmap item 8 (choose agent pane). No verdict dialog, no `--wait` hand-off.
+
 ## Open questions
 
-7. Inspect leaf's diff review (`leaf diff`, review staged / branch / changes, comments) and plan review (`leaf plan`, agent hooks) the way `leaf pr` was inspected, before designing them.
 8. Shortcuts: which keys open PRs/issues and diff review (leaf binds none by default).
 9. Start work: where worktrees go and how they're named; which agent runs there; cleaning up when the PR merges.
 10. Send to agent: the prompt templates for review comments and failing checks; whether they live in the prompt library.
