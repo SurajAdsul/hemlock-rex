@@ -79,9 +79,18 @@ pub struct ProgramStatus {
     pub state: ProgramState,
     pub updated_at: jiff::Timestamp,
     pub msg: Option<String>,
-    /// The process that reported it. Rex keeps a status after its program
-    /// exits, so it's current only while this pid runs in the pane.
-    pub owner: Option<u32>,
+    /// The terminal's foreground process when the report arrived: the
+    /// leader of the reporter's job, which is a wrapper shell when a script
+    /// started the agent. Rex keeps a status after its program exits.
+    pub owner: Option<Owner>,
+}
+
+/// A process as a status record names it. Compare the name as well as the
+/// pid: the system reuses pids, and `exec` keeps one under a new name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owner {
+    pub pid: u32,
+    pub name: String,
 }
 
 /// The states Rex keeps for a program (OSC 7501).
@@ -135,12 +144,13 @@ struct StatusRecord {
     effective_app: Option<String>,
     msg: Option<String>,
     updated_at: String,
-    owner: Option<Owner>,
+    owner: Option<RawOwner>,
 }
 
 #[derive(Deserialize)]
-struct Owner {
+struct RawOwner {
     pid: Option<u32>,
+    name: Option<String>,
 }
 
 impl TryFrom<StatusRecord> for ProgramStatus {
@@ -155,7 +165,12 @@ impl TryFrom<StatusRecord> for ProgramStatus {
                 .parse()
                 .with_context(|| format!("reading the status time {:?}", r.updated_at))?,
             msg: r.msg,
-            owner: r.owner.and_then(|o| o.pid),
+            owner: r.owner.and_then(|o| {
+                Some(Owner {
+                    pid: o.pid?,
+                    name: o.name?,
+                })
+            }),
         })
     }
 }
@@ -376,7 +391,13 @@ mod tests {
             "2026-12-05T17:40:30.499755Z".parse().unwrap()
         );
         assert_eq!(status.msg, None);
-        assert_eq!(status.owner, Some(38122));
+        assert_eq!(
+            status.owner,
+            Some(Owner {
+                pid: 38122,
+                name: "2.1.337".into()
+            })
+        );
     }
 
     #[test]
