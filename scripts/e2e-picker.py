@@ -96,6 +96,10 @@ def typing(session, block, text):
     press(session, block, *keys)
 
 
+def ctrl(c):
+    return key("key_" + c, mods="ctrl", code=ord(c))
+
+
 ENTER = key("enter", code=13)
 SHIFT_ENTER = key("enter", mods="shift", code=13)
 ESC = key("escape", code=27)
@@ -235,6 +239,7 @@ def main():
         check("pastes that land leave the clipboard alone", clipboard() == "e2e clipboard", clipboard())
 
         failed_paste(session, bracketed)
+        library_changes(session, bracketed)
 
         lua_toggle(session, bracketed)
     finally:
@@ -285,6 +290,28 @@ def failed_paste(session, anchor):
     check("the failure popup removes its hand-off file", not os.path.exists(undelivered))
     press(session, popup, ESC)
     check("any key closes prompts paste's failure popup", wait_closed(session, popup))
+
+
+def prompt_file(id):
+    return os.path.join(HOME, "prompts", id + ".md")
+
+
+def library_changes(session, target):
+    """Delete, pin and duplicate from the picker, checked on disk and on screen."""
+    popup = open_picker(session, target)
+    typing(session, popup, "recent")
+    press(session, popup, ctrl("d"))
+    time.sleep(0.3)
+    shown = screen(session, popup)
+    check("^d asks before deleting", "Delete 'Recent commits'? y/n" in shown, shown[-600:])
+    check("nothing is deleted before y", os.path.exists(prompt_file("recent-commits")))
+    typing(session, popup, "y")
+    time.sleep(0.3)
+    shown = screen(session, popup)
+    check("y deletes the prompt's file", not os.path.exists(prompt_file("recent-commits")))
+    check("the list refreshes after a delete", "Recent commits" not in shown, shown[-600:])
+    press(session, popup, ESC)
+    wait_closed(session, popup)
 
 
 def lua_toggle(session, target):

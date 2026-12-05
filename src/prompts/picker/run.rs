@@ -140,8 +140,15 @@ fn event_loop(
                 Some(failed) => screen = failed,
             },
             Effect::Change(change) => {
-                apply(terminal, session, change)?;
+                let applied = apply(terminal, session, change);
                 session.reload()?;
+                if let Err(err) = applied {
+                    let message = format!("{err:#}");
+                    screen = Screen::Notice {
+                        message,
+                        back: Box::new(screen),
+                    };
+                }
             }
         }
         // Redraws on every terminal event, a resize included.
@@ -165,6 +172,7 @@ fn apply(terminal: &mut DefaultTerminal, session: &Session, change: Change) -> R
         Change::New => suspended(terminal, || {
             open_in_editor(&store::create(&session.dirs, None)?)
         }),
+        Change::Delete(id) => store::remove(&session.dirs, &id),
     }
 }
 
@@ -219,6 +227,7 @@ fn translate(ev: event::Event) -> Option<Event> {
         KeyCode::Char('s') if ctrl => Event::SubmitEnter,
         KeyCode::Char('e') if ctrl => Event::Edit,
         KeyCode::Char('n') if ctrl => Event::New,
+        KeyCode::Char('d') if ctrl => Event::Delete,
         KeyCode::Char('c') if ctrl => Event::Esc,
         KeyCode::Char(c) if !ctrl && !alt => Event::Char(c),
         KeyCode::Esc => Event::Esc,

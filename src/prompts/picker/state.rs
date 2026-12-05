@@ -21,6 +21,16 @@ pub enum Screen {
     Confirm(Paste),
     /// The pane didn't take the paste; says where the text went.
     Failed(Undelivered),
+    /// Asks before deleting a prompt's file.
+    ConfirmDelete {
+        prompt: PromptId,
+        back: Browse,
+    },
+    /// A one-line message over another screen; any key dismisses it.
+    Notice {
+        message: String,
+        back: Box<Screen>,
+    },
 }
 
 /// The list: what's typed in the search box and which row is selected.
@@ -53,6 +63,7 @@ pub enum Event {
     Esc,
     Edit,
     New,
+    Delete,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +81,7 @@ pub enum Change {
     Edit(PromptId),
     /// Write a new prompt in `$EDITOR`.
     New,
+    Delete(PromptId),
 }
 
 /// What the picker reads but never changes.
@@ -108,13 +120,21 @@ pub fn update(screen: Screen, ev: Event, cx: &Context) -> (Screen, Effect) {
             _ => (Screen::Confirm(paste), Effect::None),
         },
         Screen::Failed(failed) => (Screen::Failed(failed), Effect::Quit),
+        Screen::ConfirmDelete { prompt, back } => match ev {
+            Event::Char('y') => (Screen::Browse(back), Effect::Change(Change::Delete(prompt))),
+            Event::Char('n') | Event::Esc => (Screen::Browse(back), Effect::None),
+            _ => (Screen::ConfirmDelete { prompt, back }, Effect::None),
+        },
+        Screen::Notice { back, .. } => (*back, Effect::None),
     }
 }
 
 fn browse(mut state: Browse, ev: Event, cx: &Context) -> (Screen, Effect) {
     let shown = visible(&state.query, cx);
     let last = shown.len().saturating_sub(1);
-    let current = shown.get(state.selected.min(last)).copied();
+    // The list can shrink under the selection, as when a prompt is deleted.
+    state.selected = state.selected.min(last);
+    let current = shown.get(state.selected).copied();
     let effect = match (ev, current) {
         (Event::Char(c @ '1'..='9'), _) if state.query.is_empty() => {
             let slot = c.to_digit(10).and_then(|d| u8::try_from(d).ok());
@@ -145,8 +165,18 @@ fn browse(mut state: Browse, ev: Event, cx: &Context) -> (Screen, Effect) {
         (Event::SubmitEnter, Some(prompt)) => return choose(prompt, true, cx),
         (Event::Edit, Some(prompt)) => Effect::Change(Change::Edit(prompt.id.clone())),
         (Event::New, _) => Effect::Change(Change::New),
+        (Event::Delete, Some(prompt)) => {
+            let prompt = prompt.id.clone();
+            return (
+                Screen::ConfirmDelete {
+                    prompt,
+                    back: state,
+                },
+                Effect::None,
+            );
+        }
         (Event::Esc, _) => Effect::Quit,
-        (Event::Enter | Event::SubmitEnter | Event::Edit, None) => Effect::None,
+        (Event::Enter | Event::SubmitEnter | Event::Edit | Event::Delete, None) => Effect::None,
     };
     (Screen::Browse(state), effect)
 }
@@ -175,7 +205,7 @@ fn fill(
         Event::Enter => return finish(prompt, &fields, submit, cx),
         Event::SubmitEnter => return finish(prompt, &fields, true, cx),
         Event::Esc => return (Screen::browse(), Effect::None),
-        Event::Edit | Event::New => {}
+        Event::Edit | Event::New | Event::Delete => {}
     }
     (
         Screen::Fill {
@@ -285,7 +315,8 @@ mod tests {
             }
         }
 
-        /// Feeds events in order and returns the last effect.
+        /// Feeds events in order and returns the last effect. Carries out
+        /// deletes on the in-memory library, as the loop does on disk.
         fn press(&mut self, events: &[Event]) -> Effect {
             let mut effect = Effect::None;
             for ev in events {
@@ -296,8 +327,31 @@ mod tests {
                     now: 0,
                 };
                 (self.screen, effect) = update(self.screen.clone(), *ev, &cx);
+                if let Effect::Change(Change::Delete(id)) = &effect {
+                    self.lib.prompts.retain(|p| &p.id != id);
+                }
             }
             effect
+        }
+
+        fn ids(&self) -> Vec<&str> {
+            self.lib.prompts.iter().map(|p| p.id.as_str()).collect()
+        }
+
+        fn selected_id(&self) -> Option<String> {
+            let Screen::Browse(state) = &self.screen else {
+                return None;
+            };
+            let cx = Context {
+                lib: &self.lib,
+                target: &self.target,
+                builtins: &self.builtins,
+                now: 0,
+            };
+            let shown = visible(&state.query, &cx);
+            shown
+                .get(state.selected.min(shown.len().saturating_sub(1)))
+                .map(|p| p.id.to_string())
         }
 
         fn typing(&mut self, text: &str) -> Effect {
@@ -471,6 +525,60 @@ mod tests {
             Effect::Change(Change::Edit("review".parse().unwrap()))
         );
         assert_eq!(p.press(&[Event::New]), Effect::Change(Change::New));
+    }
+
+    #[test]
+    fn delete_asks_first_and_n_keeps_the_prompt() {
+        let mut p = Picker::new(true);
+        assert_eq!(p.press(&[Event::Delete]), Effect::None);
+        assert_eq!(
+            p.screen,
+            Screen::ConfirmDelete {
+                prompt: "review".parse().unwrap(),
+                back: Browse::default()
+            }
+        );
+        assert_eq!(p.typing("x"), Effect::None, "other keys wait for y or n");
+        assert_eq!(p.typing("n"), Effect::None);
+        assert_eq!(p.screen, Screen::browse());
+        p.press(&[Event::Delete, Event::Esc]);
+        assert_eq!(p.ids(), ["review", "fix", "ls"]);
+    }
+
+    #[test]
+    fn deleting_keeps_the_selection_on_a_neighbour() {
+        // Unsearched, the list reads: review (pinned), fix, ls.
+        let mut p = Picker::new(true);
+        p.press(&[Event::Down]);
+        assert_eq!(p.selected_id().as_deref(), Some("fix"));
+        assert_eq!(
+            p.press(&[Event::Delete, Event::Char('y')]),
+            Effect::Change(Change::Delete("fix".parse().unwrap()))
+        );
+        assert_eq!(p.ids(), ["review", "ls"]);
+        assert_eq!(p.selected_id().as_deref(), Some("ls"), "the next row");
+
+        p.press(&[Event::Delete, Event::Char('y')]);
+        assert_eq!(
+            p.selected_id().as_deref(),
+            Some("review"),
+            "the new last row"
+        );
+        p.press(&[Event::Up]);
+        assert_eq!(p.selected_id().as_deref(), Some("review"));
+    }
+
+    #[test]
+    fn any_key_dismisses_a_notice() {
+        let mut p = Picker::new(true);
+        p.press(&[Event::Down]);
+        let under = p.screen.clone();
+        p.screen = Screen::Notice {
+            message: "couldn't remove it".into(),
+            back: Box::new(under.clone()),
+        };
+        assert_eq!(p.press(&[Event::Enter]), Effect::None, "the key is used up");
+        assert_eq!(p.screen, under);
     }
 
     #[test]

@@ -23,6 +23,11 @@ fn frame_areas(area: Rect) -> [Rect; 3] {
 pub fn draw(frame: &mut Frame, screen: &Screen, cx: &Context, warning: Option<&str>) {
     let [header, body, footer] = frame_areas(frame.area());
     frame.render_widget(header_line(cx), header);
+    draw_body(frame, body, screen, cx);
+    frame.render_widget(footer_line(screen, warning), footer);
+}
+
+fn draw_body(frame: &mut Frame, body: Rect, screen: &Screen, cx: &Context) {
     match screen {
         Screen::Browse(state) => browse(frame, body, &state.query, state.selected, cx),
         Screen::Fill {
@@ -37,8 +42,22 @@ pub fn draw(frame: &mut Frame, screen: &Screen, cx: &Context, warning: Option<&s
         }
         Screen::Confirm(paste) => confirm(frame, body, &paste.keys),
         Screen::Failed(undelivered) => failed(frame, body, undelivered),
+        Screen::ConfirmDelete { prompt, .. } => {
+            let title = cx.lib.get(prompt).map_or(prompt.as_str(), |p| &p.title);
+            frame.render_widget(
+                Paragraph::new(Line::from(format!("Delete '{title}'? y/n")).bold())
+                    .wrap(Wrap { trim: false })
+                    .block(Block::bordered()),
+                body,
+            );
+        }
+        Screen::Notice { back, .. } => draw_body(frame, body, back, cx),
     }
-    let help = match (warning, screen) {
+}
+
+fn footer_line(screen: &Screen, warning: Option<&str>) -> Line<'static> {
+    match (warning, screen) {
+        (_, Screen::Notice { message, .. }) => Line::from(message.clone()).fg(Color::Yellow),
         (Some(w), _) => Line::from(w.to_owned()).fg(Color::Yellow),
         (None, Screen::Browse(_)) => {
             hint("enter paste · ⇧enter/^s paste+submit · 1-9 pinned · ^e edit · ^n new · esc quit")
@@ -48,8 +67,8 @@ pub fn draw(frame: &mut Frame, screen: &Screen, cx: &Context, warning: Option<&s
         }
         (None, Screen::Confirm(_)) => hint("y/enter paste anyway · n/esc back"),
         (None, Screen::Failed(_)) => hint("any key closes"),
-    };
-    frame.render_widget(help, footer);
+        (None, Screen::ConfirmDelete { .. }) => hint("y delete · n/esc keep"),
+    }
 }
 
 /// The failure screen on its own, for the popup `hemlock prompts paste`
