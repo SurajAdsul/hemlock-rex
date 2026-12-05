@@ -11,6 +11,7 @@ pub mod vars;
 use crate::features::{ActionSpec, Feature};
 use crate::paths::{Dirs, invoked_binary};
 use crate::rex::client::Rex;
+use crate::rex::doctor::{Check, Facts, Outcome, shell_quote};
 use crate::rex::ids::{BlockId, SessionId};
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
@@ -37,7 +38,60 @@ pub const FEATURE: Feature = Feature {
             default_key: None,
         },
     ],
+    checks: &[Check {
+        name: "prompts-library",
+        run: check_library,
+    }],
 };
+
+/// The library can be read and every prompt file in it parses. A file that
+/// doesn't parse only warns: the picker skips it and shows the rest.
+fn check_library(facts: &Facts) -> Outcome {
+    let dir = &facts.dirs.prompts;
+    if !dir.exists() {
+        return Outcome::Pass(format!(
+            "{} doesn't exist yet; the picker adds three example prompts on first use",
+            dir.display()
+        ));
+    }
+    let files = match store::read_all(dir) {
+        Ok(files) => files,
+        Err(e) => {
+            return Outcome::Fail {
+                found: format!("{e:#}"),
+                fix: format!("chmod u+rwx {}", shell_quote(&dir.to_string_lossy())),
+            };
+        }
+    };
+    let broken: Vec<_> = files
+        .iter()
+        .filter_map(|(path, loaded)| loaded.as_ref().err().map(|e| (path, e)))
+        .collect();
+    if broken.is_empty() {
+        return Outcome::Pass(format!(
+            "{}: {} prompts, all parse",
+            dir.display(),
+            files.len()
+        ));
+    }
+    let listed: Vec<String> = broken
+        .iter()
+        .map(|(path, e)| format!("{}: {e:#}", path.display()))
+        .collect();
+    let paths: Vec<String> = broken
+        .iter()
+        .map(|(path, _)| shell_quote(&path.to_string_lossy()))
+        .collect();
+    Outcome::Warn {
+        found: format!(
+            "{} of {} prompt files don't parse, so the picker skips them:\n{}",
+            broken.len(),
+            files.len(),
+            listed.join("\n")
+        ),
+        fix: format!("${{EDITOR:-vi}} {}", paths.join(" ")),
+    }
+}
 
 #[derive(Subcommand)]
 pub enum Cmd {

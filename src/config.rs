@@ -135,6 +135,7 @@ mod tests {
         id: "demo",
         title: "Demo",
         lua: "",
+        checks: &[],
         actions: &[
             ActionSpec {
                 name: "open",

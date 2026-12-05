@@ -1,6 +1,7 @@
 //! Talking to Rex: ids, server calls, and the Lua plugin install.
 
 pub mod client;
+pub mod doctor;
 pub mod ids;
 pub mod install;
 
@@ -24,6 +25,12 @@ pub enum Cmd {
     },
     /// Print the enabled features and their keys (what the Lua plugin registers).
     Plan {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check HemLock's setup and print the command that fixes each problem.
+    /// Exits 1 when a check fails.
+    Doctor {
         #[arg(long)]
         json: bool,
     },
@@ -66,6 +73,7 @@ pub fn run(cmd: Cmd) -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Doctor { json } => doctor::run(json),
     }
 }
 

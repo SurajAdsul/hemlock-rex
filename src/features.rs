@@ -1,12 +1,16 @@
 //! Every HemLock feature, in one table. Adding a feature means a module, a
 //! row here and a clap variant in `main.rs`.
 
+use crate::rex::doctor::Check;
+
 pub struct Feature {
     /// Also the Lua module name and the Rex action prefix.
     pub id: &'static str,
     pub title: &'static str,
     pub lua: &'static str,
     pub actions: &'static [ActionSpec],
+    /// Extra `hemlock rex doctor` checks, run while the feature is enabled.
+    pub checks: &'static [Check],
 }
 
 pub struct ActionSpec {

@@ -28,6 +28,33 @@ pub struct Foreground {
     pub cwd: Option<String>,
 }
 
+/// What `rex keymap --json` reports: the config the server loaded, and
+/// each key's bindings with the one in force first.
+#[derive(Debug, Deserialize)]
+pub struct Keymap {
+    pub config: LoadedConfig,
+    pub bindings: Vec<Binding>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadedConfig {
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Binding {
+    /// One entry per step: `ctrl+a>c` is `["ctrl+a", "c"]`.
+    pub keys: Vec<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    /// Set when the binding applies only inside a mode.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Where it was bound, such as `init.lua:12`.
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
 impl Rex {
     /// `rex` on `PATH`, else in `REX_BIN_DIR` (set inside Rex panes), else
     /// where Rex for Mac keeps it. Lua's `rex.exec` runs with launchd's
@@ -144,6 +171,55 @@ impl Rex {
         args["session_id"] = json!(session.as_str());
         let _: Value = self.call("session.new_layer", &args)?;
         Ok(())
+    }
+
+    /// The version `rex version` prints, such as `1.0.1`.
+    pub fn version(&self) -> Result<String> {
+        let out = self.output(&["version"])?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let first = text.lines().next().unwrap_or_default().trim();
+        Ok(first.strip_prefix("rex ").unwrap_or(first).to_owned())
+    }
+
+    /// The names of the actions the server offers. Doesn't start a server.
+    pub fn actions(&self) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Action {
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            actions: Vec<Action>,
+        }
+        let reply: Reply = self.json(&["actions", "--json", "--autostart=false"])?;
+        Ok(reply.actions.into_iter().map(|a| a.name).collect())
+    }
+
+    /// The server's keymap. Doesn't start a server.
+    pub fn keymap(&self) -> Result<Keymap> {
+        self.json(&["keymap", "--json", "--autostart=false"])
+    }
+
+    fn output(&self, args: &[&str]) -> Result<std::process::Output> {
+        Command::new(&self.bin)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("running {} {}", self.bin.display(), args.join(" ")))
+    }
+
+    /// Runs a command that prints JSON. `rex keymap` exits 1 when the
+    /// keymap has an error but still prints it, so stdout is read first.
+    fn json<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T> {
+        let out = self.output(args)?;
+        match serde_json::from_slice(&out.stdout) {
+            Ok(value) => Ok(value),
+            Err(_) if !out.status.success() => {
+                let err = String::from_utf8_lossy(&out.stderr);
+                bail!("rex {} failed: {}", args[0], err.trim())
+            }
+            Err(e) => Err(e).with_context(|| format!("reading the output of rex {}", args[0])),
+        }
     }
 
     pub fn config_reload(&self) -> Result<()> {
