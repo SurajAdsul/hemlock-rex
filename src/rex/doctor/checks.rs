@@ -3,6 +3,7 @@
 
 use super::{Check, Facts, Installed, Outcome, Server, shell_quote};
 use crate::config::Plan;
+use crate::paths::Unusable;
 use crate::rex::client::Binding;
 use crate::rex::install::{BEGIN, END};
 use crate::shortname::Status;
@@ -52,7 +53,10 @@ fn control_sockets(f: &Facts) -> Outcome {
         Ok(dir) => Outcome::Pass(format!("viewers listen in {}", dir.display())),
         Err(e) => Outcome::Fail {
             found: format!("{e:#}, so ⇧⌘G and ⇧⌘D can't reach a running viewer"),
-            fix: "remove that path, or `chmod 700` it if it's your directory".into(),
+            fix: e.downcast_ref::<Unusable>().map_or_else(
+                || "make sure you can create folders in /tmp".into(),
+                Unusable::fix,
+            ),
         },
     }
 }
@@ -782,13 +786,21 @@ mod tests {
         let home = home();
         let mut f = healthy(home.path());
         assert_eq!(status(&examine(&f), "control-sockets"), Status::Pass);
-        f.control_dir = Err(anyhow::anyhow!(
-            "/private/tmp/hemlock-501 belongs to uid 502, not you (uid 501)"
-        ));
+        f.control_dir = Err(crate::paths::Unusable::OtherOwner {
+            dir: "/private/tmp/hemlock-501".into(),
+            owner: 502,
+            uid: 501,
+        }
+        .into());
         let report = examine(&f);
         let sockets = check(&report, "control-sockets");
         assert_eq!(sockets.status, Status::Fail);
         assert!(sockets.found.contains("belongs to uid 502"));
+        assert_eq!(
+            sockets.fix.as_deref(),
+            Some("`sudo rm -rf /private/tmp/hemlock-501`, or restart, which empties /tmp"),
+            "the sticky bit on /tmp keeps another user's folder from you"
+        );
         assert!(!report.ok);
     }
 

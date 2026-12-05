@@ -2,7 +2,7 @@
 //!
 //! Every environment lookup for a location happens here, once.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -81,21 +81,68 @@ fn private_dir(dir: &Path, uid: u32) -> Result<()> {
         _ => {}
     }
     let meta = fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
-    let shown = dir.display();
-    if !meta.is_dir() {
-        bail!("{shown} isn't a directory");
-    }
-    if meta.uid() != uid {
-        bail!("{shown} belongs to uid {}, not you (uid {uid})", meta.uid());
-    }
-    if meta.mode() & 0o777 != 0o700 {
-        bail!(
-            "{shown} has mode {:o}; it must be 700, so only you can reach its sockets",
-            meta.mode() & 0o777
-        );
-    }
-    Ok(())
+    let dir = dir.to_path_buf();
+    let unusable = if meta.uid() != uid {
+        Unusable::OtherOwner {
+            dir,
+            owner: meta.uid(),
+            uid,
+        }
+    } else if !meta.is_dir() {
+        Unusable::NotADirectory(dir)
+    } else if meta.mode() & 0o777 != 0o700 {
+        Unusable::Open {
+            dir,
+            mode: meta.mode() & 0o777,
+        }
+    } else {
+        return Ok(());
+    };
+    Err(unusable.into())
 }
+
+/// Why the control-socket folder can't be used.
+#[derive(Debug)]
+pub enum Unusable {
+    OtherOwner { dir: PathBuf, owner: u32, uid: u32 },
+    NotADirectory(PathBuf),
+    Open { dir: PathBuf, mode: u32 },
+}
+
+impl Unusable {
+    /// The command that makes the folder usable again.
+    pub fn fix(&self) -> String {
+        match self {
+            // /tmp's sticky bit lets only the owner or root remove it.
+            Unusable::OtherOwner { dir, .. } => format!(
+                "`sudo rm -rf {}`, or restart, which empties /tmp",
+                dir.display()
+            ),
+            Unusable::NotADirectory(dir) => format!("rm {}", dir.display()),
+            Unusable::Open { dir, .. } => format!("chmod 700 {}", dir.display()),
+        }
+    }
+}
+
+impl std::fmt::Display for Unusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unusable::OtherOwner { dir, owner, uid } => write!(
+                f,
+                "{} belongs to uid {owner}, not you (uid {uid})",
+                dir.display()
+            ),
+            Unusable::NotADirectory(dir) => write!(f, "{} isn't a directory", dir.display()),
+            Unusable::Open { dir, mode } => write!(
+                f,
+                "{} has mode {mode:o}; it must be 700, so only you can reach its sockets",
+                dir.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Unusable {}
 
 /// `$XDG_CONFIG_HOME`, else `~/.config`.
 pub fn config_home() -> Result<PathBuf> {
@@ -265,16 +312,32 @@ mod tests {
         assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
         private_dir(&dir, uid).unwrap();
 
-        assert!(private_dir(&dir, uid + 1).is_err(), "another user's");
+        let fix = |dir: &Path, uid: u32| {
+            private_dir(dir, uid)
+                .unwrap_err()
+                .downcast_ref::<Unusable>()
+                .unwrap()
+                .fix()
+        };
+        let shown = dir.display();
+        assert_eq!(
+            fix(&dir, uid + 1),
+            format!("`sudo rm -rf {shown}`, or restart, which empties /tmp"),
+            "another user's, which /tmp's sticky bit keeps from you"
+        );
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(private_dir(&dir, uid).is_err(), "others can open it");
+        assert_eq!(
+            fix(&dir, uid),
+            format!("chmod 700 {shown}"),
+            "others can open it"
+        );
 
         let link = tmp.path().join("link");
         let target = tmp.path().join("target");
         fs::create_dir(&target).unwrap();
         fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert!(private_dir(&link, uid).is_err(), "a link");
+        assert_eq!(fix(&link, uid), format!("rm {}", link.display()), "a link");
     }
 
     #[test]

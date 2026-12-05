@@ -379,7 +379,7 @@ mod tests {
                 state,
                 updated_at: "2026-12-05T10:00:00Z".parse().unwrap(),
                 msg: None,
-                owner: Some(10),
+                owner: None,
             }),
         })
     }

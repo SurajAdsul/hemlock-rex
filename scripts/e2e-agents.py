@@ -205,6 +205,7 @@ def main():
         pinning(session, origin, a, b)
         inert_paste(origin, a, a2)
         agent_quits(session, origin, a, b)
+        wrapper_quits(session, origin, a, b)
         outside_rex(a, b)
         lua_action(session, origin)
         sessions.append(start_beside(a, b))
@@ -369,6 +370,38 @@ def agent_quits(session, origin, a, b):
     check("…and no other agent received it", command.encode() not in a.read() + b.read())
     write(session, origin, "\x1b")
     wait_for(lambda: screen(session, origin).rstrip().endswith("e2e%"), 5)
+
+
+def wrapper_quits(session, origin, a, b):
+    """An agent started by a wrapper script reports its status from inside
+    the wrapper's job, so Rex records the wrapper shell as its owner. While
+    the agent runs it gets the text; once it quits and the wrapper `exec`s a
+    shell in the same pid, nothing is typed into that shell. Covers a shell
+    of another name (sh is bash on macOS, then zsh) and of the same name."""
+    pwned = os.path.join(TMP, "pwned")
+    for name, then in [("sh-zsh", "exec /bin/zsh -f -i"), ("bash-bash", "exec /bin/bash --norc --noprofile -i")]:
+        w = Agent(f"w-{name}", "claude-code", REPO["A"])
+        w.block = split_right(session, origin, zsh_layout(w.name, REPO["A"]))
+        wait_for(lambda: screen(session, w.block).rstrip().endswith("e2e%"), 5)
+        shell = name.split("-")[0]
+        write(session, w.block, f"{shell} -c '{sys.executable} {FAKE_AGENT} claude-code {w.state} {w.log}; {then}'\r")
+        w.wait_reported(session, "idle")
+        live = hl(["send", "--yes", "--title", "t"], origin, stdin="Wrapped?\n",
+                  extra={"HEMLOCK_AGENT_PANE": w.block})
+        check(f"an agent run by a {shell} wrapper gets a pinned send while it runs",
+              live.returncode == 0 and wait_for(lambda: b"Wrapped?" in w.read() and w.read().endswith(PASTE_END + b"\r")),
+              (live.returncode, live.stdout, live.stderr, w.read()))
+        w.set("exit")
+        back = wait_for(lambda: screen(session, w.block).rstrip().endswith(("%", "$")), 5)
+        shown = screen(session, w.block)
+        stale = hl(["send", "--yes", "--title", "t"], origin, stdin=f"touch {pwned}\n",
+                   extra={"HEMLOCK_AGENT_PANE": w.block})
+        time.sleep(0.5)
+        check(f"…once it quits and the wrapper becomes {then.split()[1]}, a pinned send is refused, nothing typed",
+              bool(back) and stale.returncode == 1 and "runs no agent" in stale.stderr
+              and not os.path.exists(pwned) and screen(session, w.block) == shown,
+              (bool(back), stale.returncode, stale.stdout, stale.stderr, screen(session, w.block)[-300:]))
+    check("…and no other agent received it", b"touch" not in a.read() + b.read())
 
 
 def outside_rex(a, b):
