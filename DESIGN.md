@@ -182,6 +182,8 @@ hemlock prompts paste <id> --session S --target B
 hemlock prompts list [--json]
 hemlock prompts new | edit <id> | rm <id>
 hemlock prompts dir                      # prints the library path
+hemlock config [path | check | keys] [--json]
+hemlock upgrade [--check | --dry-run]
 ```
 
 ## Storage

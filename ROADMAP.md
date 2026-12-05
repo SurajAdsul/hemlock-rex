@@ -2,7 +2,7 @@
 
 HemLock ships every feature in one binary and one Rex plugin. A new feature is a module, a row in the `FEATURES` table, a clap subcommand and, where it needs one, a Lua action with a default shortcut (see `DESIGN.md`).
 
-Shipped: **prompts** (0.1.0, 0.1.1).
+Shipped: **prompts** (0.1.0, 0.1.1). Built, not yet released: **`hemlock upgrade`** (6) and **`hemlock config`** (7).
 
 The "Rex pieces" column says what each feature is built on. "Probed" means the call was made on Rex 1.0.1 during HemLock's development; "docs" means it is documented but not yet called.
 
@@ -68,13 +68,17 @@ Easy pieces taken from leaf (`~/.config/rex/plugins/leaf`, `leaf --help`). leaf'
 
 Suggested order: `hemlock upgrade` and `hemlock config` first (they smooth every later release), then choose agent pane with send output to agent, then agent setup.
 
-### 6. `hemlock upgrade [--check]`
+### 6. `hemlock upgrade [--check]` (built)
+
+Built on branch `upgrade-config`, with `--dry-run` too. The shell installer is told apart from `cargo install` by `~/.cargo/.crates2.json`, and found outside `~/.cargo` by the receipt it writes to `~/.config/hemlock-rex/hemlock-rex-receipt.json`. `--check` exits 0, 1 (newer release) or 2 (couldn't check).
 
 **What:** checks GitHub for a newer release. `--check` only reports. Otherwise runs the upgrade that matches how HemLock was installed: `brew upgrade SurajAdsul/tap/hemlock` for a Homebrew path, `cargo install hemlock-rex` for `~/.cargo/bin`, the release's shell installer otherwise. Then runs `hemlock rex install` so the plugin files match the new binary (the mismatch doctor reports as `plugin-files`).
 
 **Pieces:** GitHub releases API (`/repos/SurajAdsul/hemlock-rex/releases/latest`), the binary's own path to tell the install method, existing `rex install`. **Size:** small.
 
-### 7. `hemlock config [path | check | keys]`
+### 7. `hemlock config [path | check | keys]` (built)
+
+Built on branch `upgrade-config`. `path` also shows Rex's `init.lua` and the plugin folder; each subcommand takes `--json`.
 
 **What:** `path` prints where `config.toml`, the prompts folder and usage state live; `check` parses `config.toml` and reports errors the way doctor's `plan` check does; `keys` lists every HemLock action with its key and whether Rex has it bound.
 

@@ -29,6 +29,28 @@ This writes the plugin to `plugins/hemlock/` next to Rex's `init.lua`, adds one 
 
 HemLock finds `init.lua` the way Rex does: `$REX_CONFIG`, then `$XDG_CONFIG_HOME/rex/init.lua`, then `~/.config/rex/init.lua`.
 
+## Upgrade
+
+```sh
+hemlock upgrade --check     # report the latest release and the command that would install it
+hemlock upgrade --dry-run   # print the commands, run nothing
+hemlock upgrade
+```
+
+HemLock asks GitHub for the latest release and upgrades the way it was installed:
+
+| Installed with | `hemlock upgrade` runs |
+|---|---|
+| Homebrew (the binary is in a Homebrew `Cellar`) | `brew upgrade SurajAdsul/tap/hemlock` |
+| Cargo (`~/.cargo/.crates2.json` lists `hemlock-rex`) | `cargo install hemlock-rex --locked` |
+| The shell installer (in `~/.cargo/bin` without a cargo record, or where its receipt in `~/.config/hemlock-rex/` says) | the release's `hemlock-rex-installer.sh`, into the same directory |
+
+If HemLock can't tell, for example for a binary in `target/debug`, it prints all three commands and runs none. A build newer than the latest release is left alone.
+
+After the upgrade, the new binary runs `hemlock rex install` when Rex's `init.lua` has the HemLock block, so the plugin files match it. Then run `hemlock rex doctor`.
+
+`--check` exits with 0 when HemLock is up to date, 1 when a newer release exists, and 2 when it can't check, for example offline or after GitHub's rate limit. The check needs `curl`.
+
 ## Prompts
 
 Press ⌘' in a local Rex pane. Press ⌘' again to close the picker.
@@ -117,6 +139,14 @@ keys = { open = "cmd+shift+p", paste = "" }   # "" removes a key
 
 Run `hemlock rex plan` to see the features and keys that Rex will load. After you change this file, reload Rex's config with `rex config reload`.
 
+```sh
+hemlock config              # where each file is, and whether it exists (same as `hemlock config path`)
+hemlock config check        # parse config.toml; exits with 1 on an error
+hemlock config keys         # each action, its key, and whether Rex binds the key to it
+```
+
+Each takes `--json`. `hemlock config keys` asks the running Rex for its keymap. If Rex doesn't answer, it lists the configured keys only.
+
 ## When something doesn't work
 
 Rex loads its config without showing errors, so a broken HemLock setup does nothing: ⌘' has no effect and the HemLock actions are missing. To find out why, run:
@@ -135,7 +165,7 @@ Doctor checks the managed block in `init.lua`, the `hemlock` binary it runs, the
 | `~/.config/hemlock/prompts/<id>.md` | One file per prompt |
 | `~/.local/state/hemlock/usage.json` | How often and when you used each prompt |
 
-`$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` move these. `$HEMLOCK_HOME` puts all of them in one directory, which the tests use.
+`hemlock config path` prints these paths, and Rex's `init.lua` and plugin folder. `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` move these. `$HEMLOCK_HOME` puts all of them in one directory, which the tests use.
 
 ## Add a feature
 
@@ -152,12 +182,13 @@ A feature is one module, one row in a table, and one subcommand:
 
 ```sh
 cargo test
-cargo clippy -- -D warnings
+cargo clippy --all-targets -- -D warnings
 sh scripts/check-rex-install.sh     # install into a throwaway Rex config, run `rex config check`, and break it for doctor
 python3 scripts/e2e-picker.py       # drive the picker in a throwaway Rex session
+sh scripts/check-upgrade.sh         # hemlock upgrade against fake installs, with fake curl, brew and cargo
 ```
 
-Neither script touches your Rex config or prompt library.
+None of these scripts touches your Rex config, prompt library or installed binary.
 
 ## License
 
