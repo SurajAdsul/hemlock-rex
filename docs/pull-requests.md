@@ -1,0 +1,43 @@
+# HemLock pull requests — design in progress
+
+Goal: an ideal pull request workflow inside Rex that any developer can use, filling the gaps `leaf pr` leaves. That means: no per-repo list, no at-a-glance CI and review state in the list, and no way to start local or agent work from a PR.
+
+## What `leaf pr` does (checked 2026-12-05, leaf 0.20.3)
+
+- `leaf pr` with no argument always shows your cross-repo queue: GitHub search for `author:@me`, `review-requested:@me`, `reviewed-by:@me`, `assignee:@me`. The folder it runs in doesn't matter.
+- `leaf pr <n>` looks up #n in the current folder's repo (`gh pr view <n> -R <owner/repo> --json …`).
+- List: PRs / Issues (`←→`), All / Assigned (`@`), Open / Merged or Closed (`tab`), type to filter, two-line rows (state icon, title, repo#n; author · date · draft). No CI, review state or comment counts in rows.
+- Detail tabs: Summary, Timeline, Comments, Code (side-by-side diff), Checks (jobs → steps → log, re-run). Actions: merge (squash / merge / rebase), close or reopen, ready or draft, approve, comment, reply, open on GitHub, copy checkout command / link / number.
+- Data comes from `gh`. `gh pr view --json` fields include `reviewRequests`, `latestReviews`, `statusCheckRollup`, `mergeable` and `mergeStateStatus`.
+
+## Decisions
+
+0. **Parity scope (2026-12-05).** HemLock aims to replace leaf for **pull requests, issues and code review**: leaf's diff review (working tree, staged, branch, a revision or range, a patch, file by file with comments) and plan review for agents. The PR Code tab and the standalone diff review share one diff viewer. leaf's browser, simulators, document reader and voices, and whiteboard stay out of scope for now; each is a separate roadmap decision later.
+
+1. **Scope (2026-12-05).** Default to the **repo view**: the open PRs of the repo the current pane is in. One key toggles to the **queue view**, your PRs across repos (authored, review requested, reviewed, assigned). The default view is configurable in `config.toml` (for example `[pulls] default_view = "repo" | "queue"`). Outside a git repo, the queue view is shown whatever the setting.
+
+2. **Row content (2026-12-05).** Every row shows the basics (state icon, title, #number, author, updated how long ago, draft marker) plus **CI status** (✓ passing, ✗ failing, ● running), **review state** (approved, changes requested, review required, your review requested), **comment count** (unresolved review threads), and **size and conflicts** (+added −removed, a marker when the PR conflicts with its base). With all of that, rows take two lines, as in leaf.
+
+3. **Grouping and sorting (2026-12-05).** Grouped by what needs you, in this order: **Needs your review** · **Your PRs needing action** (failing CI, changes requested, conflicts, new comments) · **Ready to merge** · **Waiting on others** · **Everything else**. Newest activity first inside each section; empty sections are hidden; each header shows its count. Applies to both views. A flat "recently updated" order is available as a config default (for example `[pulls] order = "needs-you" | "updated"`).
+
+4. **Actions: full leaf parity plus HemLock extras (2026-12-05).** HemLock replaces `leaf pr`; developers use one tool. So HemLock does everything `leaf pr` does:
+   - **Detail view** with Summary, Timeline, Comments, Code (side-by-side diff) and Checks (jobs → steps → log).
+   - **Review and merge:** approve, request changes, comment, reply quoting a comment, merge (squash / merge commit / rebase), ready or draft, close or reopen, re-run checks.
+   - **Hand-off and copy:** open on GitHub, copy link / number / checkout command.
+
+   On top of that, the things leaf can't do:
+   - **Start work locally:** check out the PR's branch in a new git worktree and open a pane there (shell or agent), labelled with the PR; or check it out in the current pane.
+   - **Send to agent:** send the unresolved review comments, or a failing check's log, to an agent pane with a ready prompt.
+5. **Issues too (2026-12-05).** Yes, for parity: PRs and issues, with the issue actions leaf has (comment, reply, close as completed / not planned, reopen, open on GitHub, copy link).
+
+6. **Placement (2026-12-05).** Smart, like leaf: when opened from a pane that sits at a shell prompt or already shows HemLock, HemLock takes over that pane; when the pane is busy (an agent, a server), it opens a split to the right and focuses it; with no pane, a new tab. This is the config default (for example `[pulls] open = "smart" | "popup" | "tab" | "split"`); the other placements stay available as palette actions.
+
+   How leaf does it (from `~/.config/rex/plugins/leaf/init.lua`): the palette action runs `leaf rex place <pane> <label> -- pr`, which types the command at an idle prompt, replaces a leaf view in place, or splits right when the pane is busy. Popups are used only for small pickers.
+
+## Open questions
+
+7. Inspect leaf's diff review (`leaf diff`, review staged / branch / changes, comments) and plan review (`leaf plan`, agent hooks) the way `leaf pr` was inspected, before designing them.
+8. Shortcuts: which keys open PRs/issues and diff review (leaf binds none by default).
+9. Start work: where worktrees go and how they're named; which agent runs there; cleaning up when the PR merges.
+10. Send to agent: the prompt templates for review comments and failing checks; whether they live in the prompt library.
+11. Hosts: GitHub only, or also GitLab / Forgejo (leaf's binary has Forgejo support).
