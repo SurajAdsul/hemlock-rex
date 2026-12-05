@@ -55,6 +55,9 @@ src/
     patch.rs         unified diff parser into Diff
     layout.rs        pure: Diff and settings into display rows (split, inline, folds)
     words.rs         pure: pair removed and added lines, mark the changed words (`similar`)
+    blobs.rs         full old and new file contents (git cat-file --batch, or GraphQL blobs)
+    syntax.rs        tree-sitter: token colours, scope lines, outline, enclosing function
+    watch.rs         reload working-tree diffs when files change (`notify`)
     comments.rs      comment store (JSON per diff key)
     screen.rs        Diff screen: navigation, selection, comments, ask box
   agent/
@@ -169,19 +172,28 @@ pub fn rank(cands: Vec<Candidate>, continuity: Option<&BlockId>, chosen: Option<
 //   sort key: (is continuity target, repo_match, place, idle/done before working, updated)
 ```
 
-## Libraries for the diff
+## Diff: how leaf and lumen do it, and what HemLock does
 
-What leaf uses (its `Cargo.toml` and `src/diff.rs`, `src/linediff.rs`, `src/syntax.rs`, read 2026-12-05):
-- **Patches:** no library. Leaf runs `git diff` (`HEAD`, `--cached`, the merge base, or a range) and parses the unified diff itself.
-- **Changed words within a line:** the `similar` crate. Leaf pairs each removed line with the added line it most resembles, then marks the changed words. It follows the `word-alt` line diff and block realignment of the `@pierre/diffs` JavaScript library.
-- **Syntax colours:** a vendored `highlights.wasm` (the Highlights WebAssembly lexers, 0.2.0), run with `wasmtime`. Colours come from the terminal's own palette, not a fixed theme.
+Read 2026-12-05 from source: leaf (`Cargo.toml`, `src/diff.rs`, `src/linediff.rs`, `src/syntax.rs`, `src/rextheme.rs`) and lumen, github.com/jnsahaj/lumen (`Cargo.toml`, `src/command/diff/{git,diff_algo,theme,context,sticky_lines,watcher}.rs`, `highlight/`).
 
-What HemLock uses:
-- **Patches:** the same approach. Git (or `gh` for a PR) produces the unified diff, and `patch.rs` parses it. Git already applies the user's `diff.algorithm` and rename settings, so HemLock adds no diff algorithm of its own.
-- **Changed words:** `similar`, as leaf does. It is small, pure Rust and widely used. Phase 4.
-- **Syntax colours:** `syntect`, the library bat and delta use, with its pure-Rust regex engine, so no C toolchain is needed. It is a far lighter dependency than leaf's `wasmtime` JIT. Token colours map onto the terminal's 16-colour palette, as leaf's do. Phase 5 measures the binary size and the time to the first highlighted screen. If `syntect` costs too much, the fallback is `tree-sitter-highlight` with a handful of grammars.
+| | leaf | lumen | HemLock |
+|---|---|---|---|
+| Where hunks come from | `git diff` patch, parsed by leaf | old and new full file contents, line-diffed by `similar` (`TextDiff::from_lines`) | `git diff` or GitHub's patch, as leaf |
+| Full file contents | no; context is what the patch has | yes: git locally; one `gh api …/contents` REST call per file for a PR, 8 at a time | yes: one `git cat-file --batch` process locally; for a PR, GraphQL `object(expression: "sha:path")` blobs, many files per call |
+| Pairing removed and added lines | by similarity, so moved lines pair with their match (from `@pierre/diffs`) | by position, as GitHub does | by similarity, as leaf |
+| Changed words | `similar` word diff | `similar` unicode-word diff, shown only when at least 20% of the line is unchanged (git's diff-highlight rule) | `similar`, with both the similarity pairing and the 20% rule |
+| Syntax colours | WebAssembly lexers run by `wasmtime` | `tree-sitter-highlight` with about 19 grammars compiled in, run on whole files | `tree-sitter-highlight` on whole files, with a chosen set of grammars |
+| Code structure | regex outline | tree-sitter: sticky scope lines and context lines while scrolling | tree-sitter: sticky scope lines, real enclosing-function fold labels, outline, and the enclosing function in ask-the-agent context |
+| Colour scheme | the terminal's palette; reads Rex's theme from the Mac app's settings, else asks the terminal | 11 fixed RGB themes (GitHub, gruvbox, one-dark, solarized, flexoki, …), dark or light picked by background luminance (`terminal-light`) | tokens in the terminal's 16-colour palette, so they follow the Rex theme; line tints blended from the real background (asked with OSC 11) |
+| Live reload | `r` | file watcher (`notify`, debounced) | file watcher for working-tree diffs, so edits an agent makes appear while you read |
 
-## Data flow
+Why each HemLock choice:
+- **Hunks from git or GitHub, not recomputed.** A posted comment's line numbers must match the diff GitHub shows, and a local diff should match what `git diff` prints, including the user's `diff.algorithm` and rename settings. Lumen recomputes hunks with its own Myers diff, so its hunks can differ from GitHub's.
+- **Full file contents as well.** With whole files, unchanged runs expand to any length, multi-line strings and comments highlight correctly (per-hunk highlighting gets them wrong), and tree-sitter can parse the file for structure. HemLock fetches them more cheaply than lumen. Checked: one GraphQL call returned two whole files from cli/cli, with `null` for a missing path (a new or deleted file), for rate-limit cost 1 in 0.5 s.
+- **tree-sitter over syntect.** Colours alone would favour syntect, which covers more languages with no C code. But the parse tree also gives sticky scope lines, fold labels, the outline, and the enclosing function to send with an ask. Files in languages without a compiled grammar show plain, with the structure features off. Phase 5 measures the binary size and the build cost of each grammar. `cargo install` needs a C compiler for the grammars; the prebuilt brew and shell installs don't.
+- **Terminal palette over fixed themes.** Fixed RGB themes clash with whatever theme the user picked in Rex. The 16-colour palette follows it in light and dark with no detection. Only the added and removed line tints need the real background colour, to blend a faint green or red into it.
+
+## Data flow## Data flow
 
 **`hl pr`:**
 1. Find `RepoLoc` from the cwd. Choose the scope: repo, or the queue when outside a repo or `default_view = "queue"`.
@@ -201,7 +213,7 @@ Toggling views or states runs the same steps for the new scope.
 **Diff:**
 1. `DiffSource` produces a patch: `git diff --no-color --find-renames` for local sources, `Forge::patch` for a PR.
 2. `patch.rs` parses it into a `Diff`, and `layout.rs` lays it out as rows.
-3. Unchanged runs between hunks fold, labelled with git's hunk-header function name. Unfolding reads the file blob (`git show <rev>:<path>`).
+3. `blobs.rs` loads the full old and new contents in one batch. Unchanged runs between hunks fold, labelled with the enclosing function from the parse tree, and expand from the contents already loaded.
 4. Comments load from and save to `~/.local/state/hemlock/comments/<key-hash>.json`.
 
 **Placement and control:**
@@ -246,10 +258,10 @@ Each phase ends with a release and a check against the real thing: a throwaway R
    - Add comments and `hl comments --json`, the ask box with `@` and ⇧⌘A, and the PR Code tab.
    - Check: parser tests on real `git diff` output (renames, binary files, new and deleted files, no newline at end of file), and a throwaway-session run of ask from the diff.
 5. **Diff extras.**
-   - Add syntax highlighting (measure the binary size cost first), the outline sidebar, and posting comments to GitHub.
+   - Add tree-sitter colours and structure (sticky scope lines, outline, enclosing function in asks), after measuring the cost of each grammar, and posting comments to GitHub.
 
 ## Open questions
 
 - **Sandbox repo.** Write actions (merge, approve, close, post comment) need a sandbox GitHub repo for checks in phase 3. Which repo?
-- **Syntax highlighting cost.** `syntect` with its bundled syntaxes adds a few MB to the binary. Phase 5 measures it; see "Libraries for the diff".
+- **Grammar set.** Which tree-sitter grammars to compile in. Each adds binary size; phase 5 measures them, starting from lumen's list.
 - **Ask box speed.** Gathering candidates takes about two Rex calls per pane. Measure on a real session in phase 2, and cache the candidates while the ask box is open if the delay shows.
