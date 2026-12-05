@@ -14,6 +14,10 @@ pub struct Dirs {
     pub config_file: PathBuf,
     pub prompts: PathBuf,
     pub usage_file: PathBuf,
+    /// Safe to delete: the last PR listings.
+    pub cache: PathBuf,
+    /// Runtime state, such as a running viewer's control socket.
+    pub state: PathBuf,
 }
 
 impl Dirs {
@@ -27,10 +31,16 @@ impl Dirs {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local/state"))
             .join("hemlock");
+        let cache = non_empty(std::env::var_os("XDG_CACHE_HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".cache"))
+            .join("hemlock");
         Ok(Dirs {
             config_file: config.join("config.toml"),
             prompts: config.join("prompts"),
             usage_file: state.join("usage.json"),
+            cache,
+            state,
         })
     }
 
@@ -39,6 +49,8 @@ impl Dirs {
             config_file: root.join("config.toml"),
             prompts: root.join("prompts"),
             usage_file: root.join("state/usage.json"),
+            cache: root.join("cache"),
+            state: root.join("state"),
         }
     }
 }

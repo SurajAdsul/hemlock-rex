@@ -4,6 +4,12 @@
 //! [features.prompts]
 //! enabled = true
 //! keys = { open = "cmd+shift+p", paste = "" }   # "" unbinds
+//!
+//! [pulls]
+//! default_view = "repo"   # or "queue"
+//! order = "needs-you"     # or "updated"
+//! open = "smart"          # or "popup", "tab", "split"
+//! hide = []               # send-to-agent actions to leave out of the menu
 //! ```
 
 pub mod cmd;
@@ -19,6 +25,53 @@ use std::path::Path;
 pub struct Config {
     #[serde(default)]
     pub features: BTreeMap<String, FeatureConfig>,
+    #[serde(default)]
+    pub pulls: PullsConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PullsConfig {
+    #[serde(default)]
+    pub default_view: View,
+    #[serde(default)]
+    pub order: Order,
+    #[serde(default)]
+    pub open: Placement,
+    #[serde(default)]
+    #[expect(dead_code, reason = "phase 2's send-to-agent menu reads it")]
+    pub hide: Vec<String>,
+}
+
+/// Which PRs `hl pr` lists first. Outside a repo it's always the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum View {
+    #[default]
+    Repo,
+    Queue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Order {
+    /// Grouped by what needs you (decision 3).
+    #[default]
+    NeedsYou,
+    /// One list, recently updated first.
+    Updated,
+}
+
+/// Where a palette action opens a viewer (decision 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Placement {
+    /// Take over an idle or HemLock pane, else split right.
+    #[default]
+    Smart,
+    Popup,
+    Tab,
+    Split,
 }
 
 #[derive(Debug, Deserialize)]
@@ -193,6 +246,26 @@ mod tests {
     fn a_key_for_an_unknown_action_is_an_error() {
         let config = Config::parse("[features.demo]\nkeys = { opne = \"cmd+o\" }\n").unwrap();
         assert!(plan(&[DEMO], &config).is_err());
+    }
+
+    #[test]
+    fn the_pulls_section_has_defaults_and_rejects_unknown_values() {
+        let defaults = Config::default().pulls;
+        assert_eq!(
+            (defaults.default_view, defaults.order, defaults.open),
+            (View::Repo, Order::NeedsYou, Placement::Smart)
+        );
+        let set = Config::parse(
+            "[pulls]\ndefault_view = \"queue\"\norder = \"updated\"\nopen = \"split\"\nhide = [\"fix-failing-check\"]\n",
+        )
+        .unwrap()
+        .pulls;
+        assert_eq!(
+            (set.default_view, set.order, set.open),
+            (View::Queue, Order::Updated, Placement::Split)
+        );
+        assert!(Config::parse("[pulls]\nopen = \"window\"\n").is_err());
+        assert!(Config::parse("[pulls]\nsort = \"updated\"\n").is_err());
     }
 
     #[test]

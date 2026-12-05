@@ -6,6 +6,7 @@ mod git;
 mod menu;
 mod paths;
 mod prompts;
+mod pulls;
 mod rex;
 mod shortname;
 mod upgrade;
