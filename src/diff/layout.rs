@@ -195,10 +195,8 @@ impl Layout {
 
     /// The file a row belongs to, looking back past comment rows.
     pub fn file_at(&self, row: usize) -> Option<usize> {
-        self.rows[..=row.min(self.rows.len().saturating_sub(1))]
-            .iter()
-            .rev()
-            .find_map(Row::file)
+        let end = (row + 1).min(self.rows.len());
+        self.rows[..end].iter().rev().find_map(Row::file)
     }
 }
 

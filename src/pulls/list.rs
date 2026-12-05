@@ -332,7 +332,10 @@ impl Screen for List {
             state,
             cached,
             result,
-        } = done;
+        } = done
+        else {
+            return vec![];
+        };
         let slot = self.slots.entry((scope.clone(), *state)).or_default();
         match result {
             Ok(listing) => {

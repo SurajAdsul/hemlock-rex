@@ -47,8 +47,8 @@ impl Look<'_> {
     }
 
     /// Marker, number and a space.
-    fn gutter_width(&self) -> usize {
-        match self.mode {
+    fn gutter_width(&self, mode: Mode) -> usize {
+        match mode {
             Mode::Split => 1 + self.num_width() + 1,
             Mode::Inline => 1 + 2 * (self.num_width() + 1),
         }
@@ -56,17 +56,28 @@ impl Look<'_> {
 
     /// Where code text starts, for notes and comments to line up with.
     fn text_column(&self) -> usize {
-        self.gutter_width()
+        self.gutter_width(self.mode)
     }
 
     /// The width of each side's code in split, or of the code in inline.
-    fn text_width(&self) -> usize {
+    fn text_width(&self, mode: Mode) -> usize {
         let width = usize::from(self.width);
-        match self.mode {
-            Mode::Split => width.saturating_sub(1 + 2 * self.gutter_width()) / 2,
-            Mode::Inline => width.saturating_sub(self.gutter_width()),
+        match mode {
+            Mode::Split => width.saturating_sub(1 + 2 * self.gutter_width(mode)) / 2,
+            Mode::Inline => width.saturating_sub(self.gutter_width(mode)),
         }
         .max(1)
+    }
+
+    /// A new or deleted file has one side only, so even the split layout
+    /// gives its code the full width.
+    fn code_mode(&self, file: usize) -> Mode {
+        let one_sided = self
+            .diff
+            .files
+            .get(file)
+            .is_some_and(|f| matches!(f.status, Status::Added | Status::Deleted));
+        if one_sided { Mode::Inline } else { self.mode }
     }
 
     pub fn lines(&self, row: usize, mark: Mark) -> Vec<Line<'static>> {
@@ -95,7 +106,7 @@ impl Look<'_> {
                 expandable,
                 ..
             } => vec![self.fold(*lines, label, *expandable, mark)],
-            Row::Code(code) => match self.mode {
+            Row::Code(code) => match self.code_mode(code.file) {
                 Mode::Split => self.split(code, mark),
                 Mode::Inline => self.inline(code, mark),
             },
@@ -329,7 +340,7 @@ impl Look<'_> {
     }
 
     fn split(&self, code: &Code, mark: Mark) -> Vec<Line<'static>> {
-        let width = self.text_width();
+        let width = self.text_width(Mode::Split);
         let (old_marks, new_marks) = self.marks(code);
         let side = |cell: Option<&Cell>, marks: &[Range<usize>]| -> Vec<Vec<Span<'static>>> {
             match cell {
@@ -367,7 +378,7 @@ impl Look<'_> {
     }
 
     fn inline(&self, code: &Code, mark: Mark) -> Vec<Line<'static>> {
-        let width = self.text_width();
+        let width = self.text_width(Mode::Inline);
         let (old_marks, new_marks) = self.marks(code);
         let (cell, marks) = match (&code.old, &code.new) {
             (Some(old), None) => (old, old_marks),

@@ -72,7 +72,11 @@ impl std::fmt::Debug for Effect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
     /// The cached listing at once, if there is one, then a fresh one.
-    List { scope: Scope, state: ItemState },
+    List {
+        scope: Scope,
+        state: ItemState,
+    },
+    Diff(crate::diff::Job),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +88,7 @@ pub enum Done {
         cached: bool,
         result: Result<Listing, ForgeError>,
     },
+    Diff(crate::diff::Done),
 }
 
 /// What the app needs from outside: the host, HemLock's dirs, and how to
@@ -207,6 +212,7 @@ impl App {
                     Err(err) => self.say(format!("Couldn't open a browser: {err:#}")),
                 },
                 Effect::Copy { text, what } => match crate::clipboard::copy(&text) {
+                    Ok(()) if text.contains('\n') => self.say(format!("Copied {what}")),
                     Ok(()) => self.say(format!("Copied {what}: {text}")),
                     Err(err) => self.say(format!("Couldn't copy: {err:#}")),
                 },
@@ -228,7 +234,16 @@ impl App {
     /// Starts a background job. A cached listing is read here, before the
     /// next frame, so it paints at once.
     fn start(&mut self, job: Job) -> Vec<Effect> {
-        let Job::List { scope, state } = job;
+        let (scope, state) = match job {
+            Job::List { scope, state } => (scope, state),
+            Job::Diff(job) => {
+                let tx = self.tx.clone();
+                crate::diff::start(job, move |done| {
+                    tx.send(Msg::Done(Done::Diff(done))).is_ok()
+                });
+                return Vec::new();
+            }
+        };
         let mut effects = Vec::new();
         if let Some(listing) = cache::load(&self.env.dirs.cache, &scope, state) {
             let done = Done::Listing {

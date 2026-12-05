@@ -120,10 +120,6 @@ impl Theme {
             None => Style::new(),
         }
     }
-
-    pub fn has_tints(&self) -> bool {
-        self.tints.is_some()
-    }
 }
 
 static DETECTED: OnceLock<Theme> = OnceLock::new();
@@ -292,7 +288,7 @@ mod tests {
     #[test]
     fn without_a_background_it_falls_back_to_gits_colours() {
         let theme = Theme::from_answers(&parse_answers("\x1b]4;1;rgb:cc/66/66\x07\x1b[?62c"));
-        assert!(!theme.has_tints());
+        assert_eq!(theme, Theme::default());
         assert_eq!(theme.line(Kind::Added), Style::new().fg(Color::Green));
         assert_eq!(
             theme.word(Kind::Removed),
