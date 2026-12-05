@@ -4,8 +4,7 @@ pub mod client;
 pub mod ids;
 pub mod install;
 
-use crate::config::{Config, plan};
-use crate::features::FEATURES;
+use crate::config::load_plan;
 use crate::paths::{Dirs, invoked_binary, rex_init_lua};
 use anyhow::Result;
 use clap::Subcommand;
@@ -50,8 +49,7 @@ pub fn run(cmd: Cmd) -> Result<()> {
             reload(no_reload)
         }
         Cmd::Plan { json } => {
-            let config = Config::load(&Dirs::from_env()?.config_file)?;
-            let plan = plan(FEATURES, &config)?;
+            let plan = load_plan(&Dirs::from_env()?.config_file)?;
             if json {
                 println!("{}", serde_json::to_string(&plan)?);
             } else {

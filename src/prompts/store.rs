@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct Library {
     pub prompts: Vec<Prompt>,
@@ -51,18 +51,7 @@ impl Library {
         }
         let mut warnings = Vec::new();
         let mut prompts = Vec::new();
-        let entries = fs::read_dir(&dirs.prompts)
-            .with_context(|| format!("reading {}", dirs.prompts.display()))?;
-        for entry in entries {
-            let path = entry?.path();
-            if path.extension().is_none_or(|e| e != "md") {
-                continue;
-            }
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            let loaded = stem
-                .parse::<PromptId>()
-                .map_err(anyhow::Error::msg)
-                .and_then(|id| parse_prompt(id, &fs::read_to_string(&path)?));
+        for (path, loaded) in read_all(&dirs.prompts)? {
             match loaded {
                 Ok(prompt) => prompts.push(prompt),
                 Err(e) => warnings.push(format!("skipped {}: {e:#}", path.display())),
@@ -83,6 +72,27 @@ impl Library {
     pub fn get(&self, id: &PromptId) -> Option<&Prompt> {
         self.prompts.iter().find(|p| &p.id == id)
     }
+}
+
+/// Every `.md` file in `dir`, sorted by path, with what parsing it gave.
+/// Only reads; `Library::load` is what seeds an empty library.
+pub fn read_all(dir: &Path) -> Result<Vec<(PathBuf, Result<Prompt>)>> {
+    let entries = fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_none_or(|e| e != "md") {
+            continue;
+        }
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let loaded = stem
+            .parse::<PromptId>()
+            .map_err(anyhow::Error::msg)
+            .and_then(|id| parse_prompt(id, &fs::read_to_string(&path)?));
+        files.push((path, loaded));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
 }
 
 pub fn path_of(dirs: &Dirs, id: &PromptId) -> PathBuf {

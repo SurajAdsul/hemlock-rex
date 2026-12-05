@@ -6,7 +6,7 @@
 //! keys = { open = "cmd+shift+p", paste = "" }   # "" unbinds
 //! ```
 
-use crate::features::Feature;
+use crate::features::{FEATURES, Feature};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
@@ -54,6 +54,11 @@ impl Config {
     pub fn parse(text: &str) -> Result<Config> {
         Ok(toml::from_str(text)?)
     }
+}
+
+/// The plan for the user's config file: what `hemlock rex plan` prints.
+pub fn load_plan(config_file: &Path) -> Result<Plan> {
+    plan(FEATURES, &Config::load(config_file)?)
 }
 
 /// What the Lua loader registers: the enabled features and each action's key.
