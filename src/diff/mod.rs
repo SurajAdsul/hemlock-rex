@@ -255,11 +255,35 @@ fn mode(args: &DiffArgs, config: &Config) -> Mode {
     } else if args.split {
         Mode::Split
     } else {
-        match config.diff.layout {
-            DiffLayout::Split => Mode::Split,
-            DiffLayout::Inline => Mode::Inline,
-        }
+        configured_mode(config)
     }
+}
+
+fn configured_mode(config: &Config) -> Mode {
+    match config.diff.layout {
+        DiffLayout::Split => Mode::Split,
+        DiffLayout::Inline => Mode::Inline,
+    }
+}
+
+/// The effects that push a PR's diff over the current screen, at `file`
+/// or the top; q goes back. The PR Code tab opens it.
+pub fn open_pr(item: ItemRef, file: Option<String>, dirs: &Dirs) -> Result<Vec<Effect>> {
+    let cwd = std::env::current_dir().context("reading the current directory")?;
+    let config = Config::load(&dirs.config_file)?;
+    let spec = Spec {
+        source: Source::Pr(item),
+        paths: Vec::new(),
+    };
+    let (screen, mut effects) = screen::DiffScreen::new(
+        spec,
+        cwd,
+        dirs.state.clone(),
+        configured_mode(&config),
+        theme::current(),
+    );
+    effects.insert(0, Effect::Push(Box::new(screen.pushed(file))));
+    Ok(effects)
 }
 
 /// The effects that show `args` in a viewer. A running viewer's control
@@ -395,6 +419,58 @@ mod tests {
         assert_eq!(loaded.contents[0].new, lines(&["a", "B", "c"]));
         assert_eq!(loaded.contents[1].old, None);
         assert_eq!(loaded.contents[1].new, lines(&["fresh"]));
+    }
+
+    #[test]
+    fn a_pushed_pr_diff_opens_at_its_file_and_goes_back() {
+        let home = tempfile::tempdir().unwrap();
+        let item = crate::forge::ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number: 7,
+        };
+        let forge = crate::forge::fake::Fake {
+            patch: Some(crate::forge::PrPatch {
+                diff: (1..=40)
+                    .map(|n| {
+                        format!("diff --git a/f{n}.rs b/f{n}.rs\n--- a/f{n}.rs\n+++ b/f{n}.rs\n@@ -1 +1 @@\n-old {n}\n+new {n}\n")
+                    })
+                    .collect(),
+                head: "abc".into(),
+            }),
+            ..Default::default()
+        };
+        let mut effects = open_pr(
+            item.clone(),
+            Some("f30.rs".into()),
+            &Dirs::under(home.path()),
+        )
+        .unwrap();
+        let Effect::Push(mut screen) = effects.remove(0) else {
+            panic!("a push")
+        };
+        let spec = Spec {
+            source: Source::Pr(item),
+            paths: Vec::new(),
+        };
+        let loaded = load(&spec, home.path(), &forge).unwrap();
+        screen.done(&crate::view::app::Done::Diff(Done::Loaded {
+            generation: 1,
+            result: Ok(Arc::new(loaded)),
+        }));
+        let status = screen.status(jiff::Timestamp::now()).to_string();
+        assert!(status.contains("PR o/r#7 · f30.rs"), "{status}");
+        let key = |code| ratatui::crossterm::event::KeyEvent::from(code);
+        use ratatui::crossterm::event::KeyCode;
+        assert!(matches!(
+            screen.key(key(KeyCode::Char('q')))[..],
+            [Effect::Pop]
+        ));
+        screen.key(key(KeyCode::Char('v')));
+        assert!(
+            screen.key(key(KeyCode::Esc)).is_empty(),
+            "esc clears a selection first"
+        );
+        assert!(matches!(screen.key(key(KeyCode::Esc))[..], [Effect::Pop]));
     }
 
     #[test]

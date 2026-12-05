@@ -171,6 +171,9 @@ pub struct Detail {
     follow: Cell<bool>,
     /// The picked job on the Checks tab, in display order.
     job: usize,
+    /// The picked line on the Code tab: 0 is the whole change, then each
+    /// file.
+    code: usize,
     log: Option<LogView>,
     mode: Mode,
     /// An action under way; one at a time.
@@ -198,6 +201,7 @@ impl Detail {
             pick: None,
             follow: Cell::new(false),
             job: 0,
+            code: 0,
             log: None,
             mode: Mode::Browse,
             busy: None,
@@ -557,6 +561,18 @@ impl Detail {
         effects
     }
 
+    /// The PR's diff over this screen, at the picked file or the top.
+    fn open_code(&self) -> Vec<Effect> {
+        let file = self
+            .code
+            .checked_sub(1)
+            .and_then(|at| Some(self.pr()?.files.get(at)?.path.clone()));
+        let item = self.item.clone();
+        vec![Effect::Open(Box::new(move |dirs| {
+            crate::diff::open_pr(item, file, dirs)
+        }))]
+    }
+
     /// The link `o` opens: the picked job or comment, else the item.
     fn link(&self) -> String {
         match self.tab {
@@ -608,6 +624,7 @@ impl Detail {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let page = self.page.get().max(1) as isize;
         let in_jobs = self.tab == Tab::Checks && self.log.is_none();
+        let in_code = self.tab == Tab::Code;
         match key.code {
             KeyCode::Char('c') if ctrl => return vec![Effect::Quit],
             KeyCode::Char('d') if ctrl => self.scroll_by(page / 2),
@@ -629,6 +646,11 @@ impl Detail {
             KeyCode::Down | KeyCode::Char('j') if in_jobs => {
                 self.job = (self.job + 1).min(self.jobs().len().saturating_sub(1));
             }
+            KeyCode::Up | KeyCode::Char('k') if in_code => self.code = self.code.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') if in_code => {
+                let files = self.pr().map_or(0, |pr| pr.files.len());
+                self.code = (self.code + 1).min(files);
+            }
             KeyCode::Up | KeyCode::Char('k') => self.scroll_by(-1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll_by(1),
             KeyCode::PageUp | KeyCode::Char('b') => self.scroll_by(-page),
@@ -640,7 +662,7 @@ impl Detail {
             KeyCode::Enter => match self.tab {
                 Tab::Comments => return self.reply(),
                 Tab::Checks if self.log.is_none() => return self.open_log(),
-                Tab::Code => return vec![Effect::OpenBrowser(self.link())],
+                Tab::Code => return self.open_code(),
                 _ => {}
             },
             KeyCode::Char('o') => return vec![Effect::OpenBrowser(self.link())],

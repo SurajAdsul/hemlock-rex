@@ -161,6 +161,7 @@ pub fn open(args: PrArgs) -> Result<Vec<Effect>> {
 
 /// `hl pr`: the list in this terminal, or one PR or issue.
 pub fn run(args: PrArgs, open_in_viewer: fn(&[String]) -> Result<Vec<Effect>>) -> Result<()> {
+    crate::diff::theme::detect();
     let mut effects = open(args)?;
     let Effect::Replace(screen) = effects.remove(0) else {
         unreachable!("open starts with a Replace");

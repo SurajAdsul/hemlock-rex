@@ -54,6 +54,10 @@ pub struct DiffScreen {
     /// The body's size at the last draw.
     size: Cell<(u16, u16)>,
     posts: super::post::Posts,
+    /// Pushed over another screen, so q and esc go back to it.
+    back: bool,
+    /// The file to show first, once the diff loads.
+    start_file: Option<String>,
 }
 
 enum Overlay {
@@ -119,12 +123,21 @@ impl DiffScreen {
             reload_again: false,
             size: Cell::new((80, 24)),
             posts: Default::default(),
+            back: false,
+            start_file: None,
         };
         let mut effects = screen.reload();
         if live {
             effects.push(Effect::Fetch(Job::Diff(DiffJob::Watch { cwd })));
         }
         (screen, effects)
+    }
+
+    /// Opened over another screen, at `file` or the top.
+    pub fn pushed(mut self, file: Option<String>) -> DiffScreen {
+        self.back = true;
+        self.start_file = file;
+        self
     }
 
     fn reload(&mut self) -> Vec<Effect> {
@@ -157,7 +170,10 @@ impl DiffScreen {
         let first = self.loaded.is_none();
         self.loaded = Some(loaded);
         self.relayout();
-        if first {
+        if let (true, Some(path)) = (first, self.start_file.take()) {
+            self.cursor = self.find(&Anchor::File(path));
+            self.top.set(self.cursor);
+        } else if first {
             self.cursor = self.next_stop(0, 1).unwrap_or(0);
         } else {
             self.cursor = self.find(&anchor);
@@ -526,6 +542,7 @@ impl DiffScreen {
         let half = self.page() / 2;
         match key.code {
             KeyCode::Char('c') if ctrl => return vec![Effect::Quit],
+            KeyCode::Char('q') if self.back => return vec![Effect::Pop],
             KeyCode::Char('q') => return vec![Effect::Quit],
             KeyCode::Char('d') if ctrl => self.scroll_by(half),
             KeyCode::Char('u') if ctrl => self.scroll_by(-half),
@@ -613,6 +630,7 @@ impl DiffScreen {
                     None => Some(self.cursor),
                 };
             }
+            KeyCode::Esc if self.back && self.select_from.is_none() => return vec![Effect::Pop],
             KeyCode::Esc => self.select_from = None,
             KeyCode::Char('c') => {
                 return match self.target() {

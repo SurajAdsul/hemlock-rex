@@ -47,6 +47,8 @@ pub trait Screen {
     }
 }
 
+pub type Opener = Box<dyn FnOnce(&Dirs) -> Result<Vec<Effect>> + Send>;
+
 pub enum Effect {
     Fetch(Job),
     OpenBrowser(String),
@@ -59,6 +61,9 @@ pub enum Effect {
     /// A failure, in the status bar for longer and in red.
     Warn(String),
     Push(Box<dyn Screen>),
+    /// Effects that need HemLock's dirs to work out, such as a screen that
+    /// reads the config.
+    Open(Opener),
     /// Replaces the whole stack, as a control request does.
     Replace(Box<dyn Screen>),
     Pop,
@@ -74,6 +79,7 @@ impl std::fmt::Debug for Effect {
             Effect::Say(text) => write!(f, "Say({text})"),
             Effect::Warn(text) => write!(f, "Warn({text})"),
             Effect::Push(_) => f.write_str("Push(..)"),
+            Effect::Open(_) => f.write_str("Open(..)"),
             Effect::Replace(_) => f.write_str("Replace(..)"),
             Effect::Pop => f.write_str("Pop"),
             Effect::Quit => f.write_str("Quit"),
@@ -341,6 +347,10 @@ impl App {
                 Effect::Say(text) => self.say(text),
                 Effect::Warn(text) => self.warn(text),
                 Effect::Push(screen) => self.stack.push(screen),
+                Effect::Open(open) => match open(&self.env.dirs) {
+                    Ok(effects) => queue.extend(effects),
+                    Err(err) => self.warn(format!("{err:#}")),
+                },
                 Effect::Replace(screen) => self.stack = vec![screen],
                 Effect::Pop => {
                     self.stack.pop();

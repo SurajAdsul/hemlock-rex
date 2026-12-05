@@ -508,17 +508,39 @@ fn going_back_pops_or_quits_when_opened_alone() {
 }
 
 #[test]
-fn the_code_tab_lists_files_and_opens_them_on_github() {
+fn the_code_tab_opens_the_prs_diff_here_at_the_picked_file() {
     let mut d = pr();
     press(&mut d, "5");
     let shown = screen(&d, 100, 20);
-    assert!(shown.contains("2 files changed  +35 −2"), "{shown}");
+    assert!(shown.contains("▌ 2 files changed  +35 −2"), "{shown}");
     assert!(
-        shown.contains("M  pkg/cmd/issue/develop/develop_test.go"),
+        shown.contains("   M  pkg/cmd/issue/develop/develop_test.go"),
         "{shown}"
     );
+    let opened = |effects: Vec<Effect>| {
+        let [Effect::Open(open)] = <[Effect; 1]>::try_from(effects).unwrap() else {
+            panic!("an opener");
+        };
+        let home = tempfile::tempdir().unwrap();
+        open(&crate::paths::Dirs::under(home.path())).unwrap()
+    };
+    let effects = opened(press(&mut d, "\r"));
+    assert!(matches!(effects[0], Effect::Push(_)), "{effects:?}");
     assert!(
-        matches!(press(&mut d, "\r").as_slice(), [Effect::OpenBrowser(u)] if u.ends_with("/pull/15111/files"))
+        matches!(&fetches(&effects)[..], [Job::Diff(crate::diff::Job::Load { spec, .. })]
+            if spec.source == crate::diff::source::Source::Pr(item(15111))),
+        "{effects:?}"
+    );
+
+    press(&mut d, "j");
+    let shown = screen(&d, 100, 20);
+    assert!(
+        shown.contains("▌ M  pkg/cmd/issue/develop/develop.go"),
+        "{shown}"
+    );
+    assert!(matches!(opened(press(&mut d, "\r"))[0], Effect::Push(_)));
+    assert!(
+        matches!(press(&mut d, "o").as_slice(), [Effect::OpenBrowser(u)] if u.ends_with("/pull/15111/files"))
     );
 }
 

@@ -92,11 +92,18 @@ pub fn draw(d: &Detail, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
             }
             scrolled(frame, content, lines, scroll);
         }
+        (Tab::Code, _) => {
+            let (lines, picked) = code_lines(d, width);
+            let scroll = &d.scroll[Tab::Code.index()];
+            if let Some(at) = picked {
+                keep_in_view(scroll, at, at + 1, content.height);
+            }
+            scrolled(frame, content, lines, scroll);
+        }
         (tab, _) => {
             let lines = match tab {
                 Tab::Summary => summary_lines(d, width),
-                Tab::Timeline => timeline_lines(d, width, now),
-                _ => code_lines(d, width),
+                _ => timeline_lines(d, width, now),
             };
             scrolled(frame, content, lines, &d.scroll[tab.index()]);
         }
@@ -952,20 +959,37 @@ fn log_lines(text: &str, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn code_lines(d: &Detail, width: usize) -> Vec<Line<'static>> {
+/// The changed files, and the line of the picked one: the summary line
+/// opens the whole diff.
+fn code_lines(d: &Detail, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     let Some(pr) = d.pr() else {
-        return vec![Line::from(vec![Span::raw(INDENT), dim(loading_text(d))])];
+        return (
+            vec![Line::from(vec![Span::raw(INDENT), dim(loading_text(d))])],
+            None,
+        );
+    };
+    let marker = |picked: bool| {
+        if picked {
+            Span::raw(" ▌ ").fg(Color::Cyan)
+        } else {
+            Span::raw("   ")
+        }
     };
     let s = if pr.files.len() == 1 { "" } else { "s" };
     let mut lines = vec![Line::from(vec![
-        Span::raw(INDENT),
+        marker(d.code == 0),
         Span::raw(format!("{} file{s} changed  ", pr.files.len())).bold(),
         Span::raw(format!("+{}", pr.size.added)).fg(Color::Green),
         Span::raw(" "),
         Span::raw(format!("−{}", pr.size.removed)).fg(Color::Red),
     ])];
     lines.push(Line::default());
-    for file in &pr.files {
+    let mut picked = (d.code == 0).then_some(0);
+    for (n, file) in pr.files.iter().enumerate() {
+        let here = d.code == n + 1;
+        if here {
+            picked = Some(lines.len());
+        }
         let (mark, color) = match file.change {
             Change::Added => ("A", Color::Green),
             Change::Deleted => ("D", Color::Red),
@@ -973,12 +997,17 @@ fn code_lines(d: &Detail, width: usize) -> Vec<Line<'static>> {
             Change::Copied => ("C", Color::Cyan),
             Change::Modified => ("M", Color::Yellow),
         };
+        let path = if here {
+            Span::raw(file.path.clone()).bold()
+        } else {
+            Span::raw(file.path.clone())
+        };
         lines.push(spread(
             vec![
-                Span::raw(INDENT),
+                marker(here),
                 Span::raw(mark).fg(color),
                 Span::raw("  "),
-                Span::raw(file.path.clone()),
+                path,
             ],
             vec![
                 Span::raw(format!("+{}", file.size.added)).fg(Color::Green),
@@ -991,9 +1020,9 @@ fn code_lines(d: &Detail, width: usize) -> Vec<Line<'static>> {
     lines.push(Line::default());
     lines.push(Line::from(vec![
         Span::raw(INDENT),
-        dim("enter opens the changes on GitHub"),
+        dim("enter reviews the picked file, or from the top · o opens the changes on GitHub"),
     ]));
-    lines
+    (lines, picked)
 }
 
 fn prompt_height(d: &Detail, width: u16) -> u16 {
@@ -1065,10 +1094,13 @@ fn draw_prompt(d: &Detail, frame: &mut Frame, area: Rect) {
 
 const HELP: &[(&str, &str)] = &[
     ("←→, tab, 1-5", "switch tabs"),
-    ("↑↓ j k, space b, g G", "scroll; on Checks, pick a job"),
+    (
+        "↑↓ j k, space b, g G",
+        "scroll; on Checks and Code, pick a job or file",
+    ),
     (
         "enter",
-        "Comments: reply · Checks: steps and log · Code: open on GitHub",
+        "Comments: reply · Checks: steps and log · Code: review the diff here",
     ),
     ("] [", "pick the next or previous comment"),
     (
@@ -1196,7 +1228,9 @@ pub fn keys(d: &Detail) -> Line<'static> {
             ]
         }
         (_, Tab::Code, ..) => vec![
-            "enter open on GitHub",
+            "↑↓ pick",
+            "enter review",
+            "o open on GitHub",
             "y copy checkout",
             "←→ tabs",
             "? keys",
