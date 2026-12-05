@@ -359,6 +359,50 @@ mod tests {
         assert!(!review.is_viewed("a.rs", 1));
     }
 
+    /// Makes the comments folder read-only, so a save there fails, as on
+    /// a full disk, until the returned guard drops.
+    fn unwritable(state: &Path) -> impl Drop {
+        use std::os::unix::fs::PermissionsExt;
+        struct Writable(PathBuf);
+        impl Drop for Writable {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+        let dir = dir(state);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        Writable(dir)
+    }
+
+    #[test]
+    fn a_comment_whose_save_failed_is_kept_by_the_next_save() {
+        let state = tempfile::tempdir().unwrap();
+        let mut review = Review::load(state.path(), "k").unwrap();
+        let id = review.add(Target::Change, "x".into(), at("2026-12-06T10:00:00Z"));
+        {
+            let _guard = unwritable(state.path());
+            assert!(review.save(state.path()).is_err());
+        }
+        review.save(state.path()).unwrap();
+        assert!(Review::load(state.path(), "k").unwrap().get(id).is_some());
+    }
+
+    #[test]
+    fn a_delete_whose_save_failed_stays_deleted_after_the_next_save() {
+        let state = tempfile::tempdir().unwrap();
+        let mut review = Review::load(state.path(), "k").unwrap();
+        let id = review.add(Target::Change, "x".into(), at("2026-12-06T10:00:00Z"));
+        review.save(state.path()).unwrap();
+        review.delete(id);
+        {
+            let _guard = unwritable(state.path());
+            assert!(review.save(state.path()).is_err());
+        }
+        review.save(state.path()).unwrap();
+        assert!(Review::load(state.path(), "k").unwrap().get(id).is_none());
+    }
+
     #[test]
     fn an_emptied_review_removes_its_file() {
         let state = tempfile::tempdir().unwrap();
