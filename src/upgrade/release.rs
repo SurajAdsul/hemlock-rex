@@ -62,7 +62,12 @@ fn read_reply(stdout: &str, stderr: &str) -> Result<Version> {
             status.trim()
         ),
         "000" | "" => {
+            // `curl: (6) Could not resolve host: …` → `Could not resolve host: …`.
             let why = stderr.trim().trim_start_matches("curl: ");
+            let why = why
+                .strip_prefix('(')
+                .and_then(|rest| rest.split_once(") "))
+                .map_or(why, |(_, message)| message);
             bail!("couldn't reach GitHub to check for a release ({why}); check your connection")
         }
         other => bail!("GitHub answered HTTP {other} when asked for the latest release"),
@@ -97,7 +102,7 @@ mod tests {
         );
         assert!(
             offline.contains("couldn't reach GitHub")
-                && offline.contains("(6) Could not resolve host: api.github.com"),
+                && offline.contains("(Could not resolve host: api.github.com)"),
             "{offline}"
         );
         assert!(err("\n502", "").contains("HTTP 502"));
