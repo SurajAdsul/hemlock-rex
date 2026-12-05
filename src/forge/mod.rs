@@ -274,13 +274,6 @@ impl fmt::Display for ForgeError {
 
 impl std::error::Error for ForgeError {}
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the diff viewer posts comments in the next commit"
-    )
-)]
 pub trait Forge: Send + Sync {
     /// One call to the host, so a listing is one round trip.
     fn list(
@@ -324,13 +317,6 @@ pub struct PrPatch {
 }
 
 /// Where a posted comment goes.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the diff viewer posts comments in the next commit"
-    )
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Anchor {
     /// Lines `start..=end` of one side of a file, at the head commit.
@@ -347,13 +333,6 @@ pub enum Anchor {
     Pr,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the diff viewer posts comments in the next commit"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffSide {
     /// The base: removed and unchanged lines, numbered as before.

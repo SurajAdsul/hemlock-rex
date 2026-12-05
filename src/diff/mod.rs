@@ -6,6 +6,7 @@ pub mod blobs;
 pub mod comments;
 pub mod layout;
 pub mod patch;
+pub mod post;
 pub mod render;
 pub mod screen;
 pub mod source;
@@ -15,8 +16,8 @@ pub mod words;
 
 use crate::config::{Config, DiffLayout};
 use crate::features::{ActionSpec, Feature, MenuEntry};
-use crate::forge::Forge;
 use crate::forge::github::GitHub;
+use crate::forge::{Anchor, Forge, ItemRef};
 use crate::paths::Dirs;
 use crate::view::app::{self, Effect, Env};
 use anyhow::{Context, Result, bail};
@@ -107,6 +108,14 @@ pub enum Job {
     },
     /// Report file changes in the worktree holding `cwd`.
     Watch { cwd: PathBuf },
+    /// Post comment `id` of the review `key` to the PR.
+    Post {
+        item: ItemRef,
+        key: String,
+        id: u64,
+        anchor: Anchor,
+        body: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +130,12 @@ pub enum Done {
     /// The watcher couldn't start; the diff reloads only with `r`.
     Unwatched {
         reason: String,
+    },
+    /// The posted comment's URL.
+    Posted {
+        key: String,
+        id: u64,
+        result: Result<String, String>,
     },
 }
 
@@ -147,6 +162,20 @@ pub fn start(job: Job, forge: Arc<dyn Forge>, send: impl Fn(Done) -> bool + Send
                     .map(Arc::new)
                     .map_err(|err| format!("{err:#}"));
                 send(Done::Loaded { generation, result });
+            });
+        }
+        Job::Post {
+            item,
+            key,
+            id,
+            anchor,
+            body,
+        } => {
+            std::thread::spawn(move || {
+                let result = forge
+                    .post_comment(&item, &anchor, &body)
+                    .map_err(|err| err.to_string());
+                send(Done::Posted { key, id, result });
             });
         }
         Job::Watch { cwd } => {

@@ -53,6 +53,7 @@ pub struct DiffScreen {
     reload_again: bool,
     /// The body's size at the last draw.
     size: Cell<(u16, u16)>,
+    posts: super::post::Posts,
 }
 
 enum Overlay {
@@ -117,6 +118,7 @@ impl DiffScreen {
             loading: false,
             reload_again: false,
             size: Cell::new((80, 24)),
+            posts: Default::default(),
         };
         let mut effects = screen.reload();
         if live {
@@ -736,6 +738,11 @@ impl DiffScreen {
                             return effects;
                         }
                     }
+                    KeyCode::Char('p') => {
+                        if let Some(id) = id {
+                            return self.posts.start(self.loaded.as_deref(), &self.review, id);
+                        }
+                    }
                     KeyCode::Char('y') => {
                         if let Some(comment) = id.and_then(|id| self.review.get(id)) {
                             return vec![Effect::Copy {
@@ -755,7 +762,8 @@ impl DiffScreen {
                     KeyCode::Esc => self.overlay = Overlay::None,
                     KeyCode::Enter if alt || shift => text.push('\n'),
                     KeyCode::Char('j') if ctrl => text.push('\n'),
-                    KeyCode::Enter => return self.finish_input(),
+                    KeyCode::Char('g') if ctrl => return self.finish_input(true),
+                    KeyCode::Enter => return self.finish_input(false),
                     KeyCode::Backspace => {
                         text.pop();
                     }
@@ -776,7 +784,7 @@ impl DiffScreen {
         }
     }
 
-    fn finish_input(&mut self) -> Vec<Effect> {
+    fn finish_input(&mut self, post: bool) -> Vec<Effect> {
         let Overlay::Input { purpose, text } = std::mem::replace(&mut self.overlay, Overlay::None)
         else {
             return Vec::new();
@@ -785,21 +793,24 @@ impl DiffScreen {
         if body.is_empty() {
             return vec![Effect::Say("Left empty, so nothing was saved".into())];
         }
-        let said = match purpose {
+        let (id, said) = match purpose {
             Purpose::New(target) => {
                 let id = self.review.add(target, body, jiff::Timestamp::now());
                 let place = self.review.get(id).map(|c| c.place()).unwrap_or_default();
-                format!("Saved a comment on {place}")
+                (id, format!("Saved a comment on {place}"))
             }
             Purpose::Edit(id) => {
                 self.review.edit(id, body);
-                "Saved the comment".to_owned()
+                (id, "Saved the comment".to_owned())
             }
         };
         self.select_from = None;
         self.relayout_keeping_place();
         let mut effects = self.save();
         effects.push(Effect::Say(said));
+        if post {
+            effects.extend(self.posts.start(self.loaded.as_deref(), &self.review, id));
+        }
         effects
     }
 
@@ -956,7 +967,8 @@ impl DiffScreen {
                     last.push_span(Span::styled("▏", Style::new().fg(Color::Blue)));
                 }
                 lines.push(Line::from(
-                    "enter save · alt+enter new line · esc cancel".fg(Color::DarkGray),
+                    "enter save · ctrl+g save and post to the PR · alt+enter new line · esc cancel"
+                        .fg(Color::DarkGray),
                 ));
                 let height = (lines.len() as u16 + 2).min(area.height);
                 let rect = Rect {
@@ -1053,13 +1065,16 @@ impl DiffScreen {
             .map(|(n, c)| {
                 let pointer = if n == selected { "▸ " } else { "  " };
                 let first = c.body.lines().next().unwrap_or_default().to_owned();
-                let line = Line::from(vec![
+                let mut line = Line::from(vec![
                     Span::styled(
                         format!("{pointer}{}  ", c.place()),
                         Style::new().fg(Color::Blue),
                     ),
                     Span::styled(first, Style::new().fg(Color::Yellow)),
                 ]);
+                if c.posted.is_some() {
+                    line.push_span(Span::styled("  ✓ posted", Style::new().fg(Color::Green)));
+                }
                 if n == selected {
                     line.add_modifier(Modifier::BOLD)
                 } else {
@@ -1068,7 +1083,8 @@ impl DiffScreen {
             })
             .collect();
         lines.push(Line::from(
-            " enter jump · e edit · d delete · y copy · esc close".fg(Color::DarkGray),
+            " enter jump · e edit · d delete · y copy · p post to the PR · esc close"
+                .fg(Color::DarkGray),
         ));
         frame.render_widget(Clear, rect);
         frame.render_widget(
@@ -1103,7 +1119,8 @@ const HELP: &[(&str, &str)] = &[
         "comment on the line or selection (a file note on a header)",
     ),
     ("F  M", "note on this file, or on the whole change"),
-    ("m", "comments: jump, edit, delete, copy"),
+    ("m", "comments: jump, edit, delete, copy, post to the PR"),
+    ("ctrl+g", "in a comment box: save it and post it to the PR"),
     ("y  Y", "copy these lines, or every comment"),
     ("r", "reload (working-tree diffs reload by themselves)"),
     ("q", "quit"),
@@ -1158,6 +1175,14 @@ impl Screen for DiffScreen {
                 }
             }
             DiffDone::Changed { .. } => Vec::new(),
+            DiffDone::Posted { key, id, result } => {
+                let Some(said) = self.posts.finish(&mut self.review, key, *id, result) else {
+                    return Vec::new();
+                };
+                let mut effects = self.save();
+                effects.push(said);
+                effects
+            }
             DiffDone::Unwatched { reason } => {
                 vec![Effect::Say(format!(
                     "Not watching for changes ({reason}); r reloads"
@@ -1226,7 +1251,9 @@ impl Screen for DiffScreen {
         let text = match (&self.overlay, self.select_from.is_some()) {
             (Overlay::Input { .. }, _) => " enter save · alt+enter new line · esc cancel",
             (Overlay::Files { .. }, _) => " type to filter · ↑↓ move · enter open · esc close",
-            (Overlay::Comments { .. }, _) => " enter jump · e edit · d delete · y copy · esc close",
+            (Overlay::Comments { .. }, _) => {
+                " enter jump · e edit · d delete · y copy · p post · esc close"
+            }
             (Overlay::Help, _) => " any key closes",
             (Overlay::None, true) => " selecting · c comment · y copy · esc clear",
             (Overlay::None, false) => {

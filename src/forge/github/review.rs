@@ -93,13 +93,6 @@ fn blob_text(blob: &Value, max_bytes: u64) -> Option<String> {
         .flatten()
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the diff viewer posts comments in the next commit"
-    )
-)]
 pub fn post_comment(gh: &Gh, pr: &ItemRef, at: &Anchor, body: &str) -> Result<String, ForgeError> {
     let (repo, n) = (&pr.repo, pr.number);
     let (path, request) = match at {
