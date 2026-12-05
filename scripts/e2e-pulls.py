@@ -379,6 +379,19 @@ def lua_action(session):
     shown = screen(session, pane)
     check("…by typing hemlock pr at its prompt, not hl, as the hemlock on its PATH is this binary",
           "e2e% hemlock pr" in shown, shown[-400:])
+    # A bin whose place fails, as one would with no Rex to call back.
+    failing = os.path.join(TMP, "hemlock-failing-place")
+    with open(failing, "w") as f:
+        f.write(f'#!/bin/sh\n[ "$2" = place ] && {{ echo "Error: no rex to call" >&2; exit 1; }}\nexec "{BIN}" "$@"\n')
+    os.chmod(failing, 0o755)
+    with open(script, "w") as f:
+        f.write(f'dofile({json.dumps(plugin + "/init.lua")}).setup({{ bin = {json.dumps(failing)}, dir = {json.dumps(plugin)} }})\n'
+                'local _, err = rex.invoke("hemlock_pulls_open")\n'
+                'if err then error(err, 0) end\n')
+    run = subprocess.run(["rex", "do", "-s", session, "-b", pane, script], env=env, capture_output=True, text=True)
+    check("…and when place fails, the action reports why instead of doing nothing",
+          run.returncode != 0 and "couldn't open pull requests: no rex to call" in run.stderr,
+          (run.returncode, run.stderr))
 
 
 if __name__ == "__main__":

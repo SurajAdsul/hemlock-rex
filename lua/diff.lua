@@ -9,6 +9,10 @@ local M = {}
 local SHELL = "com.superlogical.terminal.shell"
 local LABEL = "hemlock:diff"
 
+local function trim(text)
+  return (tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
 function M.setup(opts)
   local bin = opts.bin
 
@@ -32,9 +36,14 @@ function M.setup(opts)
       end
       local argv = { bin, "rex", "place", ctx.block_id, LABEL, "--session", ctx.session_id, "--" }
       for _, arg in ipairs(args) do table.insert(argv, arg) end
-      -- Detached: place calls back into Rex to type, split or switch.
-      local _, err = rex.exec.start(argv, { detach = true })
-      if err ~= nil then error("HemLock: couldn't open the diff (" .. tostring(err) .. ")", 0) end
+      -- Waits for place, which calls back into Rex to type, split or
+      -- switch, so its error reaches you as Rex's message.
+      local result, err = rex.exec(argv, { timeout = 10 })
+      if result == nil then error("HemLock: couldn't run " .. tostring(bin) .. " (" .. tostring(err) .. ")", 0) end
+      if not result.ok then
+        local why = trim(result.stderr):gsub("^[Ee]rror:%s*", "")
+        error("HemLock: couldn't open the diff" .. (why ~= "" and (": " .. why) or ""), 0)
+      end
     end
   end
 

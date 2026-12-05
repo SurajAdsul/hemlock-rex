@@ -8,6 +8,10 @@ local M = {}
 local SHELL = "com.superlogical.terminal.shell"
 local LABEL = "hemlock:pulls"
 
+local function trim(text)
+  return (tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
 function M.setup(opts)
   local bin = opts.bin
 
@@ -32,11 +36,15 @@ function M.setup(opts)
           if err ~= nil then error("HemLock: couldn't open a tab: " .. tostring(err), 0) end
           return
         end
-        -- Detached: place calls back into Rex to type, split or switch.
-        local _, err = rex.exec.start({
-          bin, "rex", "place", ctx.block_id, LABEL, "--session", ctx.session_id, "--", "pr",
-        }, { detach = true })
-        if err ~= nil then error("HemLock: couldn't open pull requests (" .. tostring(err) .. ")", 0) end
+        local argv = { bin, "rex", "place", ctx.block_id, LABEL, "--session", ctx.session_id, "--", "pr" }
+        -- Waits for place, which calls back into Rex to type, split or
+        -- switch, so its error reaches you as Rex's message.
+        local result, err = rex.exec(argv, { timeout = 10 })
+        if result == nil then error("HemLock: couldn't run " .. tostring(bin) .. " (" .. tostring(err) .. ")", 0) end
+        if not result.ok then
+          local why = trim(result.stderr):gsub("^[Ee]rror:%s*", "")
+          error("HemLock: couldn't open pull requests" .. (why ~= "" and (": " .. why) or ""), 0)
+        end
       end,
     },
   }
