@@ -22,10 +22,7 @@ impl Dirs {
             return Ok(Dirs::under(Path::new(&root)));
         }
         let home = home()?;
-        let config = non_empty(std::env::var_os("XDG_CONFIG_HOME"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config"))
-            .join("hemlock");
+        let config = config_home()?.join("hemlock");
         let state = non_empty(std::env::var_os("XDG_STATE_HOME"))
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local/state"))
@@ -43,6 +40,23 @@ impl Dirs {
             prompts: root.join("prompts"),
             usage_file: root.join("state/usage.json"),
         }
+    }
+}
+
+/// `$XDG_CONFIG_HOME`, else `~/.config`.
+pub fn config_home() -> Result<PathBuf> {
+    match non_empty(std::env::var_os("XDG_CONFIG_HOME")) {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(home()?.join(".config")),
+    }
+}
+
+/// `$CARGO_HOME`, else `~/.cargo`: where `cargo install` and HemLock's
+/// shell installer put the binary, under `bin/`.
+pub fn cargo_home() -> Result<PathBuf> {
+    match non_empty(std::env::var_os("CARGO_HOME")) {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(home()?.join(".cargo")),
     }
 }
 
