@@ -103,6 +103,7 @@ def setup():
     write(os.path.join(FAKEBIN, "pbcopy"), f"#!/bin/sh\ncat > '{CLIPBOARD}'\n")
     os.chmod(os.path.join(FAKEBIN, "pbcopy"), 0o755)
     os.symlink(BIN, os.path.join(HLBIN, "hl"))
+    os.symlink(BIN, os.path.join(HLBIN, "hemlock"))
     git("init", "-q", "-b", "main")
     git("config", "user.email", "e2e@example.com")
     git("config", "user.name", "e2e")
@@ -358,7 +359,7 @@ def lua_action(session):
     check("the ⇧⌘D action opens the diff in an idle pane", run.returncode == 0 and header("app.rs")(shown),
           (run.stderr, shown[:400]))
     shown = quit_viewer(session, pane)
-    check("…by typing hl diff at its prompt", "e2e% hl diff" in shown, shown[-400:])
+    check("…by typing hemlock diff at its prompt, never hl", "e2e% hemlock diff" in shown, shown[-400:])
 
 
 def agent_log():
