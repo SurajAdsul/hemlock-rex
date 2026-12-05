@@ -1,0 +1,469 @@
+//! Finding panes and what runs in them: sessions, blocks, processes and
+//! the status programs report. Each reply is parsed here into types.
+
+#![expect(
+    dead_code,
+    reason = "agent routing (phase 2) and pane placement use the rest of this API"
+)]
+
+use super::Rex;
+use crate::rex::ids::{BlockId, SessionId, WindowId};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+/// One process in a pane, as the terminal's `process` method reports it.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Process {
+    /// The executable's file name, such as `zsh`.
+    pub name: String,
+    /// As the process shows it now, such as `-zsh` for a login shell.
+    pub argv0: Option<String>,
+    /// For an interpreter, the script it runs, as the user named it.
+    pub script: Option<String>,
+    pub cwd: Option<PathBuf>,
+    /// Symlinks resolved.
+    pub path: Option<PathBuf>,
+    /// The path it was started through, before symlinks were resolved.
+    pub invoked_path: Option<PathBuf>,
+}
+
+/// The processes in a pane.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Processes {
+    /// The shell at its prompt, or the command it runs.
+    pub foreground: Option<Process>,
+    /// The process the terminal started; `login` for a macOS login shell.
+    pub child: Option<Process>,
+    /// From the foreground's parent out to `child`, nearest first. Empty
+    /// when the foreground is the child.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub ancestors: Vec<Process>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SessionInfo {
+    #[serde(rename = "session_id")]
+    pub id: SessionId,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockInfo {
+    pub id: BlockId,
+    pub label: String,
+    /// The window (tab) it's in; `None` for a detached block.
+    pub window: Option<WindowId>,
+    /// Such as `com.superlogical.terminal`.
+    pub creator: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawBlock {
+    block_id: Option<BlockId>,
+    #[serde(default)]
+    label: String,
+    window_id: Option<WindowId>,
+    creator_name: Option<String>,
+}
+
+/// What a program in a pane last said it was doing (OSC 7501).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramStatus {
+    /// As the program named itself, such as `claude-code`.
+    pub app: Option<String>,
+    pub state: ProgramState,
+    pub updated_at: jiff::Timestamp,
+    pub msg: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramState {
+    Idle,
+    Working,
+    Done,
+    Waiting,
+    Input,
+    Question,
+    Blocked,
+    Error,
+    Other(String),
+}
+
+impl ProgramState {
+    /// Rex 1.0.1 reports a question as `blocked` with kind `question`.
+    fn parse(state: &str, kind: Option<&str>) -> ProgramState {
+        match (state, kind) {
+            ("blocked", Some("question")) | ("question", _) => ProgramState::Question,
+            ("blocked", _) => ProgramState::Blocked,
+            ("idle", _) => ProgramState::Idle,
+            ("working", _) => ProgramState::Working,
+            ("done", _) => ProgramState::Done,
+            ("waiting", _) => ProgramState::Waiting,
+            ("input", _) => ProgramState::Input,
+            ("error", _) => ProgramState::Error,
+            (other, _) => ProgramState::Other(other.to_owned()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct StatusRecord {
+    /// Absent on the root record, the one for the pane as a whole.
+    id: Option<String>,
+    state: String,
+    kind: Option<String>,
+    app: Option<String>,
+    effective_app: Option<String>,
+    msg: Option<String>,
+    updated_at: String,
+}
+
+impl TryFrom<StatusRecord> for ProgramStatus {
+    type Error = anyhow::Error;
+
+    fn try_from(r: StatusRecord) -> Result<ProgramStatus> {
+        Ok(ProgramStatus {
+            state: ProgramState::parse(&r.state, r.kind.as_deref()),
+            app: r.app.or(r.effective_app),
+            updated_at: r
+                .updated_at
+                .parse()
+                .with_context(|| format!("reading the status time {:?}", r.updated_at))?,
+            msg: r.msg,
+        })
+    }
+}
+
+/// Where a new pane goes, beside its anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Split {
+    Right,
+    Below,
+}
+
+/// Which window a session shows, and the focused block in each window.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SessionView {
+    #[serde(rename = "active_window_id")]
+    pub active_window: Option<WindowId>,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub windows: Vec<WindowFocus>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WindowFocus {
+    #[serde(rename = "window_id")]
+    pub window: WindowId,
+    #[serde(rename = "focused_block_id")]
+    pub focused: Option<BlockId>,
+}
+
+/// Rex sends `null` for an empty list.
+fn null_as_empty<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
+}
+
+impl Rex {
+    pub fn process(&self, session: &SessionId, block: &BlockId) -> Result<Processes> {
+        self.block_method(session, block, "process", json!({}))
+    }
+
+    /// The pane-wide status, from the record a program reported without an
+    /// id; `None` when no program has reported one.
+    pub fn program_status(
+        &self,
+        session: &SessionId,
+        block: &BlockId,
+    ) -> Result<Option<ProgramStatus>> {
+        program_status_from(self.block_method(session, block, "program_status", json!({}))?)
+    }
+
+    pub fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
+        #[derive(Deserialize)]
+        struct Reply {
+            #[serde(default, deserialize_with = "null_as_empty")]
+            sessions: Vec<SessionInfo>,
+        }
+        let reply: Reply = self.call("session.list", &json!({}))?;
+        Ok(reply.sessions)
+    }
+
+    /// Every block in the session, detached ones included.
+    pub fn list_blocks(&self, session: &SessionId) -> Result<Vec<BlockInfo>> {
+        blocks_from(self.call(
+            "session.list_blocks",
+            &json!({ "session_id": session.as_str() }),
+        )?)
+    }
+
+    /// The session holding `block`, such as the pane in `REX_BLOCK`.
+    pub fn session_of(&self, block: &BlockId) -> Result<SessionId> {
+        for session in self.list_sessions()? {
+            if self
+                .list_blocks(&session.id)?
+                .iter()
+                .any(|b| &b.id == block)
+            {
+                return Ok(session.id);
+            }
+        }
+        bail!("no Rex session has the pane {block}")
+    }
+
+    /// Opens the pane `layout` describes beside `anchor`, without moving
+    /// focus, and returns its block.
+    pub fn new_split(
+        &self,
+        session: &SessionId,
+        anchor: &BlockId,
+        split: Split,
+        layout: Value,
+    ) -> Result<BlockId> {
+        let direction = match split {
+            Split::Right => "horizontal",
+            Split::Below => "vertical",
+        };
+        new_block_from(self.call(
+            "session.new_split",
+            &json!({
+                "session_id": session.as_str(),
+                "anchor_id": anchor.as_str(),
+                "direction": direction,
+                "side": "after",
+                "layout": layout,
+            }),
+        )?)
+    }
+
+    pub fn inspect_session(&self, session: &SessionId) -> Result<SessionView> {
+        self.call("session.view", &json!({ "session_id": session.as_str() }))
+    }
+}
+
+fn program_status_from(reply: Value) -> Result<Option<ProgramStatus>> {
+    #[derive(Deserialize)]
+    struct Reply {
+        #[serde(default, deserialize_with = "null_as_empty")]
+        records: Vec<StatusRecord>,
+    }
+    let reply: Reply = serde_json::from_value(reply).context("reading program_status")?;
+    reply
+        .records
+        .into_iter()
+        .find(|r| r.id.is_none())
+        .map(ProgramStatus::try_from)
+        .transpose()
+}
+
+fn blocks_from(reply: Value) -> Result<Vec<BlockInfo>> {
+    #[derive(Deserialize)]
+    struct Reply {
+        #[serde(default, deserialize_with = "null_as_empty")]
+        blocks: Vec<RawBlock>,
+    }
+    let reply: Reply = serde_json::from_value(reply).context("reading session.list_blocks")?;
+    Ok(reply
+        .blocks
+        .into_iter()
+        .filter_map(|b| {
+            Some(BlockInfo {
+                id: b.block_id?,
+                label: b.label,
+                window: b.window_id,
+                creator: b.creator_name,
+            })
+        })
+        .collect())
+}
+
+fn new_block_from(reply: Value) -> Result<BlockId> {
+    #[derive(Deserialize)]
+    struct Reply {
+        #[serde(default, deserialize_with = "null_as_empty")]
+        block_ids: Vec<Option<BlockId>>,
+    }
+    let reply: Reply = serde_json::from_value(reply).context("reading session.new_split")?;
+    reply
+        .block_ids
+        .into_iter()
+        .flatten()
+        .next()
+        .context("session.new_split made no block")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> Value {
+        let path = format!(
+            "{}/src/rex/fixtures/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+    }
+
+    fn id<T: std::str::FromStr>(s: &str) -> T
+    where
+        T::Err: std::fmt::Debug,
+    {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn reads_the_pane_status_from_claude_codes_root_record() {
+        let status = program_status_from(fixture("program_status.claude"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.app.as_deref(), Some("claude-code"));
+        assert_eq!(status.state, ProgramState::Working);
+        assert_eq!(
+            status.updated_at,
+            "2026-12-05T17:40:30.499755Z".parse().unwrap()
+        );
+        assert_eq!(status.msg, None);
+    }
+
+    #[test]
+    fn a_blocked_question_reads_as_a_question() {
+        let status = program_status_from(fixture("program_status.blocked"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.state, ProgramState::Question);
+        assert_eq!(status.app.as_deref(), Some("probe"));
+    }
+
+    #[test]
+    fn no_reports_means_no_status() {
+        assert_eq!(program_status_from(json!({ "records": [] })).unwrap(), None);
+    }
+
+    #[test]
+    fn every_state_rex_or_an_agent_reports_has_a_variant() {
+        let cases = [
+            ("idle", None, ProgramState::Idle),
+            ("working", None, ProgramState::Working),
+            ("done", None, ProgramState::Done),
+            ("waiting", None, ProgramState::Waiting),
+            ("input", None, ProgramState::Input),
+            ("question", None, ProgramState::Question),
+            ("blocked", Some("permission"), ProgramState::Blocked),
+            ("blocked", None, ProgramState::Blocked),
+            ("error", None, ProgramState::Error),
+            ("paused", None, ProgramState::Other("paused".into())),
+        ];
+        for (state, kind, want) in cases {
+            assert_eq!(ProgramState::parse(state, kind), want, "{state} {kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_status_with_an_unreadable_time_is_an_error() {
+        let reply = json!({ "records": [{ "state": "idle", "updated_at": "yesterday" }] });
+        assert!(program_status_from(reply).is_err());
+    }
+
+    #[test]
+    fn reads_foreground_child_and_ancestors() {
+        let p: Processes = serde_json::from_value(fixture("process")).unwrap();
+        let fg = p.foreground.unwrap();
+        assert_eq!(fg.name, "Python");
+        assert_eq!(fg.script.as_deref(), Some("/Users/me/work/sleeper.py"));
+        assert_eq!(fg.cwd, Some(PathBuf::from("/Users/me/work")));
+        assert!(fg.invoked_path.is_some() && fg.path.is_some());
+        let names: Vec<_> = p.ancestors.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["zsh", "login"]);
+        assert_eq!(p.ancestors[0].argv0.as_deref(), Some("-zsh"));
+        let child = p.child.unwrap();
+        assert_eq!((child.name.as_str(), child.cwd), ("login", None));
+    }
+
+    #[test]
+    fn missing_ancestors_read_as_none() {
+        let p: Processes =
+            serde_json::from_value(json!({ "last_exit": null, "ancestors": null })).unwrap();
+        assert!(p.ancestors.is_empty() && p.foreground.is_none());
+    }
+
+    #[test]
+    fn reads_sessions() {
+        #[derive(Deserialize)]
+        struct Reply {
+            sessions: Vec<SessionInfo>,
+        }
+        let reply: Reply = serde_json::from_value(fixture("session.list")).unwrap();
+        assert_eq!(reply.sessions[0].label, "hemlock-probe");
+        assert_eq!(
+            reply.sessions[0].id,
+            id::<SessionId>("session:01a2474b-67cc-7203-88b7-08173fe41216")
+        );
+    }
+
+    #[test]
+    fn reads_blocks_with_their_window_and_creator() {
+        let blocks = blocks_from(fixture("session.list_blocks")).unwrap();
+        assert_eq!(
+            blocks[0],
+            BlockInfo {
+                id: id("block:01a2474b-67cc-7298-bb41-8afb3aeefc9f"),
+                label: "sh1".into(),
+                window: Some(id("window:01a2474b-67da-7762-9d16-efa1f563eb82")),
+                creator: Some("com.superlogical.terminal".into()),
+            }
+        );
+        assert_eq!(blocks.len(), 2);
+    }
+
+    #[test]
+    fn a_detached_block_has_no_window() {
+        let reply = json!({ "blocks": [
+            { "block_id": "block:1", "label": "x", "placement": "detached" },
+            { "block_id": null, "label": "gone", "placement": "detached" },
+        ]});
+        let blocks = blocks_from(reply).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].window, None);
+    }
+
+    #[test]
+    fn a_split_returns_its_new_block() {
+        assert_eq!(
+            new_block_from(fixture("session.new_split")).unwrap(),
+            id::<BlockId>("block:01a2474c-b9e1-7cfc-a2ac-7a87e39e91ad")
+        );
+        assert!(new_block_from(json!({ "block_ids": null })).is_err());
+    }
+
+    #[test]
+    fn reads_the_active_window_and_each_windows_focus() {
+        let view: SessionView = serde_json::from_value(fixture("session.view")).unwrap();
+        assert_eq!(
+            view.active_window,
+            Some(id("window:01a2474b-67e4-71e0-b757-6a880f9d8314"))
+        );
+        let focus: Vec<_> = view
+            .windows
+            .iter()
+            .map(|w| (w.window.as_str(), w.focused.as_ref().map(|b| b.as_str())))
+            .collect();
+        assert_eq!(
+            focus,
+            [
+                (
+                    "window:01a2474b-67da-7762-9d16-efa1f563eb82",
+                    Some("block:01a2474b-67cc-7298-bb41-8afb3aeefc9f")
+                ),
+                (
+                    "window:01a2474b-67e4-71e0-b757-6a880f9d8314",
+                    Some("block:01a2474b-67da-77a8-9d65-7850c09ee031")
+                ),
+            ]
+        );
+    }
+}

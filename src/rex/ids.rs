@@ -9,6 +9,7 @@ macro_rules! rex_id {
         pub struct $name(String);
 
         impl $name {
+            #[allow(dead_code, reason = "not every kind of id is sent back to Rex yet")]
             pub fn as_str(&self) -> &str {
                 &self.0
             }
@@ -25,6 +26,14 @@ macro_rules! rex_id {
             }
         }
 
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                String::deserialize(d)?
+                    .parse()
+                    .map_err(serde::de::Error::custom)
+            }
+        }
+
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(&self.0)
@@ -35,6 +44,7 @@ macro_rules! rex_id {
 
 rex_id!(SessionId, "session:");
 rex_id!(BlockId, "block:");
+rex_id!(WindowId, "window:");
 
 #[cfg(test)]
 mod tests {

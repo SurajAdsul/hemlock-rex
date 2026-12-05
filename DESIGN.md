@@ -42,8 +42,9 @@ hemlock/
     features.rs              FEATURES table
     config.rs                ~/.config/hemlock/config.toml → Config (parsed once, at the boundary)
     rex/
-      ids.rs                 SessionId, BlockId, LayerId newtypes
+      ids.rs                 SessionId, BlockId, WindowId newtypes
       client.rs              typed calls; shells out to `rex api call` (socket protocol is undocumented)
+      client/panes.rs        sessions, blocks, processes, program status, splits, session view
       install.rs             write plugin dir, splice managed block, `rex config reload`
       paste.rs               encode(text, PasteMode) → bytes; deliver to Target (shared with agent)
     prompts/

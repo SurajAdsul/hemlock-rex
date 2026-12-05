@@ -39,23 +39,22 @@ impl Target {
     /// Asks Rex about the pane: its program, directory and paste mode, with
     /// the three calls in parallel.
     pub fn probe(rex: &Rex, session: SessionId, block: BlockId) -> Result<Target> {
-        let (foreground, pwd, bracketed) = std::thread::scope(|s| {
-            let fg = s.spawn(|| rex.foreground(&session, &block));
+        let (processes, pwd, bracketed) = std::thread::scope(|s| {
+            let fg = s.spawn(|| rex.process(&session, &block));
             let pwd = s.spawn(|| rex.pwd(&session, &block));
             let modes = s.spawn(|| rex.bracketed_paste(&session, &block));
             (join(fg), join(pwd), join(modes))
         });
-        let foreground = foreground?.unwrap_or_default();
+        let foreground = processes?.foreground.unwrap_or_default();
         let cwd = foreground
             .cwd
             .clone()
-            .filter(|c| !c.is_empty())
-            .map(PathBuf::from)
+            .filter(|c| !c.as_os_str().is_empty())
             .or_else(|| pwd.ok().flatten().and_then(|p| cwd_from_pwd(&p)));
         let app = App::from_process(
             foreground.script.as_deref(),
             foreground.argv0.as_deref(),
-            foreground.name.as_deref(),
+            Some(&foreground.name),
         );
         Ok(Target {
             session,

@@ -5,7 +5,7 @@ The decisions this implements are in `docs/pull-requests.md`, and the command sh
 ## Facts this rests on (checked 2026-12-05)
 
 - **One GraphQL call fills the list.** `gh api graphql` with one query returns, per PR: draft, updated, head and base branch, additions and deletions, author, `mergeable`, `mergeStateStatus`, `reviewDecision`, `viewerLatestReview`, requested reviewers, review threads with `isResolved`, and the last commit's `statusCheckRollup.state`. The same query can include aliased `search` fields such as `review-requested:@me`. Measured on cli/cli with 3 rows: rate-limit cost 1, 1.3 s wall time. So the list needs a cache that is shown first and then refreshed.
-- **Rex knows which pane runs an agent.** `program_status` returns `app` (for example `claude-code`), `state` (`idle`, `working`, `done`, `waiting`, `input`, `question`, `blocked`, `error`) and `updated_at`. `process` returns the foreground process's `cwd`. Each call takes about 10 ms.
+- **Rex knows which pane runs an agent.** `program_status` returns `records`; the one without an `id` is the pane's own, with `app` (for example `claude-code`), `state` (`idle`, `working`, `done`, `blocked`, `error`), `kind` for a blocked one (`permission`, `question`, `auth`), `msg` and `updated_at`. Child records (with an `id`) are a program's sub-tasks. `process` returns the foreground process's `cwd`. Each call takes about 10 ms. (Probed on Rex 1.0.1 in phase 0.)
 - **gh records the chosen base repo.** `gh repo set-default` writes `remote.<name>.gh-resolved = base` to git config. Reading git config finds the PR repo without a network call.
 
 ## Shape

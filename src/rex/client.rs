@@ -13,19 +13,12 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+pub mod panes;
+
 const MAC_REX: &str = "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex";
 
 pub struct Rex {
     bin: PathBuf,
-}
-
-/// What a terminal's foreground process reports about itself.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct Foreground {
-    pub name: Option<String>,
-    pub argv0: Option<String>,
-    pub script: Option<String>,
-    pub cwd: Option<String>,
 }
 
 /// What `rex keymap --json` reports: the config the server loaded, and
@@ -97,7 +90,7 @@ impl Rex {
             .with_context(|| format!("reading the reply to {method}"))
     }
 
-    fn block_method<T: DeserializeOwned>(
+    pub(super) fn block_method<T: DeserializeOwned>(
         &self,
         session: &SessionId,
         block: &BlockId,
@@ -113,15 +106,6 @@ impl Rex {
                 "args": args,
             }),
         )
-    }
-
-    pub fn foreground(&self, session: &SessionId, block: &BlockId) -> Result<Option<Foreground>> {
-        #[derive(Deserialize)]
-        struct Reply {
-            foreground: Option<Foreground>,
-        }
-        let reply: Reply = self.block_method(session, block, "process", json!({}))?;
-        Ok(reply.foreground)
     }
 
     /// The directory the shell last reported: a `file://` URL or a path.
