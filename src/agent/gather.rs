@@ -6,13 +6,12 @@ use super::clis::{self, App, Cli};
 use super::rank::{Candidate, Pane, Place, RepoMatch};
 use crate::forge::ItemRef;
 use crate::git::RepoLoc;
-use crate::rex::client::Rex;
 use crate::rex::client::panes::{BlockInfo, Processes, ProgramStatus, SessionInfo, SessionView};
+use crate::rex::client::{Rex, join};
 use crate::rex::ids::{BlockId, SessionId, WindowId};
 use anyhow::{Context, Result, anyhow};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::thread::ScopedJoinHandle;
 
 const TERMINAL: &str = "com.superlogical.terminal";
 
@@ -310,12 +309,6 @@ pub fn repo_match(origin: &Origin, pane: Option<&RepoLoc>) -> RepoMatch {
     } else {
         RepoMatch::Unrelated
     }
-}
-
-fn join<'scope, T>(handle: ScopedJoinHandle<'scope, Result<T>>) -> Result<T> {
-    handle
-        .join()
-        .unwrap_or_else(|_| Err(anyhow!("a Rex call panicked")))
 }
 
 #[cfg(test)]

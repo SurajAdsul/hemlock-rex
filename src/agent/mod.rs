@@ -88,7 +88,7 @@ pub struct SendArgs {
 pub fn agents(args: AgentsArgs) -> Result<()> {
     let dirs = Dirs::from_env()?;
     let config_note = |dirs: &Dirs| -> Result<()> {
-        if let Some((cli, choice::From::Config)) = choice::chosen(dirs)? {
+        if let Some((cli, choice::SetIn::Config)) = choice::chosen(dirs)? {
             eprintln!(
                 "Note: [agents] cli = \"{}\" in {} wins over this.",
                 cli.name,
@@ -132,7 +132,7 @@ pub fn agents(args: AgentsArgs) -> Result<()> {
         .and_then(|(c, _)| installed.iter().position(|(i, _)| *i == c))
         .map_or(0, |i| i + 1);
     let heading = match current {
-        Some((cli, choice::From::Config)) => format!(
+        Some((cli, choice::SetIn::Config)) => format!(
             " Agents · config.toml sets {}, which wins over a choice here ",
             cli.name
         ),

@@ -257,21 +257,19 @@ mod tests {
     /// The route, with candidates named by their block suffix.
     #[derive(Debug, PartialEq, Eq)]
     enum R {
-        Send(&'static str),
-        Choose(Vec<&'static str>),
-        Waiting(&'static str),
+        Send(String),
+        Choose(Vec<String>),
+        Waiting(String),
         Start(Option<&'static str>),
         Clipboard(Why),
     }
 
-    fn name(c: &Candidate) -> &'static str {
-        let suffix = c
-            .pane
+    fn name(c: &Candidate) -> String {
+        c.pane
             .block
             .as_str()
             .trim_start_matches("block:")
-            .to_owned();
-        Box::leak(suffix.into_boxed_str())
+            .to_owned()
     }
 
     fn route(cands: Vec<Candidate>, continuity: Option<&str>, chosen: Option<&str>) -> R {
@@ -294,28 +292,28 @@ mod tests {
                     cand("b-same-tab", Unrelated, Place::SameTab, Idle),
                     cand("a-other-tab", SameWorktree, Place::SameSession, Idle),
                 ],
-                R::Send("a-other-tab"),
+                R::Send("a-other-tab".into()),
             ),
             (
                 vec![
                     cand("remote", SameRemote, Place::SameTab, Idle),
                     cand("repo", SameRepo, Place::SameSession, Working),
                 ],
-                R::Send("repo"),
+                R::Send("repo".into()),
             ),
             (
                 vec![
                     cand("worktree", SameWorktree, Place::SameSession, Working),
                     cand("repo", SameRepo, Place::SameTab, Idle),
                 ],
-                R::Send("worktree"),
+                R::Send("worktree".into()),
             ),
             (
                 vec![
                     cand("unrelated", Unrelated, Place::SameTab, Idle),
                     cand("remote", SameRemote, Place::SameSession, Working),
                 ],
-                R::Send("remote"),
+                R::Send("remote".into()),
             ),
         ];
         for (cands, want) in cases {
@@ -337,7 +335,7 @@ mod tests {
             ];
             assert_eq!(
                 route(cands, None, None),
-                R::Send("near"),
+                R::Send("near".into()),
                 "{near:?} {far:?}"
             );
         }
@@ -351,13 +349,13 @@ mod tests {
         ];
         assert_eq!(
             route(cands.clone(), Some("last-used"), None),
-            R::Send("last-used")
+            R::Send("last-used".into())
         );
         assert_eq!(
             route(cands.clone(), Some("closed"), None),
-            R::Send("best-by-rank")
+            R::Send("best-by-rank".into())
         );
-        assert_eq!(route(cands, None, None), R::Send("best-by-rank"));
+        assert_eq!(route(cands, None, None), R::Send("best-by-rank".into()));
     }
 
     #[test]
@@ -379,7 +377,7 @@ mod tests {
         ];
         assert_eq!(
             route(cands, None, None),
-            R::Choose(vec!["new-done", "old-idle", "working"])
+            R::Choose(vec!["new-done".into(), "old-idle".into(), "working".into()])
         );
     }
 
@@ -389,12 +387,18 @@ mod tests {
             cand("idle", SameWorktree, Place::SameTab, Idle),
             cand("working", SameWorktree, Place::SameTab, Working),
         ];
-        assert_eq!(route(cands, None, None), R::Choose(vec!["idle", "working"]));
+        assert_eq!(
+            route(cands, None, None),
+            R::Choose(vec!["idle".into(), "working".into()])
+        );
         let errored = vec![
             cand("error", SameWorktree, Place::SameTab, Error),
             cand("idle", SameWorktree, Place::SameTab, Idle),
         ];
-        assert_eq!(route(errored, None, None), R::Choose(vec!["idle", "error"]));
+        assert_eq!(
+            route(errored, None, None),
+            R::Choose(vec!["idle".into(), "error".into()])
+        );
     }
 
     #[test]
@@ -407,7 +411,7 @@ mod tests {
                     cand("other", Unrelated, Place::SameTab, Idle),
                 ],
                 None,
-                R::Waiting("blocked"),
+                R::Waiting("blocked".into()),
             ),
             (
                 vec![
@@ -415,7 +419,7 @@ mod tests {
                     cand("ready", SameRepo, Place::SameTab, Working),
                 ],
                 None,
-                R::Send("ready"),
+                R::Send("ready".into()),
             ),
             (
                 vec![
@@ -423,7 +427,7 @@ mod tests {
                     cand("ready", SameRepo, Place::SameSession, Idle),
                 ],
                 None,
-                R::Send("ready"),
+                R::Send("ready".into()),
             ),
             (
                 vec![
@@ -436,7 +440,7 @@ mod tests {
                     cand("ready", SameWorktree, Place::SameTab, Idle),
                 ],
                 Some("last-used"),
-                R::Waiting("last-used"),
+                R::Waiting("last-used".into()),
             ),
             (
                 vec![cand(
@@ -446,7 +450,7 @@ mod tests {
                     Blocked(Wait::Unknown),
                 )],
                 None,
-                R::Waiting("only"),
+                R::Waiting("only".into()),
             ),
         ];
         for (cands, continuity, want) in cases {
@@ -474,7 +478,7 @@ mod tests {
             cand("unrelated", Unrelated, Place::OtherSession, Idle),
             cand("remote", SameRemote, Place::OtherSession, Idle),
         ];
-        assert_eq!(route(cands, None, None), R::Send("remote"));
+        assert_eq!(route(cands, None, None), R::Send("remote".into()));
         let lone = vec![cand("unrelated", Unrelated, Place::OtherSession, Idle)];
         assert_eq!(route(lone, Some("unrelated"), None), R::Start(None));
     }
@@ -484,8 +488,11 @@ mod tests {
         let codex = running(cand("codex", SameWorktree, Place::SameTab, Idle), "codex");
         let claude = cand("claude", Unrelated, Place::SameSession, Working);
         let both = vec![codex.clone(), claude];
-        assert_eq!(route(both.clone(), None, Some("claude")), R::Send("claude"));
-        assert_eq!(route(both.clone(), None, None), R::Send("codex"));
+        assert_eq!(
+            route(both.clone(), None, Some("claude")),
+            R::Send("claude".into())
+        );
+        assert_eq!(route(both.clone(), None, None), R::Send("codex".into()));
         assert_eq!(
             route(vec![codex.clone()], None, Some("claude")),
             R::Start(Some("claude"))

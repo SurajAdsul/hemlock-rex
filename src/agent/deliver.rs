@@ -88,7 +88,6 @@ pub struct Router {
     dirs: Dirs,
     origin: Origin,
     here: Option<Here>,
-    pub chosen: Option<&'static Cli>,
 }
 
 impl Router {
@@ -102,7 +101,6 @@ impl Router {
             dirs,
             origin,
             here: None,
-            chosen,
         };
         let (Some(rex), true) = (&router.rex, router.origin.block.is_some() || pin.is_some())
         else {
@@ -122,7 +120,7 @@ impl Router {
             &router.origin,
             &gathered.candidates,
         );
-        let ranking = rank::rank(gathered.candidates, last.as_ref(), router.chosen);
+        let ranking = rank::rank(gathered.candidates, last.as_ref(), chosen);
         router.here = Some(Here {
             session: gathered.session,
             block,

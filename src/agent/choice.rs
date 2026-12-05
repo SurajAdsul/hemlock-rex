@@ -10,23 +10,23 @@ use std::path::PathBuf;
 
 const FILE: &str = "agent-cli";
 
-/// Where the choice comes from.
+/// Where the choice is set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum From {
+pub enum SetIn {
     Config,
     State,
 }
 
 /// The chosen CLI and where it was set; `None` for any agent pane.
-pub fn chosen(dirs: &Dirs) -> Result<Option<(&'static Cli, From)>> {
+pub fn chosen(dirs: &Dirs) -> Result<Option<(&'static Cli, SetIn)>> {
     let config = Config::load(&dirs.config_file)?;
     if let Some(name) = config.agents.cli {
         let cli = known(&name)
             .with_context(|| format!("in {}, [agents] cli", dirs.config_file.display()))?;
-        return Ok(Some((cli, From::Config)));
+        return Ok(Some((cli, SetIn::Config)));
     }
     match std::fs::read_to_string(dirs.state.join(FILE)) {
-        Ok(text) if !text.trim().is_empty() => Ok(Some((known(text.trim())?, From::State))),
+        Ok(text) if !text.trim().is_empty() => Ok(Some((known(text.trim())?, SetIn::State))),
         _ => Ok(None),
     }
 }
@@ -77,11 +77,11 @@ mod tests {
 
         set(&dirs, clis::named("codex").unwrap()).unwrap();
         let (cli, from) = chosen(&dirs).unwrap().unwrap();
-        assert_eq!((cli.name, from), ("codex", From::State));
+        assert_eq!((cli.name, from), ("codex", SetIn::State));
 
         std::fs::write(&dirs.config_file, "[agents]\ncli = \"claude\"\n").unwrap();
         let (cli, from) = chosen(&dirs).unwrap().unwrap();
-        assert_eq!((cli.name, from), ("claude", From::Config));
+        assert_eq!((cli.name, from), ("claude", SetIn::Config));
 
         std::fs::write(&dirs.config_file, "").unwrap();
         unset(&dirs).unwrap();
