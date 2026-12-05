@@ -256,7 +256,14 @@ impl DiffScreen {
     /// The row showing exactly `anchor`'s line or header, if one does.
     fn locate(&self, anchor: &Anchor) -> Option<usize> {
         let loaded = self.loaded.as_ref()?;
-        let index = |path: &str| loaded.patch.diff.files.iter().position(|f| f.path() == path);
+        let index = |path: &str| {
+            loaded
+                .patch
+                .diff
+                .files
+                .iter()
+                .position(|f| f.path() == path)
+        };
         match anchor {
             Anchor::File(path) => self.layout.headers.get(index(path)?).copied(),
             Anchor::Line { path, side, no } => {
@@ -507,25 +514,50 @@ impl DiffScreen {
                 _ => None,
             })
             .collect();
-        let new: Vec<u32> = codes
-            .iter()
-            .filter_map(|c| c.new.as_ref().map(|n| n.no))
-            .collect();
-        let (side, nos) = if new.is_empty() {
-            let old: Vec<u32> = codes
-                .iter()
-                .filter_map(|c| c.old.as_ref().map(|o| o.no))
-                .collect();
-            (Side::Old, old)
-        } else {
-            (Side::New, new)
-        };
-        Some(Target::Line {
-            file: path,
+        let line = |start_side, start, side, end| Target::Line {
+            file: path.clone(),
             side,
-            start: *nos.iter().min()?,
-            end: *nos.iter().max()?,
-        })
+            start,
+            end,
+            start_side,
+        };
+        let (first, last) = match codes.as_slice() {
+            [] => return None,
+            [one] => {
+                let (side, no) = one.anchor()?;
+                return Some(line(None, no, side, no));
+            }
+            [first, .., last] => (first, last),
+        };
+        let kind = |cell: &Option<super::layout::Cell>, kind| {
+            cell.as_ref().is_some_and(|c| c.kind == kind)
+        };
+        let removed = codes.iter().any(|c| kind(&c.old, Kind::Removed));
+        let added = codes.iter().any(|c| kind(&c.new, Kind::Added));
+        if removed && !added {
+            let (start, end) = (first.old.as_ref()?.no, last.old.as_ref()?.no);
+            return Some(line(None, start, Side::Old, end));
+        }
+        // As GitHub counts lines from the first selected to the last: a
+        // removed line comes before an added one, and unchanged lines
+        // count on the new side.
+        let (start_side, start) = match (&first.old, &first.new) {
+            (Some(old), _) if old.kind == Kind::Removed => (Side::Old, old.no),
+            (_, Some(new)) => (Side::New, new.no),
+            (Some(old), None) => (Side::Old, old.no),
+            (None, None) => return None,
+        };
+        let (side, end) = match (&last.old, &last.new) {
+            (_, Some(new)) => (Side::New, new.no),
+            (Some(old), None) => (Side::Old, old.no),
+            (None, None) => return None,
+        };
+        Some(line(
+            (start_side != side).then_some(start_side),
+            start,
+            side,
+            end,
+        ))
     }
 
     /// The selected lines, or the cursor's line, as text.
@@ -535,6 +567,7 @@ impl DiffScreen {
             side,
             start,
             end,
+            ..
         } = self.target()?
         else {
             return None;
@@ -2001,6 +2034,7 @@ mod tests {
                 side: Side::New,
                 start: 36,
                 end: 37,
+                start_side: None,
             })
         );
     }

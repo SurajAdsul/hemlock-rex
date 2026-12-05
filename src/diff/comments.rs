@@ -21,12 +21,16 @@ pub enum Side {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "on", rename_all = "lowercase")]
 pub enum Target {
-    /// Lines `start..=end` of one side of a file.
+    /// Lines `start..=end` of a file, as GitHub counts them: `end` on
+    /// `side`, and `start` on `start_side` when that differs, for lines
+    /// from a removed one to an added one.
     Line {
         file: String,
         side: Side,
         start: u32,
         end: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_side: Option<Side>,
     },
     /// A note on a whole file.
     File { file: String },
@@ -74,12 +78,13 @@ impl Comment {
                 side,
                 start,
                 end,
+                start_side,
             } => {
-                let old = if *side == Side::Old { " (old)" } else { "" };
-                if start == end {
-                    format!("{file}:{start}{old}")
-                } else {
-                    format!("{file}:{start}-{end}{old}")
+                let old = |side: &Side| if *side == Side::Old { " (old)" } else { "" };
+                match start_side {
+                    Some(first) => format!("{file}:{start}{}-{end}{}", old(first), old(side)),
+                    None if start == end => format!("{file}:{start}{}", old(side)),
+                    None => format!("{file}:{start}-{end}{}", old(side)),
                 }
             }
             Target::File { file } => file.clone(),
@@ -220,6 +225,7 @@ mod tests {
             side: Side::New,
             start: 12,
             end: 14,
+            start_side: None,
         };
         let id = review.add(line, "why 5?".into(), at("2026-12-06T10:00:00Z"));
         review.add(
