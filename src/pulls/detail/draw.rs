@@ -47,9 +47,9 @@ fn spread(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> 
 }
 
 /// Markdown under a bar, as comments and timeline bodies are shown.
-fn body(text: &str, bar: Span<'static>, width: usize) -> Vec<Line<'static>> {
+fn body(md: &markdown::Cache, text: &str, bar: Span<'static>, width: usize) -> Vec<Line<'static>> {
     let lead = INDENT.width() + 4;
-    markdown::render(text, width.saturating_sub(lead).max(10) as u16)
+    md.render(text, width.saturating_sub(lead).max(10) as u16)
         .into_iter()
         .map(|line| {
             let mut spans = vec![Span::raw(INDENT), bar.clone(), Span::raw("   ")];
@@ -408,7 +408,7 @@ fn summary_lines(d: &Detail, width: usize) -> Vec<Line<'static>> {
         ));
     }
     lines.push(Line::default());
-    let text = markdown::render(
+    let text = d.markdown.render(
         &detail.body,
         width.saturating_sub(INDENT.width() * 2) as u16,
     );
@@ -557,7 +557,7 @@ fn timeline_lines(d: &Detail, width: usize, now: jiff::Timestamp) -> Vec<Line<'s
         lines.push(bar());
         lines.push(event_line(mark, text, event.at, now, width));
         if let Some(text) = text_body.filter(|b| !b.trim().is_empty()) {
-            lines.extend(body(text, dim("│"), width));
+            lines.extend(body(&d.markdown, text, dim("│"), width));
         }
     }
     lines
@@ -592,7 +592,7 @@ fn comments_lines(
         let hint = if picked { "enter replies · " } else { "" };
         match entry {
             Entry::Thread(thread) => {
-                thread_lines(thread, picked, hint, bar, width, now, &mut lines);
+                thread_lines(&d.markdown, thread, picked, bar, width, now, &mut lines);
             }
             Entry::Said {
                 author,
@@ -621,7 +621,7 @@ fn comments_lines(
                     vec![dim(format!("{hint}{}", ago(*at, now))), Span::raw(" ")],
                     width,
                 ));
-                lines.extend(body(text, bar.clone(), width));
+                lines.extend(body(&d.markdown, text, bar.clone(), width));
             }
         }
         spans.push((start, lines.len()));
@@ -631,14 +631,15 @@ fn comments_lines(
 }
 
 fn thread_lines(
+    md: &markdown::Cache,
     thread: &Thread,
     picked: bool,
-    hint: &str,
     bar: Span<'static>,
     width: usize,
     now: jiff::Timestamp,
     lines: &mut Vec<Line<'static>>,
 ) {
+    let hint = if picked { "enter replies · " } else { "" };
     let mark = match (picked, thread.resolved) {
         (true, _) => Span::raw("▶").fg(Color::Cyan),
         (false, false) => Span::raw("●").fg(Color::Yellow),
@@ -713,7 +714,7 @@ fn thread_lines(
             Span::raw(comment.author.clone()).bold(),
             dim(format!(" · {}", ago(comment.at, now))),
         ]));
-        lines.extend(body(&comment.body, bar.clone(), width));
+        lines.extend(body(md, &comment.body, bar.clone(), width));
     }
 }
 

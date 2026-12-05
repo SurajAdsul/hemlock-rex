@@ -190,6 +190,8 @@ pub struct Detail {
     mode: Mode,
     /// An action under way; one at a time.
     busy: Option<Action>,
+    /// The bodies as drawn, so a redraw doesn't parse them again.
+    markdown: crate::view::markdown::Cache,
 }
 
 impl Detail {
@@ -217,6 +219,7 @@ impl Detail {
             log: None,
             mode: Mode::Browse,
             busy: None,
+            markdown: Default::default(),
         };
         let effects = detail.reload();
         (detail, effects)
