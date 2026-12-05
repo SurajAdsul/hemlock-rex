@@ -329,12 +329,15 @@ pub struct PrPatch {
 /// Where a posted comment goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Anchor {
-    /// Lines `start..=end` of one side of a file, at the head commit.
+    /// Lines of a file at the head commit, from `start` on `start_side`
+    /// to `end` on `side`; the sides differ for lines from a removed one
+    /// to an added one.
     Line {
         commit: String,
         path: String,
-        side: DiffSide,
+        start_side: DiffSide,
         start: u32,
+        side: DiffSide,
         end: u32,
     },
     /// The whole file, at the head commit.

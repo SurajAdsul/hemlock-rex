@@ -31,17 +31,6 @@ impl Posts {
         if let Some(url) = &comment.posted {
             return vec![Effect::Say(format!("Already posted: {url}"))];
         }
-        if let Target::Line {
-            start_side: Some(_),
-            ..
-        } = comment.target
-        {
-            return vec![Effect::Say(
-                "Can't post a comment from a removed line to an added one; \
-                 comment on each side's lines (i shows them apart)"
-                    .into(),
-            )];
-        }
         if !self.in_flight.insert(id) {
             return vec![Effect::Say(format!(
                 "Posting the comment on {}…",
@@ -92,17 +81,21 @@ fn anchor(target: &Target, head: &str) -> Anchor {
             side,
             start,
             end,
-            ..
-        } => Anchor::Line {
-            commit: head.to_owned(),
-            path: file.clone(),
-            side: match side {
+            start_side,
+        } => {
+            let diff_side = |side: &Side| match side {
                 Side::Old => DiffSide::Old,
                 Side::New => DiffSide::New,
-            },
-            start: *start,
-            end: *end,
-        },
+            };
+            Anchor::Line {
+                commit: head.to_owned(),
+                path: file.clone(),
+                start_side: diff_side(start_side.as_ref().unwrap_or(side)),
+                start: *start,
+                side: diff_side(side),
+                end: *end,
+            }
+        }
         Target::File { file } => Anchor::File {
             commit: head.to_owned(),
             path: file.clone(),
@@ -197,8 +190,9 @@ mod tests {
             &Anchor::Line {
                 commit: "abc123".into(),
                 path: "app.rs".into(),
-                side: DiffSide::New,
+                start_side: DiffSide::New,
                 start: 2,
+                side: DiffSide::New,
                 end: 2,
             }
         );
@@ -257,12 +251,13 @@ mod tests {
         );
     }
 
-    fn line(side: DiffSide, start: u32, end: u32) -> Anchor {
+    fn line(start_side: DiffSide, start: u32, side: DiffSide, end: u32) -> Anchor {
         Anchor::Line {
             commit: "abc123".into(),
             path: "app.rs".into(),
-            side,
+            start_side,
             start,
+            side,
             end,
         }
     }
@@ -274,26 +269,27 @@ mod tests {
         // Inline rows: the header, a, -b, +B, c.
         press(&mut screen, "i");
         let effects = press(&mut screen, "jVjcunchanged and removed\x07");
-        assert_eq!(post_of(&effects).unwrap().0, &line(DiffSide::Old, 1, 2));
+        assert_eq!(
+            post_of(&effects).unwrap().0,
+            &line(DiffSide::Old, 1, DiffSide::Old, 2)
+        );
 
         let effects = press(&mut screen, "gjVjjjcacross the change\x07");
-        assert_eq!(post_of(&effects).unwrap().0, &line(DiffSide::New, 1, 3));
+        assert_eq!(
+            post_of(&effects).unwrap().0,
+            &line(DiffSide::New, 1, DiffSide::New, 3)
+        );
     }
 
     #[test]
-    fn a_selection_from_a_removed_to_an_added_line_is_saved_but_not_posted() {
+    fn a_selection_from_a_removed_to_an_added_line_starts_on_the_left() {
         let state = tempfile::tempdir().unwrap();
         let mut screen = pr_screen(state.path());
         let effects = press(&mut screen, "ijjVjcboth sides\x07");
-        assert!(post_of(&effects).is_none(), "{effects:?}");
-        assert!(
-            effects
-                .iter()
-                .any(|e| matches!(e, Effect::Say(s) if s.starts_with("Can't post"))),
-            "{effects:?}"
+        assert_eq!(
+            post_of(&effects).unwrap().0,
+            &line(DiffSide::Old, 2, DiffSide::New, 2)
         );
-        let saved = Review::load(state.path(), "pr o/r#7 abc123").unwrap();
-        assert_eq!(saved.comments[0].body, "both sides");
     }
 
     #[test]
