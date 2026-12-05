@@ -94,7 +94,7 @@ HemLock reads GitHub through `gh`. If `gh` is missing or logged out, the list sa
 
 | `open` | Where |
 |---|---|
-| `"smart"` (default) | A pane that already shows a HemLock viewer switches to the list in place. A pane at a shell prompt gets `hl pr` typed. A busy pane gets a split to the right. |
+| `"smart"` (default) | A pane that already shows a HemLock viewer switches to the list in place. A pane at its own shell's prompt gets `hemlock pr` typed. Any other pane gets a split to the right, including a shell that another shell started, such as a `bash` you typed. |
 | `"popup"` | A floating window |
 | `"tab"` | A new tab |
 | `"split"` | A split to the right |
@@ -324,7 +324,7 @@ The send box shows the text and the pane that will receive it. Nothing is sent u
 ### How a send picks its pane
 
 1. If `HEMLOCK_AGENT_PANE` is set, the text goes to that pane and nothing else is considered. Set it to a Rex block id, or the end of one. HemLock refuses if the pane runs no agent CLI or waits on you.
-2. HemLock collects the panes in this Rex session whose foreground program is an agent CLI it knows. It knows a CLI by the status the CLI reports to Rex, or by its process name.
+2. HemLock collects the panes in this Rex session whose foreground program is an agent CLI it knows. It knows a CLI by the status the CLI reports to Rex, or by its process name. An agent that a wrapper script started counts only while it runs, not after it exits back to the script's shell.
 3. If you chose an agent CLI with `hl agents` or `[agents] cli`, only that CLI's panes stay.
 4. If no pane in this session works in the same repo, HemLock also looks in other sessions. It keeps only panes there that work in the same repo.
 5. HemLock ranks the panes, best first, by each of these in turn:
