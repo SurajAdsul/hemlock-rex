@@ -32,6 +32,10 @@ import sys
 import tempfile
 import time
 
+import gitenv
+
+gitenv.scrub()
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARGS = [a for a in sys.argv[1:] if a != "--write"]
 WRITE = "--write" in sys.argv[1:]

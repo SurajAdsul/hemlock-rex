@@ -25,6 +25,10 @@ import sys
 import tempfile
 import time
 
+import gitenv
+
+gitenv.scrub()
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "target/debug/hemlock"))
 SHELL = "com.superlogical.terminal.shell"

@@ -3,7 +3,6 @@
 
 use crate::forge::RepoId;
 use anyhow::{Context, Result, bail};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -22,25 +21,22 @@ pub struct RepoLoc {
 impl RepoLoc {
     /// `None` outside a git worktree.
     pub fn find(dir: &Path) -> Result<Option<RepoLoc>> {
-        RepoLoc::find_with(dir, &[], None)
+        let git = || {
+            let mut git = Command::new("git");
+            git.arg("-C").arg(dir);
+            git
+        };
+        RepoLoc::find_with(git, None)
     }
 
-    /// [`RepoLoc::find`] with extra environment for git, and an ssh config
-    /// file in place of the user's, so tests read neither.
+    /// [`RepoLoc::find`] with `git_in_dir` making the git command, and an
+    /// ssh config file in place of the user's, so tests read neither the
+    /// user's config nor a repo the test run inherited.
     fn find_with(
-        dir: &Path,
-        git_env: &[(&str, &OsStr)],
+        git_in_dir: impl Fn() -> Command,
         ssh_config: Option<&Path>,
     ) -> Result<Option<RepoLoc>> {
-        let git = |args: &[&str]| {
-            Command::new("git")
-                .arg("-C")
-                .arg(dir)
-                .args(args)
-                .envs(git_env.iter().copied())
-                .output()
-                .context("running git")
-        };
+        let git = |args: &[&str]| git_in_dir().args(args).output().context("running git");
         let paths = git(&[
             "rev-parse",
             "--path-format=absolute",
@@ -230,6 +226,7 @@ fn is_github(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     fn repo(s: &str) -> Option<RepoId> {
         Some(s.parse().unwrap())
@@ -338,9 +335,12 @@ mod tests {
             let out = test_git(&repo_dir).args(args).envs(env).output().unwrap();
             assert!(out.status.success(), "{args:?}");
         }
-        let loc = RepoLoc::find_with(&repo_dir, &env, Some(&ssh_config))
-            .unwrap()
-            .unwrap();
+        let git = || {
+            let mut git = test_git(&repo_dir);
+            git.envs(env);
+            git
+        };
+        let loc = RepoLoc::find_with(git, Some(&ssh_config)).unwrap().unwrap();
         assert_eq!(loc.repo, repo("cli/cli"));
     }
 
@@ -410,19 +410,15 @@ mod tests {
     fn finds_the_worktree_branch_and_repo_of_a_directory() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let env = [
-            ("GIT_CONFIG_GLOBAL", OsStr::new("/dev/null")),
-            ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
-        ];
         let git = |args: &[&str]| {
-            let out = test_git(&root).args(args).envs(env).output().unwrap();
+            let out = test_git(&root).args(args).output().unwrap();
             assert!(out.status.success(), "{args:?}");
         };
         git(&["init", "-q", "-b", "feature/x"]);
         git(&["remote", "add", "origin", "https://github.com/cli/cli"]);
         std::fs::create_dir(root.join("sub")).unwrap();
 
-        let loc = RepoLoc::find_with(&root.join("sub"), &env, None)
+        let loc = RepoLoc::find_with(|| test_git(&root.join("sub")), None)
             .unwrap()
             .unwrap();
         assert_eq!(loc.toplevel, root);
@@ -432,7 +428,7 @@ mod tests {
 
         let outside = tempfile::tempdir().unwrap();
         assert_eq!(
-            RepoLoc::find_with(outside.path(), &env, None).unwrap(),
+            RepoLoc::find_with(|| test_git(outside.path()), None).unwrap(),
             None
         );
     }

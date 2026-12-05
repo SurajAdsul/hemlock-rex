@@ -19,6 +19,10 @@ import sys
 import tempfile
 import time
 
+import gitenv
+
+gitenv.scrub()
+
 SHELL = "com.superlogical.terminal.shell"
 ROW = re.compile(r"#(\d+)\s*$", re.M)
 
