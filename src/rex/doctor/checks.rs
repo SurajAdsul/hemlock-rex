@@ -86,6 +86,13 @@ fn short_name(f: &Facts) -> Outcome {
             ),
             fix: "add `alias hl=hemlock` to your shell's rc file".into(),
         },
+        Status::OtherHemlock(other) => Outcome::Warn {
+            found: format!(
+                "{link} runs another hemlock ({}), so HemLock leaves it alone",
+                other.display()
+            ),
+            fix: format!("rm {link} && {}", install_cmd(f)),
+        },
     }
 }
 
@@ -782,6 +789,21 @@ mod tests {
         assert_eq!(sockets.status, Status::Fail);
         assert!(sockets.found.contains("belongs to uid 502"));
         assert!(!report.ok);
+    }
+
+    #[test]
+    fn hl_leading_to_another_hemlock_warns() {
+        let home = home();
+        let mut f = healthy(home.path());
+        f.short_name = Ok(Some((
+            "/bin".into(),
+            shortname::Status::OtherHemlock("/w/hemlock/target/debug/hemlock".into()),
+        )));
+        let report = examine(&f);
+        let short = check(&report, "short-name");
+        assert_eq!(short.status, Status::Warn);
+        assert!(short.found.contains("/w/hemlock/target/debug/hemlock"));
+        assert!(report.ok);
     }
 
     #[test]

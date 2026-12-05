@@ -207,7 +207,15 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     tmp_name.push(format!(".tmp-{}", std::process::id()));
     let tmp = dir.join(tmp_name);
     fs::write(&tmp, contents).with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))
+    rename_or_remove(&tmp, &path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// Renames `tmp` to `dest`, removing `tmp` if that fails, so a failed
+/// replace leaves no temp file behind.
+pub fn rename_or_remove(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    fs::rename(tmp, dest).inspect_err(|_| {
+        let _ = fs::remove_file(tmp);
+    })
 }
 
 fn home() -> Result<PathBuf> {
@@ -267,6 +275,19 @@ mod tests {
         fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(private_dir(&link, uid).is_err(), "a link");
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(".hl.tmp-1");
+        std::os::unix::fs::symlink("hemlock", &tmp).unwrap();
+        let busy = dir.path().join("hl");
+        fs::create_dir(&busy).unwrap();
+        fs::write(busy.join("keep"), "").unwrap();
+        assert!(rename_or_remove(&tmp, &busy).is_err());
+        assert!(fs::symlink_metadata(&tmp).is_err(), "the temp link is gone");
+        assert!(busy.join("keep").exists());
     }
 
     #[test]
