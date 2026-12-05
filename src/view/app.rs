@@ -102,6 +102,7 @@ pub struct Env {
 }
 
 enum Msg {
+    Input(Event),
     Done(Done),
     Control(Incoming),
 }
@@ -114,6 +115,8 @@ struct App {
 }
 
 const MESSAGE_FOR: Duration = Duration::from_secs(4);
+/// The longest the loop waits before redrawing when nothing happens.
+const TICK: Duration = Duration::from_millis(100);
 
 /// Runs the viewer on `screen` until a screen quits or the stack empties.
 pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()> {
@@ -135,6 +138,16 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
         app.say(format!("no control socket: {err:#}"));
     }
     let mut terminal = ratatui::try_init()?;
+    // Keys come through the channel too, so a finished job paints at once
+    // instead of waiting out a poll for input.
+    let input_tx = app.tx.clone();
+    std::thread::spawn(move || {
+        while let Ok(event) = event::read() {
+            if input_tx.send(Msg::Input(event)).is_err() {
+                break;
+            }
+        }
+    });
     let outcome = app.run_effects(effects).and_then(|go| {
         if go {
             app.event_loop(&mut terminal, &rx)
@@ -163,40 +176,42 @@ impl App {
                 self.message = None;
             }
             terminal.draw(|frame| self.draw(frame, now))?;
-            let mut effects = Vec::new();
-            if event::poll(Duration::from_millis(100))? {
-                match event::read()? {
-                    Event::Key(key) if key.kind != KeyEventKind::Release => {
-                        if let Some(top) = self.stack.last_mut() {
-                            effects.extend(top.key(key));
-                        }
-                    }
-                    _ => {}
+            let mut next = rx.recv_timeout(TICK).ok();
+            while let Some(msg) = next {
+                let effects = self.handle(msg);
+                if !self.run_effects(effects)? {
+                    return Ok(());
                 }
+                next = rx.try_recv().ok();
             }
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    Msg::Done(done) => {
-                        for screen in &mut self.stack {
-                            effects.extend(screen.done(&done));
-                        }
+        }
+    }
+
+    fn handle(&mut self, msg: Msg) -> Vec<Effect> {
+        match msg {
+            Msg::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => self
+                .stack
+                .last_mut()
+                .map(|top| top.key(key))
+                .unwrap_or_default(),
+            Msg::Input(_) => Vec::new(),
+            Msg::Done(done) => self
+                .stack
+                .iter_mut()
+                .flat_map(|screen| screen.done(&done))
+                .collect(),
+            Msg::Control(Incoming { request, reply }) => {
+                let Request::Open(args) = request;
+                match (self.env.open)(&args) {
+                    Ok(opened) => {
+                        let _ = reply.send(Ok(()));
+                        opened
                     }
-                    Msg::Control(Incoming { request, reply }) => {
-                        let Request::Open(args) = request;
-                        match (self.env.open)(&args) {
-                            Ok(opened) => {
-                                effects.extend(opened);
-                                let _ = reply.send(Ok(()));
-                            }
-                            Err(err) => {
-                                let _ = reply.send(Err(format!("{err:#}")));
-                            }
-                        }
+                    Err(err) => {
+                        let _ = reply.send(Err(format!("{err:#}")));
+                        Vec::new()
                     }
                 }
-            }
-            if !self.run_effects(effects)? {
-                return Ok(());
             }
         }
     }
