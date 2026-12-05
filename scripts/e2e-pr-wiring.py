@@ -431,12 +431,16 @@ def list_row(pane):
     pane.write("clear\r")
     time.sleep(0.2)
     pane.write(f"cd {CLONE} && hl pr\r")
-    pane.wait(lambda s: "Add multiply" in s and "loading" not in s.lower(), timeout=40)
+    # Only the full listing knows the row's CI and threads; a quick one,
+    # or one whose full fetch failed, offers both actions.
+    listed = pane.wait(lambda s: "Add multiply" in s and " updated " in s, timeout=40)
+    footer = listed.rstrip().splitlines()[-1:]
     pane.keys([*"multiply"], settle=0.05)
     pane.keys(["\x13"])
     menu = pane.wait_for(f"Send {SANDBOX}#3 to an agent", 10)
     check("ctrl+s on a list row opens the send menu for that PR", "Fix failing check" in menu
-          and "Address review comments" not in menu, menu[-600:])
+          and "Address review comments" not in menu,
+          [l.strip("│ ") for l in menu.splitlines() if re.search(r"\d  \S", l)] + footer)
     pane.keys(["\x1b"])
     pane.quit()
     pane.write(f"cd {TMP}\r")
