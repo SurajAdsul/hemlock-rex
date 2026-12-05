@@ -31,7 +31,7 @@ pub fn run(args: UpgradeArgs) -> Result<ExitCode> {
     match upgrade(args) {
         // Keep 1 meaning "a newer release exists" for scripts.
         Err(e) if check => {
-            eprintln!("hemlock: {e:#}");
+            eprintln!("{}: {e:#}", crate::paths::invoked_name());
             Ok(ExitCode::from(2))
         }
         result => result,

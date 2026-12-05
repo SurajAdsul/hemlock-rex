@@ -8,7 +8,7 @@ pub mod template;
 pub mod vars;
 
 use crate::features::{ActionSpec, Feature};
-use crate::paths::{Dirs, invoked_binary};
+use crate::paths::{Dirs, invoked_binary, invoked_name};
 use crate::rex::client::Rex;
 use crate::rex::doctor::{Check, Facts, Outcome, shell_quote};
 use crate::rex::ids::{BlockId, SessionId};
@@ -148,7 +148,7 @@ pub fn run(cmd: Cmd) -> Result<()> {
             });
             if let Err(err) = &result {
                 // The popup closes when this exits; keep the reason on screen.
-                eprintln!("hemlock: {err:#}\n\nPress enter to close.");
+                eprintln!("{}: {err:#}\n\nPress enter to close.", invoked_name());
                 let _ = std::io::stdin().lock().read_line(&mut String::new());
             }
             result
@@ -277,7 +277,7 @@ struct Listed<'a> {
 fn list(dirs: &Dirs, json: bool) -> Result<()> {
     let (lib, warnings) = Library::load(dirs)?;
     for warning in &warnings {
-        eprintln!("hemlock: {warning}");
+        eprintln!("{}: {warning}", invoked_name());
     }
     let listed: Vec<Listed> = lib
         .prompts

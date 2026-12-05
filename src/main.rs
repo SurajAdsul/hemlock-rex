@@ -6,12 +6,12 @@ mod rex;
 mod shortname;
 mod upgrade;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::process::ExitCode;
 
 /// Rex features in one binary.
 #[derive(Parser)]
-#[command(name = "hemlock", version, about)]
+#[command(version, about)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -30,10 +30,21 @@ enum Cmd {
     /// Install the latest release the way HemLock was installed, then
     /// update Rex's copy of the plugin.
     Upgrade(upgrade::UpgradeArgs),
+    /// Print the version, as --version does.
+    Version,
 }
 
 fn main() -> ExitCode {
-    let result = match Cli::parse().cmd {
+    // Help, usage and errors use the name typed: `hl` through the link.
+    let name = paths::invoked_name();
+    let mut command = Cli::command().name(name.clone());
+    let cli = Cli::from_arg_matches(&command.get_matches_mut())
+        .unwrap_or_else(|e| e.format(&mut command).exit());
+    let result = match cli.cmd {
+        Cmd::Version => {
+            print!("{}", command.render_version());
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Rex(cmd) => rex::run(cmd).map(|()| ExitCode::SUCCESS),
         Cmd::Prompts(cmd) => prompts::run(cmd).map(|()| ExitCode::SUCCESS),
         Cmd::Config(args) => config::cmd::run(args),
@@ -42,7 +53,7 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code,
         Err(err) => {
-            eprintln!("hemlock: {err:#}");
+            eprintln!("{name}: {err:#}");
             ExitCode::FAILURE
         }
     }

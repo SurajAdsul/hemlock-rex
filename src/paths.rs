@@ -99,6 +99,19 @@ pub fn invoked_binary() -> Result<PathBuf> {
     std::env::current_exe().context("finding this binary's path")
 }
 
+/// The name the user ran this binary by, such as `hl` through the short
+/// name's link: argv0's file stem, else `hemlock`.
+pub fn invoked_name() -> String {
+    std::env::args_os()
+        .next()
+        .as_deref()
+        .map(Path::new)
+        .and_then(Path::file_stem)
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or_else(|| "hemlock".to_owned())
+}
+
 fn absolute_lexically(cwd: &Path, path: &Path) -> PathBuf {
     let joined = cwd.join(path);
     joined

@@ -93,6 +93,15 @@ here="$tmp/path/hemlock"
 doctor_bin=$here
 expect 0 "^pass  short-name .*/path/hl runs HemLock"
 
+echo "--- hl link: help and errors use the name typed"
+"$tmp/path/hl" --help | grep -q '^Usage: hl ' || { echo "--- hl --help doesn't say hl" >&2; exit 1; }
+set +e
+err=$("$tmp/path/hl" prompts edit no-such-prompt 2>&1)
+set -e
+printf '%s\n' "$err"
+printf '%s\n' "$err" | grep -q '^hl: ' || { echo "--- hl's errors aren't prefixed hl:" >&2; exit 1; }
+[ "$("$tmp/path/hl" version)" = "$("$tmp/path/hl" --version)" ] || { echo "--- hl version differs from --version" >&2; exit 1; }
+
 echo "--- hl link: uninstall removes it"
 "$here" rex uninstall --no-reload
 [ ! -e "$tmp/path/hl" ] && [ ! -L "$tmp/path/hl" ] || { echo "--- uninstall left hl" >&2; exit 1; }
