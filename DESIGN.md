@@ -45,13 +45,13 @@ hemlock/
       ids.rs                 SessionId, BlockId, LayerId newtypes
       client.rs              typed calls; shells out to `rex api call` (socket protocol is undocumented)
       install.rs             write plugin dir, splice managed block, `rex config reload`
+      paste.rs               encode(text, PasteMode) → bytes; deliver to Target (shared with agent)
     prompts/
       mod.rs                 clap subcommands → functions below
       model.rs               Prompt, PromptId, App
       store.rs               load/save markdown+frontmatter; state.json usage
       template.rs            parse body → Template; render(Template, &Bindings)
       vars.rs                resolve builtins against a Target
-      paste.rs               encode(text, PasteMode) → bytes; deliver to Target
       picker/
         state.rs             Screen state machine + reducer (pure)
         view.rs              ratatui rendering
@@ -108,7 +108,7 @@ pub enum Builtin { Cwd, Branch, Clipboard, Date }
 pub fn user_vars(t: &Template) -> Vec<&str>;         // fields the fill form asks for, in order, deduped
 pub fn render(t: &Template, b: &Bindings) -> String; // total: every Var is bound before this is called
 
-// prompts/paste.rs
+// rex/paste.rs
 pub struct Target {
     pub session: SessionId,
     pub block: BlockId,

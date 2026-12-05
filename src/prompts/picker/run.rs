@@ -4,11 +4,11 @@ use super::state::{Change, Context, Effect, Event, Paste, Screen, choose, select
 use super::view::{draw, draw_undelivered, page_size};
 use crate::paths::Dirs;
 use crate::prompts::model::PromptId;
-use crate::prompts::paste::{Target, Undelivered, deliver};
 use crate::prompts::store::{self, Library};
 use crate::prompts::template::Builtins;
 use crate::prompts::{now, open_in_editor, vars};
 use crate::rex::client::Rex;
+use crate::rex::paste::{Target, Undelivered, deliver};
 use anyhow::{Context as _, Result};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{

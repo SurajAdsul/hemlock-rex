@@ -4,6 +4,7 @@ pub mod client;
 pub mod doctor;
 pub mod ids;
 pub mod install;
+pub mod paste;
 
 use crate::config::load_plan;
 use crate::paths::{Dirs, invoked_binary, rex_init_lua};

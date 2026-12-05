@@ -2,10 +2,10 @@
 //! screen and one effect for the event loop to carry out.
 
 use crate::prompts::model::{Prompt, PromptId};
-use crate::prompts::paste::{Encoded, Target, Undelivered, encode};
 use crate::prompts::rank::rank;
 use crate::prompts::store::Library;
 use crate::prompts::template::{Bindings, Builtins, render, user_vars};
+use crate::rex::paste::{Encoded, Target, Undelivered, encode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {

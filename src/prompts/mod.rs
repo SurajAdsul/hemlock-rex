@@ -1,7 +1,6 @@
 //! The prompts feature: a floating prompt library that pastes into a pane.
 
 pub mod model;
-pub mod paste;
 pub mod picker;
 pub mod rank;
 pub mod store;
@@ -13,10 +12,10 @@ use crate::paths::{Dirs, invoked_binary};
 use crate::rex::client::Rex;
 use crate::rex::doctor::{Check, Facts, Outcome, shell_quote};
 use crate::rex::ids::{BlockId, SessionId};
+use crate::rex::paste::{self, Target};
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use model::PromptId;
-use paste::Target;
 use picker::state::{Context as PickerContext, Effect, choose};
 use serde::Serialize;
 use serde_json::json;

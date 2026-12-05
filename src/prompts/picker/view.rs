@@ -2,8 +2,8 @@
 
 use super::state::{Context, Screen, visible};
 use crate::prompts::model::Prompt;
-use crate::prompts::paste::Undelivered;
 use crate::prompts::template::{Segment, Var};
+use crate::rex::paste::Undelivered;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};

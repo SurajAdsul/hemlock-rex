@@ -1,9 +1,9 @@
 //! Turning prompt text into keystrokes for the target pane, and sending them.
 
-use super::model::App;
-use super::vars::copy_to_clipboard;
-use crate::rex::client::Rex;
-use crate::rex::ids::{BlockId, SessionId};
+use super::client::Rex;
+use super::ids::{BlockId, SessionId};
+use crate::prompts::model::App;
+use crate::prompts::vars::copy_to_clipboard;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
