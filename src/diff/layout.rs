@@ -81,6 +81,8 @@ pub struct Cell {
     pub no: u32,
     pub kind: Kind,
     pub text: String,
+    /// The file ends here without a newline.
+    pub no_eol: bool,
 }
 
 #[derive(Debug)]
@@ -399,11 +401,13 @@ impl Builder {
                         no: old + i,
                         kind: Kind::Context,
                         text: text.clone(),
+                        no_eol: false,
                     }),
                     new: Some(Cell {
                         no: new + i,
                         kind: Kind::Context,
                         text,
+                        no_eol: false,
                     }),
                     pair: None,
                 });
@@ -432,11 +436,13 @@ impl Builder {
                         no: line.old_no.unwrap_or(0),
                         kind: Kind::Context,
                         text: text.clone(),
+                        no_eol: line.no_eol,
                     }),
                     new: Some(Cell {
                         no: line.new_no.unwrap_or(0),
                         kind: Kind::Context,
                         text,
+                        no_eol: line.no_eol,
                     }),
                     pair: None,
                 });
@@ -461,6 +467,7 @@ impl Builder {
                 },
                 kind,
                 text: line.text.clone(),
+                no_eol: line.no_eol,
             };
             let old_texts: Vec<&str> = removed.iter().map(|l| l.text.as_str()).collect();
             let new_texts: Vec<&str> = added.iter().map(|l| l.text.as_str()).collect();

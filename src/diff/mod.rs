@@ -5,5 +5,7 @@ pub mod blobs;
 pub mod comments;
 pub mod layout;
 pub mod patch;
+pub mod render;
 pub mod source;
+pub mod theme;
 pub mod words;
