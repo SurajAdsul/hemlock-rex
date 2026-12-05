@@ -7,6 +7,7 @@ pub mod install;
 pub mod paste;
 pub mod place;
 pub mod tell;
+pub mod theme;
 
 use crate::config::load_plan;
 use crate::paths::{Dirs, invoked_binary, rex_init_lua};
