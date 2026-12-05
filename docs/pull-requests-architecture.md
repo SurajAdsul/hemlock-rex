@@ -54,6 +54,7 @@ src/
     source.rs        DiffSource into a unified patch (git or forge)
     patch.rs         unified diff parser into Diff
     layout.rs        pure: Diff and settings into display rows (split, inline, folds)
+    words.rs         pure: pair removed and added lines, mark the changed words (`similar`)
     comments.rs      comment store (JSON per diff key)
     screen.rs        Diff screen: navigation, selection, comments, ask box
   agent/
@@ -168,6 +169,18 @@ pub fn rank(cands: Vec<Candidate>, continuity: Option<&BlockId>, chosen: Option<
 //   sort key: (is continuity target, repo_match, place, idle/done before working, updated)
 ```
 
+## Libraries for the diff
+
+What leaf uses (its `Cargo.toml` and `src/diff.rs`, `src/linediff.rs`, `src/syntax.rs`, read 2026-12-05):
+- **Patches:** no library. Leaf runs `git diff` (`HEAD`, `--cached`, the merge base, or a range) and parses the unified diff itself.
+- **Changed words within a line:** the `similar` crate. Leaf pairs each removed line with the added line it most resembles, then marks the changed words. It follows the `word-alt` line diff and block realignment of the `@pierre/diffs` JavaScript library.
+- **Syntax colours:** a vendored `highlights.wasm` (the Highlights WebAssembly lexers, 0.2.0), run with `wasmtime`. Colours come from the terminal's own palette, not a fixed theme.
+
+What HemLock uses:
+- **Patches:** the same approach. Git (or `gh` for a PR) produces the unified diff, and `patch.rs` parses it. Git already applies the user's `diff.algorithm` and rename settings, so HemLock adds no diff algorithm of its own.
+- **Changed words:** `similar`, as leaf does. It is small, pure Rust and widely used. Phase 4.
+- **Syntax colours:** `syntect`, the library bat and delta use, with its pure-Rust regex engine, so no C toolchain is needed. It is a far lighter dependency than leaf's `wasmtime` JIT. Token colours map onto the terminal's 16-colour palette, as leaf's do. Phase 5 measures the binary size and the time to the first highlighted screen. If `syntect` costs too much, the fallback is `tree-sitter-highlight` with a handful of grammars.
+
 ## Data flow
 
 **`hl pr`:**
@@ -229,7 +242,7 @@ Each phase ends with a release and a check against the real thing: a throwaway R
    - Add the Detail screen (Summary, Timeline, Comments, Checks with job logs), every PR and issue action, and reply.
    - Check: read-only views against a public repo; write actions against a sandbox repo.
 4. **Diff viewer.**
-   - Add `hl diff` with every source, split and inline layouts, folds, the file list, navigation, wrap, sideways scroll, and viewed marks.
+   - Add `hl diff` with every source, split and inline layouts, changed-word emphasis, folds, the file list, navigation, wrap, sideways scroll, and viewed marks.
    - Add comments and `hl comments --json`, the ask box with `@` and ⇧⌘A, and the PR Code tab.
    - Check: parser tests on real `git diff` output (renames, binary files, new and deleted files, no newline at end of file), and a throwaway-session run of ask from the diff.
 5. **Diff extras.**
@@ -238,5 +251,5 @@ Each phase ends with a release and a check against the real thing: a throwaway R
 ## Open questions
 
 - **Sandbox repo.** Write actions (merge, approve, close, post comment) need a sandbox GitHub repo for checks in phase 3. Which repo?
-- **Syntax highlighting.** `syntect` with its bundled syntaxes adds a few MB to the binary. Phase 5 measures the cost before choosing.
+- **Syntax highlighting cost.** `syntect` with its bundled syntaxes adds a few MB to the binary. Phase 5 measures it; see "Libraries for the diff".
 - **Ask box speed.** Gathering candidates takes about two Rex calls per pane. Measure on a real session in phase 2, and cache the candidates while the ask box is open if the delay shows.
