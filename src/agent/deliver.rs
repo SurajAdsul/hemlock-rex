@@ -128,7 +128,7 @@ impl Router {
             return Ok((router, Plan::Pinned(target)));
         }
         let block = router.origin.block.clone().context("in Rex")?;
-        let gathered = gather::gather(rex, &router.origin, &block)?;
+        let gathered = gather::gather(rex, &router.origin, &block, chosen)?;
         let keys = continuity::keys(&router.origin, &gathered.session);
         let last = continuity::target(
             &router.dirs.state,

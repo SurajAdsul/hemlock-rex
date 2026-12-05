@@ -52,8 +52,13 @@ pub struct Gathered {
 }
 
 /// This session's agent panes, and other sessions' only when none here
-/// relates to the origin's repo.
-pub fn gather(rex: &Rex, origin: &Origin, block: &BlockId) -> Result<Gathered> {
+/// running the chosen CLI relates to the origin's repo.
+pub fn gather(
+    rex: &Rex,
+    origin: &Origin,
+    block: &BlockId,
+    chosen: Option<&'static Cli>,
+) -> Result<Gathered> {
     let sessions = list_everything(rex)?;
     let (home, blocks) = sessions
         .iter()
@@ -68,10 +73,7 @@ pub fn gather(rex: &Rex, origin: &Origin, block: &BlockId) -> Result<Gathered> {
         _ => Place::SameSession,
     };
     let mut candidates = session_candidates(rex, origin, home, blocks, Some(block), &place)?;
-    let related = candidates
-        .iter()
-        .any(|c| c.repo_match != RepoMatch::Unrelated);
-    if !related && (origin.repo.is_some() || origin.pr.is_some()) {
+    if search_elsewhere(&candidates, origin, chosen) {
         let others = std::thread::scope(|s| {
             let handles: Vec<_> = sessions
                 .iter()
@@ -97,6 +99,16 @@ pub fn gather(rex: &Rex, origin: &Origin, block: &BlockId) -> Result<Gathered> {
         session: home.id.clone(),
         candidates,
     })
+}
+
+/// Whether to look in other sessions: the origin has a repo or a PR, and
+/// no pane here that ranking would keep (one running the chosen CLI)
+/// relates to it.
+fn search_elsewhere(here: &[Candidate], origin: &Origin, chosen: Option<&'static Cli>) -> bool {
+    let related = here
+        .iter()
+        .any(|c| chosen.is_none_or(|cli| c.cli == cli) && c.repo_match != RepoMatch::Unrelated);
+    !related && (origin.repo.is_some() || origin.pr.is_some())
 }
 
 /// Every session and its blocks, listed in parallel.
@@ -491,6 +503,34 @@ mod tests {
         };
         assert_eq!(detected(None, &behind_a_shell), None);
         assert_eq!(detected(Some(status("make", 30)), &behind_a_shell), None);
+    }
+
+    #[test]
+    fn a_related_pane_running_another_cli_doesnt_stop_the_search() {
+        let o = origin(Some(loc("/w/web", "/w/web/.git", Some("main"), None)), None);
+        let codex = Candidate {
+            pane: Pane {
+                session: "session:s".parse().unwrap(),
+                session_label: "work".into(),
+                block: "block:b".parse().unwrap(),
+                tab: 1,
+            },
+            cli: clis::named("codex").unwrap(),
+            state: None,
+            updated: None,
+            dir: None,
+            repo_match: RepoMatch::SameWorktree,
+            place: Place::SameTab,
+        };
+        let here = [codex];
+        assert!(!search_elsewhere(&here, &o, None));
+        assert!(!search_elsewhere(&here, &o, clis::named("codex")));
+        assert!(search_elsewhere(&here, &o, clis::named("claude")));
+        assert!(!search_elsewhere(
+            &[],
+            &origin(None, None),
+            clis::named("claude")
+        ));
     }
 
     #[test]
