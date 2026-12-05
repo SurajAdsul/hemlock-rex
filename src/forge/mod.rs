@@ -1,0 +1,246 @@
+//! Code hosts behind one interface, so the list, grouping and actions don't
+//! know which host they talk to. GitHub, through `gh`, is the only one.
+
+pub mod github;
+
+use anyhow::bail;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+/// `owner/name`, parsed once.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct RepoId {
+    owner: String,
+    name: String,
+}
+
+impl RepoId {
+    pub fn new(owner: &str, name: &str) -> anyhow::Result<RepoId> {
+        let ok = |part: &str| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        };
+        if !ok(owner) || !ok(name) {
+            bail!("expected a repository like owner/name, got {owner}/{name}");
+        }
+        Ok(RepoId {
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl FromStr for RepoId {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> anyhow::Result<RepoId> {
+        match s.split_once('/') {
+            Some((owner, name)) => RepoId::new(owner, name),
+            None => bail!("expected a repository like owner/name, got {s:?}"),
+        }
+    }
+}
+
+impl TryFrom<String> for RepoId {
+    type Error = anyhow::Error;
+
+    fn try_from(s: String) -> anyhow::Result<RepoId> {
+        s.parse()
+    }
+}
+
+impl From<RepoId> for String {
+    fn from(repo: RepoId) -> String {
+        repo.to_string()
+    }
+}
+
+impl fmt::Display for RepoId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.owner, self.name)
+    }
+}
+
+/// A PR or an issue: GitHub numbers both from one sequence per repo.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ItemRef {
+    pub repo: RepoId,
+    pub number: u64,
+}
+
+impl fmt::Display for ItemRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}#{}", self.repo, self.number)
+    }
+}
+
+/// Which items a listing covers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Scope {
+    /// One repo's PRs and issues.
+    Repo(RepoId),
+    /// The viewer's PRs and issues across repos.
+    Queue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ItemState {
+    Open,
+    /// Closed, merged included.
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrRow {
+    pub item: ItemRef,
+    pub title: String,
+    pub author: String,
+    pub url: String,
+    pub updated: jiff::Timestamp,
+    pub state: PrState,
+    pub draft: bool,
+    pub head: String,
+    pub base: String,
+    pub ci: Ci,
+    pub review: Review,
+    /// Review threads not yet resolved.
+    pub unresolved: u32,
+    pub size: Size,
+    /// Conflicts with its base branch.
+    pub conflict: bool,
+    pub you: Involvement,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrState {
+    Open,
+    Closed,
+    Merged,
+}
+
+/// The last commit's combined check status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Ci {
+    None,
+    Pending,
+    Passing,
+    Failing,
+}
+
+/// The review decision branch protection reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Review {
+    None,
+    Required,
+    Approved,
+    ChangesRequested,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Size {
+    pub added: u32,
+    pub removed: u32,
+}
+
+/// How the viewer is involved. A review requested from one of the
+/// viewer's teams counts as requested from the viewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Involvement {
+    pub review_requested: bool,
+    pub authored: bool,
+    pub assigned: bool,
+    pub reviewed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueRow {
+    pub item: ItemRef,
+    pub title: String,
+    pub author: String,
+    pub url: String,
+    pub updated: jiff::Timestamp,
+    pub state: IssueState,
+    pub labels: Vec<String>,
+    pub comments: u32,
+    pub assigned_to_you: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IssueState {
+    Open,
+    Completed,
+    NotPlanned,
+}
+
+/// One fetch: the PRs and issues of a scope in one state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listing {
+    pub scope: Scope,
+    pub state: ItemState,
+    pub prs: Vec<PrRow>,
+    pub issues: Vec<IssueRow>,
+    pub fetched: jiff::Timestamp,
+}
+
+/// Why a host call failed, sorted by what the person can do about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForgeError {
+    /// The host's CLI isn't installed.
+    Missing {
+        cli: &'static str,
+        install: &'static str,
+    },
+    NotLoggedIn {
+        login: &'static str,
+    },
+    Network(String),
+    Failed(String),
+}
+
+impl fmt::Display for ForgeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ForgeError::Missing { cli, install } => {
+                write!(f, "{cli} isn't installed; install it with: {install}")
+            }
+            ForgeError::NotLoggedIn { login } => write!(f, "not logged in; run: {login}"),
+            ForgeError::Network(why) => write!(f, "network error: {why}"),
+            ForgeError::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for ForgeError {}
+
+pub trait Forge: Send + Sync {
+    /// One call to the host, so a listing is one round trip.
+    fn list(&self, scope: &Scope, state: ItemState) -> Result<Listing, ForgeError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_ids_parse_and_print_as_owner_slash_name() {
+        let repo: RepoId = "cli/cli".parse().unwrap();
+        assert_eq!((repo.owner(), repo.name()), ("cli", "cli"));
+        assert_eq!(repo.to_string(), "cli/cli");
+        assert!("cli".parse::<RepoId>().is_err());
+        assert!("cli/".parse::<RepoId>().is_err());
+        assert!("a/b/c".parse::<RepoId>().is_err());
+        assert!("a b/c".parse::<RepoId>().is_err());
+    }
+}

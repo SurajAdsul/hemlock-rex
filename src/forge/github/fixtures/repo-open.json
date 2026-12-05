@@ -1,0 +1,1509 @@
+{
+  "data": {
+    "repository": {
+      "issues": {
+        "nodes": [
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "comments": {
+              "totalCount": 2
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "enhancement"
+                },
+                {
+                  "name": "gh-auth"
+                }
+              ]
+            },
+            "number": 15245,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "OPEN",
+            "stateReason": null,
+            "title": "Overview: client-side feature flags and Core HTTPS multi-account PR stacks",
+            "updatedAt": "2026-12-05T17:49:37Z",
+            "url": "https://github.com/cli/cli/issues/15245"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "OphirBleicher"
+            },
+            "comments": {
+              "totalCount": 5
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "bug"
+                },
+                {
+                  "name": "priority-3"
+                },
+                {
+                  "name": "gh-help"
+                }
+              ]
+            },
+            "number": 15179,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "OPEN",
+            "stateReason": null,
+            "title": "gh actions unknown subcommand output doesn't end with a newline",
+            "updatedAt": "2026-12-05T16:14:44Z",
+            "url": "https://github.com/cli/cli/issues/15179"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "jacob-carlborg"
+            },
+            "comments": {
+              "totalCount": 3
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "enhancement"
+                },
+                {
+                  "name": "stale"
+                }
+              ]
+            },
+            "number": 14621,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "OPEN",
+            "stateReason": null,
+            "title": "`gh` skill description does not tell agents when to use it, so it is skipped for tasks it covers",
+            "updatedAt": "2026-12-05T14:02:09Z",
+            "url": "https://github.com/cli/cli/issues/14621"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "jayproulx"
+            },
+            "comments": {
+              "totalCount": 17
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "enhancement"
+                },
+                {
+                  "name": "core"
+                }
+              ]
+            },
+            "number": 12459,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "OPEN",
+            "stateReason": null,
+            "title": "Feature: Auto-switch accounts based on git config",
+            "updatedAt": "2026-12-05T03:32:31Z",
+            "url": "https://github.com/cli/cli/issues/12459"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "ncmans"
+            },
+            "comments": {
+              "totalCount": 110
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "enhancement"
+                },
+                {
+                  "name": "auth"
+                },
+                {
+                  "name": "core"
+                },
+                {
+                  "name": "pitch"
+                }
+              ]
+            },
+            "number": 326,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "OPEN",
+            "stateReason": null,
+            "title": "Allow multiple account credentials",
+            "updatedAt": "2026-12-05T02:01:18Z",
+            "url": "https://github.com/cli/cli/issues/326"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "vilmibm"
+            },
+            "comments": {
+              "totalCount": 2
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "enhancement"
+                },
+                {
+                  "name": "core"
+                },
+                {
+                  "name": "gh-pr"
+                },
+                {
+                  "name": "gh-issue"
+                }
+              ]
+            },
+            "number": 7575,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "OPEN",
+            "stateReason": null,
+            "title": "[Tracking] pr/issue create ux improvements",
+            "updatedAt": "2026-12-04T18:04:31Z",
+            "url": "https://github.com/cli/cli/issues/7575"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "saxomagic"
+            },
+            "comments": {
+              "totalCount": 7
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "bug"
+                },
+                {
+                  "name": "priority-3"
+                },
+                {
+                  "name": "gh-pr"
+                },
+                {
+                  "name": "auto-bugfix-fixing"
+                }
+              ]
+            },
+            "number": 13022,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "OPEN",
+            "stateReason": "REOPENED",
+            "title": "Bug with the --exclude option for pr diff",
+            "updatedAt": "2026-12-04T15:14:12Z",
+            "url": "https://github.com/cli/cli/issues/13022"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "znmeb"
+            },
+            "comments": {
+              "totalCount": 2
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "bug"
+                },
+                {
+                  "name": "priority-3"
+                },
+                {
+                  "name": "gh-ssh-key"
+                }
+              ]
+            },
+            "number": 15229,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "OPEN",
+            "stateReason": null,
+            "title": "`gh ssh-key list` throws HTTP 404 errors",
+            "updatedAt": "2026-12-04T07:56:52Z",
+            "url": "https://github.com/cli/cli/issues/15229"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "ElliotDrel"
+            },
+            "comments": {
+              "totalCount": 2
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "bug"
+                },
+                {
+                  "name": "priority-3"
+                },
+                {
+                  "name": "gh-run"
+                }
+              ]
+            },
+            "number": 14941,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "OPEN",
+            "stateReason": null,
+            "title": "gh run rerun --job hides repository authorization failure",
+            "updatedAt": "2026-12-03T22:19:07Z",
+            "url": "https://github.com/cli/cli/issues/14941"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "theworker02"
+            },
+            "comments": {
+              "totalCount": 1
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "more-info-needed"
+                },
+                {
+                  "name": "needs-triage"
+                },
+                {
+                  "name": "gh-auth"
+                }
+              ]
+            },
+            "number": 15227,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "OPEN",
+            "stateReason": null,
+            "title": "git credential helper fails in Windows sandbox with NtCreateDirectoryObject access denied",
+            "updatedAt": "2026-12-03T21:43:02Z",
+            "url": "https://github.com/cli/cli/issues/15227"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "robohack"
+            },
+            "comments": {
+              "totalCount": 1
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "needs-design"
+                },
+                {
+                  "name": "enhancement"
+                },
+                {
+                  "name": "core"
+                },
+                {
+                  "name": "gh-repo"
+                }
+              ]
+            },
+            "number": 8941,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "OPEN",
+            "stateReason": null,
+            "title": "add a `gh security` (or `gh repo security`) subcommand",
+            "updatedAt": "2026-12-03T19:45:47Z",
+            "url": "https://github.com/cli/cli/issues/8941"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "williammartin"
+            },
+            "comments": {
+              "totalCount": 4
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "enhancement"
+                },
+                {
+                  "name": "gh-pr"
+                }
+              ]
+            },
+            "number": 14510,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "OPEN",
+            "stateReason": null,
+            "title": "Create pull requests from a uniquely identifiable organization-owned fork",
+            "updatedAt": "2026-12-03T03:09:41Z",
+            "url": "https://github.com/cli/cli/issues/14510"
+          }
+        ]
+      },
+      "pullRequests": {
+        "nodes": [
+          {
+            "additions": 2282,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 73,
+            "headRefName": "bagtoad/ma-01-authresolve",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15248,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add per-host account resolution and error-aware HTTP token resolver",
+            "updatedAt": "2026-12-05T17:41:01Z",
+            "url": "https://github.com/cli/cli/pull/15248",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 2787,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "baseRefName": "bagtoad/ma-05-auth-use-cmd",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 145,
+            "headRefName": "bagtoad/ma-06-explain-and-docs",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15257,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add `gh auth use --explain` and `gh help multi-account` topic",
+            "updatedAt": "2026-12-05T17:40:35Z",
+            "url": "https://github.com/cli/cli/pull/15257",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 4071,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "baseRefName": "bagtoad/ma-04-auth-identity-cmd",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 89,
+            "headRefName": "bagtoad/ma-05-auth-use-cmd",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15256,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add hybrid `gh auth use`, helper consent, SSH refusal, and ScopeProvider wiring",
+            "updatedAt": "2026-12-05T17:40:28Z",
+            "url": "https://github.com/cli/cli/pull/15256",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 2952,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "baseRefName": "bagtoad/ma-03-identity-store",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 34,
+            "headRefName": "bagtoad/ma-04-auth-identity-cmd",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15253,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add `gh auth identity` create, list, view, and delete commands",
+            "updatedAt": "2026-12-05T17:40:22Z",
+            "url": "https://github.com/cli/cli/pull/15253",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 4946,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "baseRefName": "bagtoad/ma-02-account-override",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 5,
+            "headRefName": "bagtoad/ma-03-identity-store",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15252,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add Git-config identity store, ScopeProvider, and credential-helper inspector",
+            "updatedAt": "2026-12-05T17:40:17Z",
+            "url": "https://github.com/cli/cli/pull/15252",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 2974,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "baseRefName": "bagtoad/ma-01-authresolve",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 58,
+            "headRefName": "bagtoad/ma-02-account-override",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15250,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add global --account / GH_ACCOUNT selection and Git credential propagation",
+            "updatedAt": "2026-12-05T17:40:11Z",
+            "url": "https://github.com/cli/cli/pull/15250",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 12,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 11,
+            "headRefName": "bagtoad/auth-login-with-token-tty-error",
+            "isDraft": true,
+            "mergeable": "MERGEABLE",
+            "number": 14679,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": false
+                },
+                {
+                  "isResolved": false
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Reject terminal stdin for `gh auth login --with-token`",
+            "updatedAt": "2026-12-05T13:57:30Z",
+            "url": "https://github.com/cli/cli/pull/14679",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 1,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "nitishhsinghhh"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "deletions": 1,
+            "headRefName": "fix/api-host-gateway-go127",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15251,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": []
+            },
+            "state": "OPEN",
+            "title": "Use golang:1.27 by default in api-host-gateway test runner",
+            "updatedAt": "2026-12-05T06:00:53Z",
+            "url": "https://github.com/cli/cli/pull/15251",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 1552,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "baseRefName": "bagtoad/ff-02-core-package",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 1,
+            "headRefName": "bagtoad/ff-03-startup-worker",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15249,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Wire client-side feature flags startup, detached refresh worker, and docs",
+            "updatedAt": "2026-12-05T05:27:36Z",
+            "url": "https://github.com/cli/cli/pull/15249",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 4542,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "baseRefName": "bagtoad/ff-01-os-primitives",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 4,
+            "headRefName": "bagtoad/ff-02-core-package",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15247,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add internal/featureflags core package and Factory seam",
+            "updatedAt": "2026-12-05T03:55:31Z",
+            "url": "https://github.com/cli/cli/pull/15247",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 692,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 37,
+            "headRefName": "bagtoad/ff-01-os-primitives",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15246,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "OPEN",
+            "title": "Add shared OS primitives for atomic writes, process detachment, and lock checks",
+            "updatedAt": "2026-12-05T03:36:17Z",
+            "url": "https://github.com/cli/cli/pull/15246",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 77,
+            "assignees": {
+              "nodes": [
+                {
+                  "login": "tidy-dev"
+                },
+                {
+                  "login": "Copilot"
+                }
+              ]
+            },
+            "author": {
+              "login": "tidy-dev"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "deletions": 1,
+            "headRefName": "copilot/task-59704711-212613049-1d4e29d7-2dde-5ed1-a2fe-02a2929cc72e",
+            "isDraft": true,
+            "mergeable": "MERGEABLE",
+            "number": 15237,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": []
+            },
+            "state": "OPEN",
+            "title": "Fix pr diff --exclude truncating multi-file output",
+            "updatedAt": "2026-12-04T16:17:09Z",
+            "url": "https://github.com/cli/cli/pull/15237",
+            "viewerLatestReview": null
+          }
+        ]
+      }
+    },
+    "reviewRequested": {
+      "nodes": [
+        {
+          "additions": 1,
+          "assignees": {
+            "nodes": []
+          },
+          "author": {
+            "login": "nitishhsinghhh"
+          },
+          "baseRefName": "trunk",
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": null
+                }
+              }
+            ]
+          },
+          "deletions": 1,
+          "headRefName": "fix/api-host-gateway-go127",
+          "isDraft": false,
+          "mergeable": "MERGEABLE",
+          "number": 15251,
+          "repository": {
+            "nameWithOwner": "cli/cli"
+          },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewThreads": {
+            "nodes": []
+          },
+          "state": "OPEN",
+          "title": "Use golang:1.27 by default in api-host-gateway test runner",
+          "updatedAt": "2026-12-05T06:00:53Z",
+          "url": "https://github.com/cli/cli/pull/15251",
+          "viewerLatestReview": null
+        },
+        {
+          "additions": 15,
+          "assignees": {
+            "nodes": []
+          },
+          "author": {
+            "login": "dependabot"
+          },
+          "baseRefName": "trunk",
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "SUCCESS"
+                  }
+                }
+              }
+            ]
+          },
+          "deletions": 3,
+          "headRefName": "dependabot/go_modules/charm.land/glamour/v2-2.1.0",
+          "isDraft": false,
+          "mergeable": "MERGEABLE",
+          "number": 15233,
+          "repository": {
+            "nameWithOwner": "cli/cli"
+          },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewThreads": {
+            "nodes": []
+          },
+          "state": "OPEN",
+          "title": "chore(deps): Bump charm.land/glamour/v2 from 2.0.2-0.20261015065741-010543cac1a0 to 2.1.0",
+          "updatedAt": "2026-12-04T14:24:17Z",
+          "url": "https://github.com/cli/cli/pull/15233",
+          "viewerLatestReview": null
+        },
+        {
+          "additions": 1,
+          "assignees": {
+            "nodes": []
+          },
+          "author": {
+            "login": "MingcongBai"
+          },
+          "baseRefName": "trunk",
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "SUCCESS"
+                  }
+                }
+              }
+            ]
+          },
+          "deletions": 1,
+          "headRefName": "upstream/new-linux-bin-arch",
+          "isDraft": true,
+          "mergeable": "MERGEABLE",
+          "number": 14044,
+          "repository": {
+            "nameWithOwner": "cli/cli"
+          },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewThreads": {
+            "nodes": []
+          },
+          "state": "OPEN",
+          "title": "ci: add Linux binary release for loong64, ppc64le, and riscv64",
+          "updatedAt": "2026-11-27T20:30:00Z",
+          "url": "https://github.com/cli/cli/pull/14044",
+          "viewerLatestReview": null
+        },
+        {
+          "additions": 189,
+          "assignees": {
+            "nodes": []
+          },
+          "author": {
+            "login": "9999years"
+          },
+          "baseRefName": "trunk",
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "SUCCESS"
+                  }
+                }
+              }
+            ]
+          },
+          "deletions": 29,
+          "headRefName": "wiggles/xuzt",
+          "isDraft": true,
+          "mergeable": "CONFLICTING",
+          "number": 14196,
+          "repository": {
+            "nameWithOwner": "cli/cli"
+          },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewThreads": {
+            "nodes": [
+              {
+                "isResolved": false
+              },
+              {
+                "isResolved": false
+              },
+              {
+                "isResolved": false
+              },
+              {
+                "isResolved": false
+              }
+            ]
+          },
+          "state": "OPEN",
+          "title": "pr create: Fix remote resolution with `--fill` and `--base`",
+          "updatedAt": "2026-11-26T08:56:28Z",
+          "url": "https://github.com/cli/cli/pull/14196",
+          "viewerLatestReview": null
+        },
+        {
+          "additions": 35,
+          "assignees": {
+            "nodes": []
+          },
+          "author": {
+            "login": "lazerg"
+          },
+          "baseRefName": "trunk",
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "FAILURE"
+                  }
+                }
+              }
+            ]
+          },
+          "deletions": 2,
+          "headRefName": "fix/issue-14946-existing-linked-branch",
+          "isDraft": false,
+          "mergeable": "MERGEABLE",
+          "number": 15111,
+          "repository": {
+            "nameWithOwner": "cli/cli"
+          },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewThreads": {
+            "nodes": [
+              {
+                "isResolved": false
+              }
+            ]
+          },
+          "state": "OPEN",
+          "title": "Mention existing branch when issue develop gets no linked branch",
+          "updatedAt": "2026-11-26T08:03:57Z",
+          "url": "https://github.com/cli/cli/pull/15111",
+          "viewerLatestReview": null
+        },
+        {
+          "additions": 758,
+          "assignees": {
+            "nodes": []
+          },
+          "author": {
+            "login": "iamazeem"
+          },
+          "baseRefName": "trunk",
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": null
+                }
+              }
+            ]
+          },
+          "deletions": 0,
+          "headRefName": "5149-gh-env-list",
+          "isDraft": false,
+          "mergeable": "CONFLICTING",
+          "number": 10423,
+          "repository": {
+            "nameWithOwner": "cli/cli"
+          },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewThreads": {
+            "nodes": []
+          },
+          "state": "OPEN",
+          "title": "[gh env] Introduce `gh env list` subcommand",
+          "updatedAt": "2026-10-28T12:37:20Z",
+          "url": "https://github.com/cli/cli/pull/10423",
+          "viewerLatestReview": null
+        },
+        {
+          "additions": 188,
+          "assignees": {
+            "nodes": []
+          },
+          "author": {
+            "login": "tidy-dev"
+          },
+          "baseRefName": "trunk",
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "SUCCESS"
+                  }
+                }
+              }
+            ]
+          },
+          "deletions": 0,
+          "headRefName": "tidy-dev-prepare-team-pr-skill",
+          "isDraft": false,
+          "mergeable": "MERGEABLE",
+          "number": 14846,
+          "repository": {
+            "nameWithOwner": "cli/cli"
+          },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewThreads": {
+            "nodes": []
+          },
+          "state": "OPEN",
+          "title": "Add shared team PR preparation skill",
+          "updatedAt": "2026-10-28T02:11:55Z",
+          "url": "https://github.com/cli/cli/pull/14846",
+          "viewerLatestReview": null
+        },
+        {
+          "additions": 503,
+          "assignees": {
+            "nodes": []
+          },
+          "author": {
+            "login": "tommaso-moro"
+          },
+          "baseRefName": "trunk",
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "SUCCESS"
+                  }
+                }
+              }
+            ]
+          },
+          "deletions": 105,
+          "headRefName": "tommaso-moro-skill-install-nested-discovery",
+          "isDraft": true,
+          "mergeable": "CONFLICTING",
+          "number": 13894,
+          "repository": {
+            "nameWithOwner": "cli/cli"
+          },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewThreads": {
+            "nodes": [
+              {
+                "isResolved": true
+              },
+              {
+                "isResolved": true
+              },
+              {
+                "isResolved": false
+              },
+              {
+                "isResolved": false
+              },
+              {
+                "isResolved": false
+              }
+            ]
+          },
+          "state": "OPEN",
+          "title": "Support nested skill discovery without skills directories",
+          "updatedAt": "2026-10-23T19:18:57Z",
+          "url": "https://github.com/cli/cli/pull/13894",
+          "viewerLatestReview": null
+        },
+        {
+          "additions": 475,
+          "assignees": {
+            "nodes": []
+          },
+          "author": {
+            "login": "maxbeizer"
+          },
+          "baseRefName": "trunk",
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "SUCCESS"
+                  }
+                }
+              }
+            ]
+          },
+          "deletions": 18,
+          "headRefName": "fix/project-close-filter-closed",
+          "isDraft": false,
+          "mergeable": "MERGEABLE",
+          "number": 13247,
+          "repository": {
+            "nameWithOwner": "cli/cli"
+          },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewThreads": {
+            "nodes": [
+              {
+                "isResolved": true
+              },
+              {
+                "isResolved": true
+              },
+              {
+                "isResolved": true
+              },
+              {
+                "isResolved": true
+              },
+              {
+                "isResolved": true
+              },
+              {
+                "isResolved": false
+              }
+            ]
+          },
+          "state": "OPEN",
+          "title": "fix(project close): filter projects by open/closed state in interactive prompt",
+          "updatedAt": "2026-10-23T15:16:03Z",
+          "url": "https://github.com/cli/cli/pull/13247",
+          "viewerLatestReview": null
+        },
+        {
+          "additions": 8,
+          "assignees": {
+            "nodes": []
+          },
+          "author": {
+            "login": "rajpreetcodes"
+          },
+          "baseRefName": "trunk",
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "SUCCESS"
+                  }
+                }
+              }
+            ]
+          },
+          "deletions": 4,
+          "headRefName": "fix/skill-update-help-extra-files",
+          "isDraft": false,
+          "mergeable": "MERGEABLE",
+          "number": 14689,
+          "repository": {
+            "nameWithOwner": "cli/cli"
+          },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewThreads": {
+            "nodes": []
+          },
+          "state": "OPEN",
+          "title": "docs(skills): clarify that skill update replaces directory contents and discards local files",
+          "updatedAt": "2026-10-14T14:31:48Z",
+          "url": "https://github.com/cli/cli/pull/14689",
+          "viewerLatestReview": null
+        },
+        {
+          "additions": 78,
+          "assignees": {
+            "nodes": []
+          },
+          "author": {
+            "login": "dsanders11"
+          },
+          "baseRefName": "trunk",
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "FAILURE"
+                  }
+                }
+              }
+            ]
+          },
+          "deletions": 8,
+          "headRefName": "fix-non-zipped-artifact-download",
+          "isDraft": false,
+          "mergeable": "CONFLICTING",
+          "number": 13013,
+          "repository": {
+            "nameWithOwner": "cli/cli"
+          },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewThreads": {
+            "nodes": [
+              {
+                "isResolved": true
+              },
+              {
+                "isResolved": false
+              },
+              {
+                "isResolved": true
+              }
+            ]
+          },
+          "state": "OPEN",
+          "title": "fix: handle non-zipped artifact downloads",
+          "updatedAt": "2026-10-07T19:43:25Z",
+          "url": "https://github.com/cli/cli/pull/13013",
+          "viewerLatestReview": null
+        },
+        {
+          "additions": 36,
+          "assignees": {
+            "nodes": []
+          },
+          "author": {
+            "login": "tommaso-moro"
+          },
+          "baseRefName": "trunk",
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "SUCCESS"
+                  }
+                }
+              }
+            ]
+          },
+          "deletions": 0,
+          "headRefName": "tommaso-moro-fix-skill-publish-target-error",
+          "isDraft": true,
+          "mergeable": "MERGEABLE",
+          "number": 14259,
+          "repository": {
+            "nameWithOwner": "cli/cli"
+          },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewThreads": {
+            "nodes": [
+              {
+                "isResolved": true
+              },
+              {
+                "isResolved": false
+              },
+              {
+                "isResolved": false
+              }
+            ]
+          },
+          "state": "OPEN",
+          "title": "Clarify skill publish error for nested skill directories",
+          "updatedAt": "2026-09-23T21:33:59Z",
+          "url": "https://github.com/cli/cli/pull/14259",
+          "viewerLatestReview": null
+        }
+      ]
+    },
+    "viewer": {
+      "login": "hemlock-viewer"
+    }
+  }
+}

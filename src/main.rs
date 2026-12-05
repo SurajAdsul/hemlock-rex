@@ -1,6 +1,8 @@
 mod clipboard;
 mod config;
 mod features;
+mod forge;
+mod git;
 mod menu;
 mod paths;
 mod prompts;

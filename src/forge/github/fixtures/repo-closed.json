@@ -1,0 +1,852 @@
+{
+  "data": {
+    "repository": {
+      "issues": {
+        "nodes": [
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "2060899719-cell"
+            },
+            "comments": {
+              "totalCount": 3
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "suspected-spam"
+                }
+              ]
+            },
+            "number": 15263,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "CLOSED",
+            "stateReason": "NOT_PLANNED",
+            "title": "test",
+            "updatedAt": "2026-12-05T17:50:00Z",
+            "url": "https://github.com/cli/cli/issues/15263"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "rayhan1961960417-netizen"
+            },
+            "comments": {
+              "totalCount": 1
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "suspected-spam"
+                }
+              ]
+            },
+            "number": 15262,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "CLOSED",
+            "stateReason": "NOT_PLANNED",
+            "title": "rayhan1961960417-del",
+            "updatedAt": "2026-12-05T17:27:50Z",
+            "url": "https://github.com/cli/cli/issues/15262"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "elkhawasmk-cloud"
+            },
+            "comments": {
+              "totalCount": 1
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "suspected-spam"
+                }
+              ]
+            },
+            "number": 15258,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "CLOSED",
+            "stateReason": "NOT_PLANNED",
+            "title": "El_Khawas ",
+            "updatedAt": "2026-12-05T14:53:36Z",
+            "url": "https://github.com/cli/cli/issues/15258"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "rekkznzjssk"
+            },
+            "comments": {
+              "totalCount": 2
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "suspected-spam"
+                }
+              ]
+            },
+            "number": 15254,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "CLOSED",
+            "stateReason": "DUPLICATE",
+            "title": "Hgsone",
+            "updatedAt": "2026-12-05T09:53:49Z",
+            "url": "https://github.com/cli/cli/issues/15254"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "jhullEO"
+            },
+            "comments": {
+              "totalCount": 4
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "bug"
+                },
+                {
+                  "name": "more-info-needed"
+                }
+              ]
+            },
+            "number": 2051,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "CLOSED",
+            "stateReason": "COMPLETED",
+            "title": "Arrow keys ubuntu 20.04",
+            "updatedAt": "2026-12-05T06:08:54Z",
+            "url": "https://github.com/cli/cli/issues/2051"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "01111485068a-web"
+            },
+            "comments": {
+              "totalCount": 1
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "suspected-spam"
+                }
+              ]
+            },
+            "number": 15244,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "CLOSED",
+            "stateReason": "NOT_PLANNED",
+            "title": "01111485068a@gmail.com",
+            "updatedAt": "2026-12-05T00:42:35Z",
+            "url": "https://github.com/cli/cli/issues/15244"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "01111485068a-web"
+            },
+            "comments": {
+              "totalCount": 1
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "suspected-spam"
+                }
+              ]
+            },
+            "number": 15243,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "CLOSED",
+            "stateReason": "NOT_PLANNED",
+            "title": "brew install gh",
+            "updatedAt": "2026-12-05T00:42:02Z",
+            "url": "https://github.com/cli/cli/issues/15243"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "zuwariyaismathulla-gif"
+            },
+            "comments": {
+              "totalCount": 1
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "suspected-spam"
+                }
+              ]
+            },
+            "number": 15242,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "CLOSED",
+            "stateReason": "NOT_PLANNED",
+            "title": "Chek online",
+            "updatedAt": "2026-12-04T23:14:49Z",
+            "url": "https://github.com/cli/cli/issues/15242"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "zuwariyaismathulla-gif"
+            },
+            "comments": {
+              "totalCount": 1
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "suspected-spam"
+                }
+              ]
+            },
+            "number": 15240,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "CLOSED",
+            "stateReason": "NOT_PLANNED",
+            "title": "Check",
+            "updatedAt": "2026-12-04T23:14:02Z",
+            "url": "https://github.com/cli/cli/issues/15240"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "zuwariyaismathulla-gif"
+            },
+            "comments": {
+              "totalCount": 1
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "suspected-spam"
+                }
+              ]
+            },
+            "number": 15241,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "CLOSED",
+            "stateReason": "NOT_PLANNED",
+            "title": "Bug",
+            "updatedAt": "2026-12-04T23:13:36Z",
+            "url": "https://github.com/cli/cli/issues/15241"
+          },
+          {
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "Bizon131986"
+            },
+            "comments": {
+              "totalCount": 2
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "suspected-spam"
+                }
+              ]
+            },
+            "number": 15181,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "CLOSED",
+            "stateReason": "COMPLETED",
+            "title": "Cli",
+            "updatedAt": "2026-12-04T22:45:51Z",
+            "url": "https://github.com/cli/cli/issues/15181"
+          },
+          {
+            "assignees": {
+              "nodes": [
+                {
+                  "login": "hemlock-viewer"
+                }
+              ]
+            },
+            "author": {
+              "login": "jtracey93"
+            },
+            "comments": {
+              "totalCount": 22
+            },
+            "labels": {
+              "nodes": [
+                {
+                  "name": "bug"
+                },
+                {
+                  "name": "priority-1"
+                },
+                {
+                  "name": "core"
+                },
+                {
+                  "name": "gh-issue"
+                }
+              ]
+            },
+            "number": 6235,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "state": "CLOSED",
+            "stateReason": "COMPLETED",
+            "title": "Unable to assign issues to myself via `--add-assignee @me` or `--add-assignee USERNAME`",
+            "updatedAt": "2026-12-04T18:04:30Z",
+            "url": "https://github.com/cli/cli/issues/6235"
+          }
+        ]
+      },
+      "pullRequests": {
+        "nodes": [
+          {
+            "additions": 143,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "keshav-hue"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "deletions": 3,
+            "headRefName": "fix/issue-list-search-quoted-negated-15187",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15192,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": false
+                }
+              ]
+            },
+            "state": "CLOSED",
+            "title": "issue list: allow quoted and negated pull request search qualifiers",
+            "updatedAt": "2026-12-05T04:19:14Z",
+            "url": "https://github.com/cli/cli/pull/15192",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 1,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "realbazar"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "deletions": 1,
+            "headRefName": "realbazar-patch-1",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15236,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": false
+                },
+                {
+                  "isResolved": false
+                }
+              ]
+            },
+            "state": "CLOSED",
+            "title": "Realbazar.bd",
+            "updatedAt": "2026-12-04T20:16:35Z",
+            "url": "https://github.com/cli/cli/pull/15236",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 21,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 24,
+            "headRefName": "bagtoad/fix-dependabot-alerts",
+            "isDraft": false,
+            "mergeable": "UNKNOWN",
+            "number": 15239,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "APPROVED",
+            "reviewThreads": {
+              "nodes": []
+            },
+            "state": "MERGED",
+            "title": "Update transitive npm dependencies in cli-exercise and evals",
+            "updatedAt": "2026-12-04T18:59:00Z",
+            "url": "https://github.com/cli/cli/pull/15239",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 600,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "babakks"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 93,
+            "headRefName": "babakks/sha256-repo-support",
+            "isDraft": false,
+            "mergeable": "UNKNOWN",
+            "number": 15235,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "APPROVED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "MERGED",
+            "title": "Support SHA-256 repositories in `repo create`, `extension create` and `pr create`",
+            "updatedAt": "2026-12-04T17:50:54Z",
+            "url": "https://github.com/cli/cli/pull/15235",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 523,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "hemlock-viewer"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 75,
+            "headRefName": "bagtoad/pr-review-attach-flag",
+            "isDraft": false,
+            "mergeable": "UNKNOWN",
+            "number": 15238,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "APPROVED",
+            "reviewThreads": {
+              "nodes": []
+            },
+            "state": "MERGED",
+            "title": "Add `--attach` to `gh pr review`",
+            "updatedAt": "2026-12-04T16:53:44Z",
+            "url": "https://github.com/cli/cli/pull/15238",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 1,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "littfed"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 1,
+            "headRefName": "fix/issue-14621",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 14629,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": []
+            },
+            "state": "CLOSED",
+            "title": "docs(skills): add task triggers and newer capabilities to gh skill description",
+            "updatedAt": "2026-12-04T15:24:59Z",
+            "url": "https://github.com/cli/cli/pull/14629",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 40,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "tidy-dev"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 0,
+            "headRefName": "tidy-dev-copilot-setup-lint-cli-exercise",
+            "isDraft": false,
+            "mergeable": "UNKNOWN",
+            "number": 15232,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "APPROVED",
+            "reviewThreads": {
+              "nodes": []
+            },
+            "state": "MERGED",
+            "title": "Install lint and cli-exercise prerequisites in Copilot setup steps",
+            "updatedAt": "2026-12-04T14:52:26Z",
+            "url": "https://github.com/cli/cli/pull/15232",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 456,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "babakks"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 81,
+            "headRefName": "babakks/event-hint-feature-detection",
+            "isDraft": false,
+            "mergeable": "UNKNOWN",
+            "number": 15223,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "APPROVED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": false
+                },
+                {
+                  "isResolved": false
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                },
+                {
+                  "isResolved": true
+                }
+              ]
+            },
+            "state": "MERGED",
+            "title": "Show `gh event listen` hints only when event subscriptions are enabled",
+            "updatedAt": "2026-12-03T23:56:28Z",
+            "url": "https://github.com/cli/cli/pull/15223",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 95,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "babakks"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 2,
+            "headRefName": "babakks/refresh-reject-warning",
+            "isDraft": false,
+            "mergeable": "UNKNOWN",
+            "number": 15213,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "APPROVED",
+            "reviewThreads": {
+              "nodes": []
+            },
+            "state": "MERGED",
+            "title": "Warn when an expiring token cannot be refreshed",
+            "updatedAt": "2026-12-03T15:22:38Z",
+            "url": "https://github.com/cli/cli/pull/15213",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 16,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "321215665"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "deletions": 1,
+            "headRefName": "fix-search-prs-locked-filter",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15220,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": []
+            },
+            "state": "CLOSED",
+            "title": "fix: honor --locked=false in gh search prs",
+            "updatedAt": "2026-12-03T05:30:45Z",
+            "url": "https://github.com/cli/cli/pull/15220",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 204,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "aloneangel45"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "deletions": 3,
+            "headRefName": "fix/15186-watch-job-annotations",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15221,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": [
+                {
+                  "isResolved": false
+                },
+                {
+                  "isResolved": false
+                }
+              ]
+            },
+            "state": "CLOSED",
+            "title": "run watch: cache per-job annotations only after completion",
+            "updatedAt": "2026-12-03T05:30:27Z",
+            "url": "https://github.com/cli/cli/pull/15221",
+            "viewerLatestReview": null
+          },
+          {
+            "additions": 61,
+            "assignees": {
+              "nodes": []
+            },
+            "author": {
+              "login": "aloneangel45"
+            },
+            "baseRefName": "trunk",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": {
+                      "state": "SUCCESS"
+                    }
+                  }
+                }
+              ]
+            },
+            "deletions": 55,
+            "headRefName": "fix/run-rerun-skip-workflow-lookup",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "number": 15183,
+            "repository": {
+              "nameWithOwner": "cli/cli"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewThreads": {
+              "nodes": []
+            },
+            "state": "CLOSED",
+            "title": "fix(run/rerun): skip workflow metadata lookup when fetching run to rerun",
+            "updatedAt": "2026-12-03T04:03:52Z",
+            "url": "https://github.com/cli/cli/pull/15183",
+            "viewerLatestReview": null
+          }
+        ]
+      }
+    },
+    "viewer": {
+      "login": "hemlock-viewer"
+    }
+  }
+}
