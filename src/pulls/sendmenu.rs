@@ -121,19 +121,25 @@ impl Screen for SendMenu {
     }
 
     fn done(&mut self, done: &Done) -> Vec<Effect> {
-        let Done::SendContext { item, result } = done else {
+        let Done::SendContext {
+            item,
+            action,
+            result,
+        } = done
+        else {
             return Vec::new();
         };
         let Stage::Gathering(at) = self.stage else {
             return Vec::new();
         };
-        if *item != self.pr.item {
+        // A menu closed while gathering may leave a result for another
+        // action behind.
+        if *item != self.pr.item || *action != self.actions[at] {
             return Vec::new();
         }
         match result {
             Ok(context) => {
                 self.stage = Stage::Picking;
-                let action = &self.actions[at];
                 vec![self.send_box(action, send::render(action, context))]
             }
             Err(err) => {
@@ -281,12 +287,14 @@ mod tests {
         assert!(
             menu.done(&Done::SendContext {
                 item: other,
+                action: all[1].clone(),
                 result: failed.clone()
             })
             .is_empty()
         );
         menu.done(&Done::SendContext {
             item: facts(true, true).item,
+            action: all[1].clone(),
             result: failed,
         });
         assert!(
@@ -302,8 +310,16 @@ mod tests {
             comments: String::new(),
             failed_log: "error: test_parse_rows failed".into(),
         };
+        let late = menu.done(&Done::SendContext {
+            item: facts(true, true).item,
+            action: all[0].clone(),
+            result: Ok(context.clone()),
+        });
+        assert!(late.is_empty(), "a result for another action: {late:?}");
+        assert!(shown(&menu).contains("Gathering what \"Fix failing check\""));
         let effects = menu.done(&Done::SendContext {
             item: facts(true, true).item,
+            action: all[1].clone(),
             result: Ok(context),
         });
         assert!(
