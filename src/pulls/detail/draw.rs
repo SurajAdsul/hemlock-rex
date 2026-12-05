@@ -890,7 +890,7 @@ fn draw_log(view: &LogView, frame: &mut Frame, area: Rect) {
         let error = lines.iter().position(|l| l.style.fg == Some(Color::Red));
         let height = usize::from(rest.height);
         view.scroll.set(match error {
-            Some(at) => at.saturating_sub(3),
+            Some(at) => at.saturating_sub(height / 3),
             None => lines.len().saturating_sub(height),
         });
     }
