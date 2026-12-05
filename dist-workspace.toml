@@ -10,8 +10,8 @@ ci = "github"
 # The installers to generate for each app
 installers = ["shell", "homebrew"]
 # A GitHub repo to push Homebrew formulas to
-tap = "OWNER/homebrew-tap"
-# The formula name, so `brew install OWNER/tap/hemlock` matches the binary
+tap = "SurajAdsul/homebrew-tap"
+# The formula name, so `brew install SurajAdsul/tap/hemlock` matches the binary
 formula = "hemlock"
 # Publish jobs to run in CI
 publish-jobs = ["homebrew"]

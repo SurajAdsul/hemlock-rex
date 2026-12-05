@@ -10,10 +10,10 @@ Install the binary with one of these:
 
 ```sh
 # Shell installer (macOS and Linux)
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/OWNER/hemlock/releases/latest/download/hemlock-rex-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/SurajAdsul/hemlock-rex/releases/latest/download/hemlock-rex-installer.sh | sh
 
 # Homebrew
-brew install OWNER/tap/hemlock
+brew install SurajAdsul/tap/hemlock
 
 # Cargo
 cargo install hemlock-rex
@@ -139,3 +139,7 @@ python3 scripts/e2e-picker.py       # drive the picker in a throwaway Rex sessio
 ```
 
 Neither script touches your Rex config or prompt library.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
