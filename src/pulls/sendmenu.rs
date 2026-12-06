@@ -3,12 +3,11 @@
 //! and hands it to the send box, which shows where it will go.
 
 use super::send::{self, PrFacts, SendAction, Source};
-use crate::agent::gather::{Origin, PrOrigin};
-use crate::agent::sendbox::{Mode, SendBox};
+use crate::agent::gather::PrOrigin;
 use crate::config::Config;
 use crate::paths::Dirs;
 use crate::prompts::store::Library;
-use crate::view::app::{Done, Effect, Job, Paint, Screen};
+use crate::view::app::{Done, Effect, Job, Paint, Screen, ToAgent};
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -73,27 +72,16 @@ impl SendMenu {
         })]
     }
 
-    /// The send box for the filled-in text. Built when the effect runs:
-    /// it starts finding agent panes, from this pane, at once.
+    /// The send box for the filled-in text, in place of the menu.
     fn send_box(&self, action: &SendAction, text: String) -> Effect {
-        let title = format!("{} · {}", action.title, self.pr.item);
-        let pr = PrOrigin {
-            item: self.pr.item.clone(),
-            head: self.pr.branch.clone(),
-        };
-        Effect::Open(Box::new(move |_| {
-            let mut origin = Origin::here()?;
-            origin.pr = Some(pr);
-            Ok(vec![
-                Effect::Pop,
-                Effect::Push(Box::new(SendBox::new(
-                    origin,
-                    text,
-                    Some(title),
-                    Mode::Send,
-                ))),
-            ])
-        }))
+        Effect::ToAgent(ToAgent::Pr {
+            pr: PrOrigin {
+                item: self.pr.item.clone(),
+                head: self.pr.branch.clone(),
+            },
+            text,
+            title: format!("{} · {}", action.title, self.pr.item),
+        })
     }
 }
 
@@ -334,7 +322,7 @@ mod tests {
             result: Ok(context),
         });
         assert!(
-            matches!(effects.as_slice(), [Effect::Open(_)]),
+            matches!(effects.as_slice(), [Effect::ToAgent(ToAgent::Pr { text, .. })] if text.contains("test_parse_rows")),
             "{effects:?}"
         );
         assert!(matches!(

@@ -224,7 +224,7 @@ struct Considered {
 
 /// `hl agents --candidates`: the ranking, without sending.
 fn candidates(json: bool) -> Result<()> {
-    let (_, plan) = Router::prepare(Origin::here()?)?;
+    let (_, plan) = Router::prepare(Origin::here()?, Dirs::from_env()?)?;
     let (considered, route) = match &plan {
         Plan::NotInRex => (vec![], Why::NotInRex.to_string()),
         Plan::Pinned(target) => (vec![], format!("pinned: {}", target.describe())),
@@ -295,7 +295,14 @@ pub fn ask(args: AskArgs) -> Result<ExitCode> {
             })
         }
         None if interactive => {
-            run_box(SendBox::new(origin, text, Some(args.title), Mode::Ask))?;
+            let dirs = Dirs::from_env()?;
+            run_box(SendBox::new(
+                origin,
+                text,
+                Some(args.title),
+                Mode::Ask,
+                dirs,
+            ))?;
             Ok(ExitCode::SUCCESS)
         }
         None => bail!("without a terminal, give the question with --question"),
@@ -313,7 +320,8 @@ pub fn send(args: SendArgs) -> Result<ExitCode> {
     let text = fenced(&title, &origin, &input);
     let interactive = std::io::stdout().is_terminal();
     if interactive && !args.yes {
-        run_box(SendBox::new(origin, text, args.title, Mode::Send))?;
+        let dirs = Dirs::from_env()?;
+        run_box(SendBox::new(origin, text, args.title, Mode::Send, dirs))?;
         return Ok(ExitCode::SUCCESS);
     }
     let boxed = text.clone();
@@ -338,7 +346,7 @@ fn deliver_once(
     interactive: bool,
     boxed: impl Fn(Router, Plan) -> SendBox,
 ) -> Result<ExitCode> {
-    let (router, plan) = Router::prepare(origin)?;
+    let (router, plan) = Router::prepare(origin, Dirs::from_env()?)?;
     let outcome = match &plan {
         Plan::NotInRex => router.copy(Why::NotInRex, &text)?,
         Plan::Pinned(target) => router.send(target, &text)?,

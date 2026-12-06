@@ -12,8 +12,7 @@ use super::syntax::{Scope, ScopeKind, Syntax};
 use super::theme::Theme;
 use super::{Done as DiffDone, Job as DiffJob, Load, Loaded};
 use crate::agent::gather::Origin;
-use crate::agent::sendbox::{self, SendBox};
-use crate::view::app::{Done, Effect, Job, Paint, Screen};
+use crate::view::app::{Done, Effect, Job, Paint, Screen, ToAgent};
 use crate::view::design::DiffNumbers;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -793,12 +792,11 @@ impl DiffScreen {
             .and_then(|file| self.context(file, &excerpt));
         let origin = self.ask_origin();
         let (title, text) = ask_text(&excerpt, context.as_ref(), &origin);
-        vec![Effect::Push(Box::new(SendBox::new(
+        vec![Effect::ToAgent(ToAgent::Ask {
             origin,
             text,
-            Some(title),
-            sendbox::Mode::Ask,
-        )))]
+            title,
+        })]
     }
 
     /// A PR's diff asks about the PR, so the ask goes to the agent on its
@@ -2433,7 +2431,7 @@ mod tests {
         );
         assert!(matches!(
             &press(&mut screen, KeyCode::Char('@'))[..],
-            [Effect::Push(_)]
+            [Effect::ToAgent(ToAgent::Ask { title: asked, .. })] if *asked == title
         ));
     }
 

@@ -7,6 +7,7 @@ use super::clis::Cli;
 use super::deliver::{Outcome, Plan, Router};
 use super::gather::Origin;
 use super::rank::{Candidate, Pane, Route, Target, Why};
+use crate::paths::Dirs;
 use crate::prompts::picker::view::hint;
 use crate::view::app::{Done, Effect, Paint, Screen};
 use anyhow::Result;
@@ -78,9 +79,15 @@ pub struct SendBox {
 
 impl SendBox {
     /// Opens at once and finds the agent panes in the background.
-    pub fn new(origin: Origin, text: String, title: Option<String>, mode: Mode) -> SendBox {
+    pub fn new(
+        origin: Origin,
+        text: String,
+        title: Option<String>,
+        mode: Mode,
+        dirs: Dirs,
+    ) -> SendBox {
         let mut sendbox = SendBox::empty(text, title, mode);
-        sendbox.prepare(move || Router::prepare(origin));
+        sendbox.prepare(move || Router::prepare(origin, dirs));
         sendbox
     }
 

@@ -8,6 +8,8 @@
 use super::control::{self, Incoming, Request};
 use super::design::{Design, Keys};
 use super::line;
+use crate::agent::gather::{Origin, PrOrigin};
+use crate::agent::sendbox::{Mode, SendBox};
 use crate::dev::preview::Preview;
 use crate::forge::{
     Action, CheckGroup, Depth, Detail, DetailKind, Forge, ForgeError, ItemRef, ItemState, Kind,
@@ -125,7 +127,33 @@ pub enum Effect {
     /// Asks for the item's current page: fetches of it already running are
     /// stale, and the page jobs that follow don't join them.
     Renew(ItemRef),
+    /// Opens a send to an agent, unless sending is off.
+    ToAgent(ToAgent),
 }
+
+/// A send to an agent that a screen asks for. Only the viewer opens one,
+/// with its own dirs, so a viewer that can't send (the design preview)
+/// refuses them all in one place.
+#[derive(Debug)]
+pub enum ToAgent {
+    /// The send menu for a PR.
+    Menu(PrFacts),
+    /// The send box for `text` about `pr`, from this directory and pane.
+    Pr {
+        pr: PrOrigin,
+        text: String,
+        title: String,
+    },
+    /// The send box asking about `text`, from `origin`.
+    Ask {
+        origin: Origin,
+        text: String,
+        title: String,
+    },
+}
+
+/// What the design preview says to every send.
+pub const SENDING_OFF: &str = "Sending is off in the preview";
 
 impl std::fmt::Debug for Effect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -142,6 +170,7 @@ impl std::fmt::Debug for Effect {
             Effect::Quit => f.write_str("Quit"),
             Effect::WakeIn(after) => write!(f, "WakeIn({after:?})"),
             Effect::Renew(item) => write!(f, "Renew({item})"),
+            Effect::ToAgent(to) => write!(f, "ToAgent({to:?})"),
         }
     }
 }
@@ -779,12 +808,49 @@ impl App {
                     self.pages.renew(&item);
                     self.read_ahead_next();
                 }
+                Effect::ToAgent(to) => match self.to_agent(to) {
+                    Ok(effects) => queue.extend(effects),
+                    Err(err) => self.warn(format!("{err:#}")),
+                },
             }
             if self.stack.is_empty() {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// The send menu or box `to` asks for, from the viewer's own dirs. The
+    /// design preview sends nothing: it says so instead.
+    fn to_agent(&self, to: ToAgent) -> Result<Vec<Effect>> {
+        if self.preview.is_some() {
+            return Ok(vec![Effect::Say(SENDING_OFF.to_owned())]);
+        }
+        let dirs = &self.env.dirs;
+        let boxed = |origin, text, title, mode| {
+            Effect::Push(Box::new(SendBox::new(
+                origin,
+                text,
+                Some(title),
+                mode,
+                dirs.clone(),
+            )))
+        };
+        Ok(match to {
+            ToAgent::Menu(pr) => crate::pulls::sendmenu::open(pr, dirs)?,
+            ToAgent::Pr { pr, text, title } => {
+                let origin = Origin {
+                    pr: Some(pr),
+                    ..Origin::here()?
+                };
+                vec![Effect::Pop, boxed(origin, text, title, Mode::Send)]
+            }
+            ToAgent::Ask {
+                origin,
+                text,
+                title,
+            } => vec![boxed(origin, text, title, Mode::Ask)],
+        })
     }
 
     /// Starts a background job. A cached listing or page part is read
@@ -1416,33 +1482,101 @@ mod tests {
         assert!(app.run_effects(effects).unwrap());
     }
 
-    #[test]
-    fn the_preview_draws_the_snapshot_through_its_own_forge_and_switches_presets_and_screens() {
-        use crate::dev::preview::{Preview, View};
+    /// The design preview on `view` of the bundled snapshot, its dirs
+    /// under `home`.
+    fn preview_app(home: &Path, view: crate::dev::preview::View) -> (App, Receiver<Msg>) {
+        use crate::dev::preview::Preview;
         use crate::dev::snapshot::{Snapshot, SnapshotForge};
         use crate::view::design::Preset;
-        use ratatui::crossterm::event::KeyCode;
-        let home = tempfile::tempdir().unwrap();
         let snap = Snapshot::bundled(jiff::Timestamp::now()).unwrap();
         let (tx, rx) = mpsc::channel();
         // The snapshot's forge is the only one: nothing reaches gh.
         let env = Env {
             forge: Arc::new(SnapshotForge::new(snap.clone())),
-            dirs: Dirs::under(home.path()),
+            dirs: Dirs::under(home),
             open: |_| Ok(vec![]),
             block: None,
         };
         let mut app = App::new(Box::new(Idle), env, tx);
         let preview = Preview::new(
             Preset::Current,
-            home.path().join("ui.toml"),
-            View::List,
+            home.join("ui.toml"),
+            view,
             Arc::new(snap),
             "bundled cli/cli".to_owned(),
         );
         let start = preview.start();
         app.preview = Some(preview);
         assert!(app.run_effects(start).unwrap());
+        (app, rx)
+    }
+
+    fn press_event(app: &mut App, key: KeyEvent) {
+        let effects = app.handle(Msg::Input(Event::Key(key)));
+        assert!(app.run_effects(effects).unwrap());
+    }
+
+    #[test]
+    fn the_preview_refuses_to_send_from_the_list_the_page_and_the_diff() {
+        use crate::dev::preview::View;
+        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+        let refused = |app: &mut App, key: KeyEvent| {
+            press_event(app, key);
+            let screen = shown(app);
+            assert!(
+                screen.contains("Sending is off in the preview"),
+                "{key:?}: {screen}"
+            );
+            // Neither the send menu nor the send box opened.
+            assert!(!screen.contains("to an agent "), "{key:?}: {screen}");
+            assert!(!screen.contains("Question"), "{key:?}: {screen}");
+        };
+        let home = tempfile::tempdir().unwrap();
+        let (mut list, rx) = preview_app(home.path(), View::List);
+        until_shown(&mut list, &rx, "✓ CI");
+        refused(
+            &mut list,
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        );
+
+        let (mut page, rx) = preview_app(home.path(), View::Page);
+        until_shown(&mut page, &rx, "How did you test this change?");
+        refused(&mut page, KeyEvent::from(KeyCode::Char('s')));
+
+        let (mut diff, rx) = preview_app(home.path(), View::Diff);
+        until_shown(&mut diff, &rx, "emptyBranchError");
+        for _ in 0..6 {
+            press_event(&mut diff, KeyEvent::from(KeyCode::Char('j')));
+        }
+        refused(&mut diff, KeyEvent::from(KeyCode::Char('@')));
+    }
+
+    #[test]
+    fn outside_the_preview_a_send_opens_the_menu_from_the_viewers_dirs() {
+        let home = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app(home.path(), &Arc::new(Fake::default()));
+        let facts = PrFacts {
+            item: item(3),
+            title: "Add multiply".into(),
+            branch: "add-multiply".into(),
+            failing: true,
+            unresolved: false,
+        };
+        assert!(
+            app.run_effects(vec![Effect::ToAgent(ToAgent::Menu(facts))])
+                .unwrap()
+        );
+        let screen = shown(&app);
+        assert!(screen.contains("Send cli/cli#3 to an agent"), "{screen}");
+        assert!(screen.contains("Fix failing check"), "{screen}");
+    }
+
+    #[test]
+    fn the_preview_draws_the_snapshot_through_its_own_forge_and_switches_presets_and_screens() {
+        use crate::dev::preview::View;
+        use ratatui::crossterm::event::KeyCode;
+        let home = tempfile::tempdir().unwrap();
+        let (mut app, rx) = preview_app(home.path(), View::List);
         let list = until_shown(&mut app, &rx, "✓ CI");
         assert!(
             list.lines().last().unwrap().contains("preview  1 current"),

@@ -633,12 +633,14 @@ fn the_code_tab_opens_the_prs_diff_here_at_the_picked_file() {
 #[test]
 fn s_offers_the_send_actions_that_apply_to_the_pr() {
     let mut d = pr();
-    let [Effect::Open(open)] = <[Effect; 1]>::try_from(press(&mut d, "s")).unwrap() else {
-        panic!("an opener");
+    let [Effect::ToAgent(crate::view::app::ToAgent::Menu(facts))] =
+        <[Effect; 1]>::try_from(press(&mut d, "s")).unwrap()
+    else {
+        panic!("the send menu");
     };
     let home = tempfile::tempdir().unwrap();
-    let Some(Effect::Push(menu)) = open(&crate::paths::Dirs::under(home.path())).unwrap().pop()
-    else {
+    let dirs = crate::paths::Dirs::under(home.path());
+    let Some(Effect::Push(menu)) = crate::pulls::sendmenu::open(facts, &dirs).unwrap().pop() else {
         panic!("a menu");
     };
     let mut terminal = Terminal::new(TestBackend::new(70, 6)).unwrap();

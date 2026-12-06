@@ -9,7 +9,7 @@ use crate::forge::{
 };
 use crate::pulls::cache::PartData;
 use crate::pulls::send::PrFacts;
-use crate::view::app::{Done, Effect, Job, Paint, Screen};
+use crate::view::app::{Done, Effect, Job, Paint, Screen, ToAgent};
 use crate::view::input::{self, Input};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -718,9 +718,7 @@ impl Detail {
                 .as_ref()
                 .is_none_or(|threads| threads.iter().any(|t| !t.resolved)),
         };
-        vec![Effect::Open(Box::new(move |dirs| {
-            crate::pulls::sendmenu::open(facts, dirs)
-        }))]
+        vec![Effect::ToAgent(ToAgent::Menu(facts))]
     }
 
     /// The link `o` opens: the picked job or comment, else the item.

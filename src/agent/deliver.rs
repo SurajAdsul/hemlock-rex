@@ -108,9 +108,9 @@ pub struct Router {
 }
 
 impl Router {
-    /// Gathers and ranks the candidates (or reads the pin) for `origin`.
-    pub fn prepare(origin: Origin) -> Result<(Router, Plan)> {
-        let dirs = Dirs::from_env()?;
+    /// Gathers and ranks the candidates (or reads the pin) for `origin`,
+    /// with HemLock's state in `dirs`.
+    pub fn prepare(origin: Origin, dirs: Dirs) -> Result<(Router, Plan)> {
         let chosen = choice::chosen(&dirs)?.map(|(cli, _)| cli);
         let pin = std::env::var(PIN_VAR).ok().filter(|p| !p.trim().is_empty());
         let mut router = Router {

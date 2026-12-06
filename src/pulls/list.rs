@@ -9,7 +9,7 @@ use crate::forge::{
     Ci, ForgeError, IssueRow, IssueState, ItemRef, ItemState, Kind, Listing, PrRow, PrState,
     RepoId, Review, Rows, Scope,
 };
-use crate::view::app::{Done, Effect, Job, Paint, Screen};
+use crate::view::app::{Done, Effect, Job, Paint, Screen, ToAgent};
 use crate::view::design::{self, CiMark, Design, Dot, Neutral};
 use crate::view::line::spread;
 use ratatui::Frame;
@@ -295,9 +295,7 @@ impl List {
             failing: quick || row.ci == Ci::Failing,
             unresolved: quick || row.unresolved > 0,
         };
-        vec![Effect::Open(Box::new(move |dirs| {
-            crate::pulls::sendmenu::open(facts, dirs)
-        }))]
+        vec![Effect::ToAgent(ToAgent::Menu(facts))]
     }
 
     fn delete_word(&mut self) {
@@ -1193,11 +1191,14 @@ mod tests {
         failing.ci = Ci::Failing;
         failing.head = "fix-x".into();
         let mut list = loaded(vec![failing]);
-        let [Effect::Open(open)] = <[Effect; 1]>::try_from(list.key(ctrl('s'))).unwrap() else {
-            panic!("an opener")
+        let [Effect::ToAgent(ToAgent::Menu(facts))] =
+            <[Effect; 1]>::try_from(list.key(ctrl('s'))).unwrap()
+        else {
+            panic!("the send menu")
         };
         let home = tempfile::tempdir().unwrap();
-        let Some(Effect::Push(menu)) = open(&crate::paths::Dirs::under(home.path())).unwrap().pop()
+        let dirs = crate::paths::Dirs::under(home.path());
+        let Some(Effect::Push(menu)) = crate::pulls::sendmenu::open(facts, &dirs).unwrap().pop()
         else {
             panic!("a menu")
         };
