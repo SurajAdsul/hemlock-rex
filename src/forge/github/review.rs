@@ -38,6 +38,55 @@ pub fn head(gh: &Gh, pr: &ItemRef) -> Result<PrHead, ForgeError> {
     })
 }
 
+/// The open PR in `repo` from its own branch `branch`, in one REST call,
+/// which costs no GraphQL points. GitHub's `head` filter names the
+/// branch's owner, so a fork's branch of the same name doesn't match.
+pub fn branch_pr(
+    gh: &Gh,
+    repo: &RepoId,
+    branch: &str,
+) -> Result<Option<(ItemRef, PrHead)>, ForgeError> {
+    let path = format!("repos/{repo}/pulls");
+    let head = format!("head={}:{branch}", repo.owner());
+    let text = gh.text(&[
+        "api",
+        "-X",
+        "GET",
+        &path,
+        "-f",
+        &head,
+        "-f",
+        "state=open",
+        "-F",
+        "per_page=1",
+    ])?;
+    let reply: Value = serde_json::from_str(&text)
+        .map_err(|e| ForgeError::Failed(format!("gh printed something other than JSON: {e}")))?;
+    let Some(pr) = reply.as_array().and_then(|prs| prs.first()) else {
+        return Ok(None);
+    };
+    let field = |value: &Value| {
+        value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| ForgeError::Failed(format!("GitHub's PR for {branch} has no head")))
+    };
+    let number = pr["number"]
+        .as_u64()
+        .ok_or_else(|| ForgeError::Failed(format!("GitHub's PR for {branch} has no number")))?;
+    Ok(Some((
+        ItemRef {
+            repo: repo.clone(),
+            number,
+        },
+        PrHead {
+            oid: field(&pr["head"]["sha"])?,
+            branch: field(&pr["head"]["ref"])?,
+            base: field(&pr["base"]["ref"])?,
+        },
+    )))
+}
+
 pub fn blobs(
     gh: &Gh,
     repo: &RepoId,
@@ -238,6 +287,50 @@ mod tests {
         );
         assert_eq!(calls[1].0, ["api", "-i", "graphql", "--input", "-"]);
         assert_eq!(calls.len(), 2);
+    }
+
+    #[test]
+    fn a_branchs_open_pr_is_one_rest_call_filtered_by_the_repos_own_branch() {
+        let reply = json!([{
+            "number": 7,
+            "head": {"sha": "abc123", "ref": "feat/x", "repo": {"owner": {"login": "o"}}},
+            "base": {"ref": "main"},
+        }]);
+        let (one, fake) = github(|_| Value::Null, reply);
+        let repo: RepoId = "o/r".parse().unwrap();
+        assert_eq!(
+            one.branch_pr(&repo, "feat/x").unwrap(),
+            Some((
+                pr(),
+                PrHead {
+                    oid: "abc123".into(),
+                    branch: "feat/x".into(),
+                    base: "main".into(),
+                }
+            ))
+        );
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(
+            calls[0].0,
+            [
+                "api",
+                "-i",
+                "-X",
+                "GET",
+                "repos/o/r/pulls",
+                "-f",
+                "head=o:feat/x",
+                "-f",
+                "state=open",
+                "-F",
+                "per_page=1"
+            ]
+        );
+        assert_eq!(calls.len(), 1);
+        drop(calls);
+
+        let (none, _) = github(|_| Value::Null, json!([]));
+        assert_eq!(none.branch_pr(&repo, "lonely").unwrap(), None);
     }
 
     #[test]

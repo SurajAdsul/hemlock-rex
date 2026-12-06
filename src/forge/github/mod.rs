@@ -123,6 +123,14 @@ impl Forge for GitHub {
         review::head(&self.gh, pr)
     }
 
+    fn branch_pr(
+        &self,
+        repo: &RepoId,
+        branch: &str,
+    ) -> Result<Option<(ItemRef, PrHead)>, ForgeError> {
+        review::branch_pr(&self.gh, repo, branch)
+    }
+
     fn blobs(
         &self,
         repo: &RepoId,

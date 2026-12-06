@@ -375,6 +375,10 @@ impl Forge for SnapshotForge {
         read_only()
     }
 
+    fn branch_pr(&self, _: &RepoId, _: &str) -> Result<Option<(ItemRef, PrHead)>, ForgeError> {
+        read_only()
+    }
+
     fn post_comment(&self, _: &ItemRef, _: &Anchor, _: &str) -> Result<String, ForgeError> {
         read_only()
     }

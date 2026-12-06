@@ -34,6 +34,9 @@ pub struct Fake {
     /// Each job asked for with `job_run`, and the tag it was asked with.
     pub runs_asked: Mutex<Vec<(u64, Option<String>)>>,
     pub posted: Mutex<Vec<(ItemRef, Anchor, String)>>,
+    /// The open PR of each branch, by the branch's name; its head is the
+    /// PR's patch's.
+    pub branch_prs: HashMap<String, u64>,
     /// Each page part asked for, in order: `detail #7`, `threads #7`, …
     pub asked: Mutex<Vec<String>>,
     /// Comments posted with `act`, which `detail` shows from then on.
@@ -170,6 +173,30 @@ impl Forge for Fake {
         }
         self.patch(item)
             .map_or_else(|| none("patch"), |p| Ok(p.head.clone()))
+    }
+
+    /// Asked as `branch_pr o/r feature`.
+    fn branch_pr(
+        &self,
+        repo: &RepoId,
+        branch: &str,
+    ) -> Result<Option<(ItemRef, PrHead)>, ForgeError> {
+        self.calls.lock().unwrap().push("branch_pr");
+        self.asked
+            .lock()
+            .unwrap()
+            .push(format!("branch_pr {repo} {branch}"));
+        let Some(&number) = self.branch_prs.get(branch) else {
+            return Ok(None);
+        };
+        let item = ItemRef {
+            repo: repo.clone(),
+            number,
+        };
+        let head = self
+            .patch(&item)
+            .map_or_else(|| none("patch"), |p| Ok(p.head.clone()))?;
+        Ok(Some((item, head)))
     }
 
     /// A blob's full id is the id it was asked by.

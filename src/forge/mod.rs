@@ -349,6 +349,14 @@ pub trait Forge: Send + Sync {
     fn diff(&self, pr: &ItemRef) -> Result<String, ForgeError>;
     /// The PR's head commit and branches, one quick call.
     fn head(&self, pr: &ItemRef) -> Result<PrHead, ForgeError>;
+    /// The open PR in `repo` from its own branch `branch`, and that PR's
+    /// head, in one call; `None` when there's none. A PR from a fork's
+    /// branch of the same name isn't one.
+    fn branch_pr(
+        &self,
+        repo: &RepoId,
+        branch: &str,
+    ) -> Result<Option<(ItemRef, PrHead)>, ForgeError>;
     /// Each blob in `ids`, in order; `None` for an id that names no blob,
     /// or whose answer didn't say. An id may be abbreviated, as in a
     /// patch's `index` line.

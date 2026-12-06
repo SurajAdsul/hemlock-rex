@@ -21,6 +21,8 @@ pub enum Call {
     Threads,
     Checks,
     Head,
+    /// The open PR from a branch: one REST call.
+    BranchPr,
     Blobs,
     Diff,
     JobLog,
@@ -39,7 +41,7 @@ impl Call {
     /// 10 tries (2026-12-06).
     fn cost(self) -> (u32, u32) {
         let document = match self {
-            Call::Diff | Call::JobLog | Call::StepsChanged => return (0, 1),
+            Call::Diff | Call::JobLog | Call::StepsChanged | Call::BranchPr => return (0, 1),
             Call::StepsUnchanged | Call::Write => return (0, 0),
             Call::ListQuick => "RepoPrsQuick",
             Call::ListQueueQuick => "QueuePrsQuick",
@@ -192,6 +194,14 @@ impl Forge for Metered {
 
     fn head(&self, pr: &ItemRef) -> Result<PrHead, ForgeError> {
         self.charge(|| self.inner.head(pr), |_| Call::Head)
+    }
+
+    fn branch_pr(
+        &self,
+        repo: &RepoId,
+        branch: &str,
+    ) -> Result<Option<(ItemRef, PrHead)>, ForgeError> {
+        self.charge(|| self.inner.branch_pr(repo, branch), |_| Call::BranchPr)
     }
 
     fn blobs(
