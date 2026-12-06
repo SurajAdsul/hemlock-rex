@@ -115,7 +115,10 @@ fn at_opens_a_small_box_over_the_diff_and_no_window_of_code() {
     assert!(matches!(
         &screen.overlay,
         Overlay::Input {
-            purpose: Purpose::Ask(Target::Line { .. }),
+            purpose: Purpose::Ask(Spot {
+                target: Target::Line { .. },
+                ..
+            }),
             ..
         }
     ));
@@ -291,7 +294,7 @@ fn a_selection_over_two_hunks_is_clipped_to_the_cursors_hunk_and_shown_clipped()
     to_text(&mut screen, "line 36");
     key(&mut screen, '@');
     let Overlay::Input {
-        purpose: Purpose::Ask(target),
+        purpose: Purpose::Ask(Spot { target, .. }),
         ..
     } = &screen.overlay
     else {

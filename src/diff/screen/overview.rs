@@ -43,7 +43,10 @@ impl DiffScreen {
                 let (id, text) = (note.id, note.body.clone());
                 self.input(Purpose::Edit(id), text)
             }
-            None => self.input(Purpose::Comment(target), String::new()),
+            None => {
+                let spot = self.spot(target);
+                self.input(Purpose::Comment(spot), String::new())
+            }
         }
     }
 

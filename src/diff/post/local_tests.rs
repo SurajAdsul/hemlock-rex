@@ -153,6 +153,15 @@ fn warned(effects: &[Effect]) -> Vec<&str> {
         .collect()
 }
 
+/// The review key of `repo`'s uncommitted diff.
+fn key_of(repo: &TempRepo) -> String {
+    let spec = Spec {
+        source: Source::Uncommitted,
+        paths: Vec::new(),
+    };
+    load(&spec, &repo.path()).unwrap().patch.key.clone()
+}
+
 /// The saved comment of `screen`'s review under `state`.
 fn saved(state: &Path, key: &str) -> super::super::comments::Comment {
     Review::load(state, key).unwrap().comments[0].clone()
@@ -495,7 +504,7 @@ fn lines_outside_the_local_diffs_hunks_are_refused() {
 /// `screen` loaded again from `repo`'s files as they are now, as the
 /// watcher does when they change.
 fn reload(screen: &mut DiffScreen, repo: &TempRepo) {
-    let effects = press(screen, "r");
+    let effects = screen.done(&Done::Diff(DiffDone::Changed { cwd: repo.path() }));
     let spec = Spec {
         source: Source::Uncommitted,
         paths: Vec::new(),
@@ -590,5 +599,83 @@ fn a_local_comment_saved_before_lines_were_kept_isnt_posted() {
             "Not posted: the comment on app.rs:2 was saved before HemLock kept the code it's on, \
              so it can't tell that code is unchanged; y copies it"
         ]
+    );
+}
+
+/// app.rs with a line inserted above `B`, so `B` is new line 3 and new
+/// line 2 reads `INSERTED`; and GitHub's diff of that.
+const INSERTED_ABOVE_B: (&str, &str) = (
+    "a\nINSERTED\nB\nc\n",
+    "diff --git a/app.rs b/app.rs\nindex 1111111..2222222 100644\n\
+     --- a/app.rs\n+++ b/app.rs\n@@ -1,3 +1,4 @@\n a\n-b\n+INSERTED\n+B\n c\n",
+);
+
+#[test]
+fn code_moving_while_the_box_is_open_keeps_the_comment_on_what_it_was_written_on() {
+    let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let (on_line_b, write) = ("jj", "cthis B is wrong");
+    press(&mut screen, &[on_line_b, write].concat());
+    repo.write("app.rs", INSERTED_ABOVE_B.0);
+    reload(&mut screen, &repo);
+    let github = github(INSERTED_ABOVE_B.1);
+
+    let effects = press(&mut screen, "\x07");
+    assert!(post_of(&effects).is_none(), "{effects:?}");
+    assert_eq!(
+        warned(&effects),
+        [
+            "Not posted: the code under the comment on app.rs:2 changed since it was written; \
+             m lists it, a sends it to the agent"
+        ]
+    );
+    assert!(
+        shown(&screen).contains("this B is wrong"),
+        "the box keeps it"
+    );
+
+    press(&mut screen, "\r");
+    let comment = saved(state.path(), &key_of(&repo));
+    assert_eq!(
+        comment.lines.as_ref().map(|l| l[0].text.as_str()),
+        Some("B"),
+        "kept the line it was written on, not INSERTED"
+    );
+    let effects = press(&mut screen, "mp");
+    assert!(post_of(&effects).is_none(), "{effects:?}");
+    assert!(
+        shown(&screen).contains("app.rs:2  this B is wrong  draft · code changed"),
+        "{}",
+        shown(&screen)
+    );
+    assert!(github.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn code_moving_while_the_question_is_open_isnt_posted() {
+    let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let github = github(INSERTED_ABOVE_B.1);
+    let asking = press(&mut screen, "jjcthis B is wrong\x07");
+    assert!(find(&mut screen, &github, &asking).is_empty());
+    repo.write("app.rs", INSERTED_ABOVE_B.0);
+    reload(&mut screen, &repo);
+
+    let effects = press(&mut screen, "y");
+    assert!(post_of(&effects).is_none(), "{effects:?}");
+    assert_eq!(
+        warned(&effects),
+        [
+            "Not posted: the code under the comment on app.rs:2 changed since it was written; \
+             m lists it, a sends it to the agent"
+        ]
+    );
+    assert_eq!(*github.calls.lock().unwrap(), ["branch_pr"]);
+    assert!(github.posted.lock().unwrap().is_empty());
+    press(&mut screen, "m");
+    assert!(
+        shown(&screen).contains("app.rs:2  this B is wrong  draft · code changed"),
+        "{}",
+        shown(&screen)
     );
 }

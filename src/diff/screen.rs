@@ -158,9 +158,18 @@ pub enum Standing {
 /// What the box is for: enter saves a comment, or asks the agent, or
 /// saves an edit.
 enum Purpose {
-    Comment(Target),
-    Ask(Target),
+    Comment(Spot),
+    Ask(Spot),
     Edit(CommentId),
+}
+
+/// What a new comment is on: its target, and its lines as the diff showed
+/// them when the box opened. A reload while the box or the question
+/// before posting is open may move other code to those line numbers, and
+/// the comment keeps what it was written on.
+struct Spot {
+    target: Target,
+    lines: Option<Vec<Quoted>>,
 }
 
 /// The PR the question before posting names.
@@ -861,6 +870,13 @@ impl DiffScreen {
         ask::quoted(self.file_of(file)?.1, *start, *end)
     }
 
+    /// `target` with its lines as the diff shows them now, for a new
+    /// comment on it.
+    fn spot(&self, target: Target) -> Spot {
+        let lines = self.quoted(&target);
+        Spot { target, lines }
+    }
+
     /// Whether the code `comment` was written on has moved or changed in
     /// the diff shown.
     pub(super) fn code_moved(&self, comment: &Comment) -> bool {
@@ -1015,10 +1031,11 @@ impl DiffScreen {
             self.select_from = None;
             self.cursor = picked.from;
         }
+        let spot = self.spot(picked.target);
         let purpose = if ask {
-            Purpose::Ask(picked.target)
+            Purpose::Ask(spot)
         } else {
-            Purpose::Comment(picked.target)
+            Purpose::Comment(spot)
         };
         Ok(self.input(purpose, String::new()))
     }
@@ -1646,9 +1663,9 @@ impl DiffScreen {
     /// and clears the selection.
     fn save_box(&mut self, purpose: Purpose, body: String) -> CommentId {
         let id = match purpose {
-            Purpose::Comment(target) | Purpose::Ask(target) => {
-                let lines = self.quoted(&target);
-                self.review.add(target, lines, body, jiff::Timestamp::now())
+            Purpose::Comment(spot) | Purpose::Ask(spot) => {
+                self.review
+                    .add(spot.target, spot.lines, body, jiff::Timestamp::now())
             }
             Purpose::Edit(id) => {
                 self.review.edit(id, body);
@@ -1671,8 +1688,8 @@ impl DiffScreen {
         };
         let (target, written, posted, body) = match &back {
             Back::Box { purpose, editor } => match purpose {
-                Purpose::Comment(target) | Purpose::Ask(target) => {
-                    (target.clone(), self.quoted(target), None, editor.body())
+                Purpose::Comment(spot) | Purpose::Ask(spot) => {
+                    (spot.target.clone(), spot.lines.clone(), None, editor.body())
                 }
                 Purpose::Edit(id) => match self.review.get(*id) {
                     Some(c) => saved(c, editor.body()),
@@ -1971,8 +1988,10 @@ impl DiffScreen {
             Target::Line { .. } => None,
         };
         let title = match purpose {
-            Purpose::Ask(target) => format!(" ask the agent about {} ", target.place()),
-            Purpose::Comment(target) => {
+            Purpose::Ask(Spot { target, .. }) => {
+                format!(" ask the agent about {} ", target.place())
+            }
+            Purpose::Comment(Spot { target, .. }) => {
                 note(target).unwrap_or_else(|| format!(" comment on {} ", target.place()))
             }
             Purpose::Edit(id) => match self.review.get(*id) {
@@ -2777,9 +2796,9 @@ mod tests {
     fn comment_target(screen: &DiffScreen) -> Option<&Target> {
         match &screen.overlay {
             Overlay::Input {
-                purpose: Purpose::Comment(target),
+                purpose: Purpose::Comment(spot),
                 ..
-            } => Some(target),
+            } => Some(&spot.target),
             _ => None,
         }
     }
