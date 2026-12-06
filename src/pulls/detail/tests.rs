@@ -1249,3 +1249,27 @@ fn a_title_without_spaces_still_wraps_to_its_second_line() {
     );
     assert_eq!(lines[2], "   title here", "{shown}");
 }
+
+#[test]
+fn a_step_scrolled_to_the_top_shows_its_own_row_there() {
+    let mut d = pr();
+    press(&mut d, "4\r");
+    let job = govulncheck(&d);
+    log_came(&mut d, job);
+    let rows = rows_from(&screen(&d, 100, 80), "Set up job");
+    let post = rows
+        .iter()
+        .position(|r| r.contains("Post Set up Go"))
+        .unwrap();
+    d.log.as_ref().unwrap().scroll_to(post);
+    let shown = screen(&d, 100, 11);
+    let body = rows_from(&shown, "Failed after");
+    assert!(body[2].contains("▸ –  Post Set up Go"), "{shown}");
+    assert!(!shown.contains("Check Go vulnerabilities"), "{shown}");
+    d.log.as_ref().unwrap().scroll_to(post - 1);
+    let shown = screen(&d, 100, 11);
+    assert!(
+        rows_from(&shown, "Failed after")[2].contains("▾ ✗  Check Go vulnerabilities"),
+        "inside a step, its row stays on top:\n{shown}"
+    );
+}

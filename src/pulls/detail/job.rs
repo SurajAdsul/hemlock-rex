@@ -415,8 +415,9 @@ impl JobView {
                 Row::Fold(fold) => self.fold_line(*fold, width, now),
             })
             .collect();
-        // A step scrolled into keeps its row on top, as GitHub's does.
-        let inside = laid.rows[..top_row.min(laid.rows.len())]
+        // A step scrolled into keeps its row on top, as GitHub's does; a
+        // step's own row on top is already that.
+        let inside = laid.rows[..(top_row + 1).min(laid.rows.len())]
             .iter()
             .rev()
             .find_map(|row| match row {
