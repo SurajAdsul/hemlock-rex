@@ -191,6 +191,16 @@ pub enum State {
 }
 
 impl State {
+    /// How far the comment has gone: a draft, then sent to an agent, then
+    /// posted. A comment never goes back.
+    fn rank(&self) -> u8 {
+        match self {
+            State::Draft => 0,
+            State::Agent => 1,
+            State::Posted(_) => 2,
+        }
+    }
+
     /// What the comments list says.
     pub fn label(&self) -> &'static str {
         match self {
@@ -388,18 +398,31 @@ impl Review {
     /// Saves this review merged with what's saved now, and takes in what
     /// another viewer saved since. Until the write lands, what was just
     /// read counts as synced, so a failed save keeps every change of this
-    /// viewer's for the next one.
+    /// viewer's for the next one. A comment kept from either side keeps the
+    /// furthest state either gave it, so an edit here doesn't undo a send
+    /// recorded meanwhile.
     pub fn save(&mut self, state: &Path) -> Result<()> {
         let saved = Review::load(state, &self.key)?;
         let base = std::mem::replace(&mut self.synced, saved.synced);
         let comments = std::mem::take(&mut self.comments);
         // Comments made at one instant keep the order they were listed in.
         let mut listed = HashMap::new();
+        let mut furthest: HashMap<CommentId, State> = HashMap::new();
         for (at, c) in comments.iter().chain(&saved.comments).enumerate() {
             listed.entry(c.id).or_insert(at);
+            let kept = furthest.entry(c.id).or_insert_with(|| c.state.clone());
+            if c.state.rank() > kept.rank() {
+                *kept = c.state.clone();
+            }
         }
         self.comments = merge(&base.comments, by_id(comments), by_id(saved.comments))
             .into_values()
+            .map(|mut c| {
+                if let Some(state) = furthest.remove(&c.id) {
+                    c.state = state;
+                }
+                c
+            })
             .collect();
         self.comments
             .sort_by_key(|c| (c.created, listed.get(&c.id).copied().unwrap_or(usize::MAX)));
@@ -628,6 +651,42 @@ mod tests {
         let saved = Review::load(state.path(), "k").unwrap();
         assert_eq!(bodies(&saved), ["from b, edited"]);
         assert_eq!(bodies(&b), ["from b, edited"]);
+    }
+
+    #[test]
+    fn an_edit_saved_after_a_send_was_recorded_keeps_the_comment_sent() {
+        let state = tempfile::tempdir().unwrap();
+        let mut screen = Review::load(state.path(), "k").unwrap();
+        let sent = screen.add(
+            Target::Change,
+            None,
+            "v1".into(),
+            at("2026-12-06T10:00:00Z"),
+        );
+        let posted = screen.add(
+            Target::Change,
+            None,
+            "p1".into(),
+            at("2026-12-06T10:00:01Z"),
+        );
+        screen.save(state.path()).unwrap();
+
+        // A send finishing records it on disk, as `ask::record` and a post do.
+        let mut record = Review::load(state.path(), "k").unwrap();
+        record.set_state(sent, State::Agent);
+        record.set_state(posted, State::Posted("https://example.test/c/1".into()));
+        record.save(state.path()).unwrap();
+
+        // The screen, still holding drafts, saves edits to both.
+        screen.edit(sent, "v2".into());
+        screen.edit(posted, "p2".into());
+        screen.save(state.path()).unwrap();
+        for review in [&screen, &Review::load(state.path(), "k").unwrap()] {
+            let (s, p) = (review.get(sent).unwrap(), review.get(posted).unwrap());
+            assert_eq!((s.body.as_str(), &s.state), ("v2", &State::Agent));
+            assert_eq!(p.body, "p2");
+            assert_eq!(p.posted(), Some("https://example.test/c/1"));
+        }
     }
 
     #[test]
