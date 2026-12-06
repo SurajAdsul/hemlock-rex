@@ -2,7 +2,7 @@
 //! list, an outline, sticky scope lines, visual selection, review
 //! comments, and asking an agent about the lines selected.
 
-use super::comments::{self, LineNo, Review, Side, Target};
+use super::comments::{self, CommentId, LineNo, Review, Side, Target};
 use super::layout::{Folds, Layout, Mode, Row};
 use super::patch::{Body, Kind, Status};
 use super::pr::Reuse;
@@ -114,7 +114,7 @@ pub enum Standing {
 
 enum Purpose {
     New(Target),
-    Edit(u64),
+    Edit(CommentId),
 }
 
 /// Lines of the diff, for the clipboard and (phase 5) an agent.
@@ -1360,7 +1360,7 @@ impl DiffScreen {
         effects
     }
 
-    fn jump_to_comment(&mut self, id: u64) {
+    fn jump_to_comment(&mut self, id: CommentId) {
         let file = self
             .review
             .get(id)
@@ -1506,16 +1506,7 @@ impl DiffScreen {
             Overlay::Comments { selected } => self.draw_comments(frame, area, *selected),
             Overlay::Input { purpose, text } => {
                 let title = match purpose {
-                    Purpose::New(target) => {
-                        let probe = super::comments::Comment {
-                            id: 0,
-                            target: target.clone(),
-                            body: String::new(),
-                            created: jiff::Timestamp::UNIX_EPOCH,
-                            posted: None,
-                        };
-                        format!(" comment on {} ", probe.place())
-                    }
+                    Purpose::New(target) => format!(" comment on {} ", target.place()),
                     Purpose::Edit(id) => format!(
                         " edit the comment on {} ",
                         self.review.get(*id).map(|c| c.place()).unwrap_or_default()
@@ -2510,7 +2501,7 @@ mod tests {
     }
 
     /// The review key and comment id of the post among `effects`.
-    fn post_of(effects: &[Effect]) -> Option<(String, u64)> {
+    fn post_of(effects: &[Effect]) -> Option<(String, CommentId)> {
         effects.iter().find_map(|e| match e {
             Effect::Fetch(Job::Diff(DiffJob::Post { key, id, .. })) => Some((key.clone(), *id)),
             _ => None,
@@ -2522,7 +2513,7 @@ mod tests {
     /// `screens`.
     fn answer_post(
         dir: &std::path::Path,
-        (key, id): (String, u64),
+        (key, id): (String, CommentId),
         url: &str,
         screens: &mut [&mut DiffScreen],
     ) -> Vec<Effect> {

@@ -26,6 +26,7 @@ use crate::paths::Dirs;
 use crate::view::app::{self, Effect, Env};
 use anyhow::{Context, Result, bail};
 use clap::Args;
+use comments::CommentId;
 use layout::Mode;
 use source::{Patch, Source, Spec};
 use std::path::{Path, PathBuf};
@@ -184,7 +185,7 @@ pub enum Job {
     /// whichever screens are open.
     Post {
         key: String,
-        id: u64,
+        id: CommentId,
         item: ItemRef,
         anchor: Anchor,
         body: String,
@@ -215,7 +216,7 @@ pub enum Done {
     /// review `key`'s file by the time a screen sees it.
     Posted {
         key: String,
-        id: u64,
+        id: CommentId,
         result: Result<String, String>,
     },
 }

@@ -596,6 +596,7 @@ dependencies = [
  "anyhow",
  "clap",
  "crossterm",
+ "getrandom 0.4.3",
  "jiff",
  "libc",
  "notify-debouncer-mini",
