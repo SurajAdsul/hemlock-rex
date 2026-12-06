@@ -53,9 +53,10 @@ pub trait Screen {
     fn poll(&mut self) -> Vec<Effect> {
         Vec::new()
     }
-    /// A control request to ask an agent about what's selected (⇧⌘A);
-    /// `None` when this screen has nothing to ask about.
-    fn ask(&mut self) -> Option<Vec<Effect>> {
+    /// A control request to ask an agent about what's selected (⇧⌘A),
+    /// with the question when Rex's palette carried one; `None` when this
+    /// screen has nothing to ask about.
+    fn ask(&mut self, _question: Option<&str>) -> Option<Vec<Effect>> {
         None
     }
     /// The time this screen asked for with `Effect::WakeIn` has come.
@@ -864,10 +865,10 @@ impl App {
             Msg::Control(Incoming { request, reply }) => {
                 let answer = match request {
                     Request::Open(args) => (self.env.open)(&args).map_err(|err| format!("{err:#}")),
-                    Request::Ask => self
+                    Request::Ask(question) => self
                         .stack
                         .last_mut()
-                        .and_then(|top| top.screen.ask())
+                        .and_then(|top| top.screen.ask(question.as_deref()))
                         .ok_or_else(|| {
                             "this view has nothing to ask about; open hl diff".to_owned()
                         }),

@@ -55,17 +55,23 @@ function M.setup(opts)
       title = "HemLock: Ask Agent About Selection",
       description = "Ask an agent about the line or selection in this tab's hl diff.",
       keywords = "hemlock agent ask question selection line diff claude codex",
-      run = function(ctx)
+      -- With a question, it's asked at once; without, the viewer opens its
+      -- small box over the diff to type one.
+      args = { question = "string?" },
+      run = function(ctx, args)
         if ctx.server ~= nil then
           error("HemLock agents work in local sessions only (for now).", 0)
         end
         if ctx.session_id == nil or ctx.block_id == nil then
           error("HemLock: open hl diff first, then ⇧⌘A asks about its line or selection.", 0)
         end
-        local result, err = rex.exec(
-          { bin, "rex", "tell", ctx.block_id, "ask", "--session", ctx.session_id },
-          { timeout = 5 }
-        )
+        local argv = { bin, "rex", "tell", ctx.block_id, "ask", "--session", ctx.session_id }
+        local question = args and args.question or ""
+        if question:match("%S") then
+          table.insert(argv, "--question")
+          table.insert(argv, question)
+        end
+        local result, err = rex.exec(argv, { timeout = 5 })
         if result == nil then error("HemLock: couldn't run " .. tostring(bin) .. " (" .. tostring(err) .. ")", 0) end
         if not result.ok then
           local why = trim(result.stderr):gsub("^[Ee]rror:%s*", "")
@@ -84,6 +90,7 @@ function M.setup(opts)
         description = spec.description,
         category = "HemLock",
         keywords = spec.keywords,
+        args = spec.args,
         run = spec.run,
       }
       if planned.key ~= nil then rex.bind(planned.key, planned.action) end

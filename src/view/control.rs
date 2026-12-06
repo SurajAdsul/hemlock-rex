@@ -14,13 +14,59 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(from = "Wire", into = "Wire")]
 pub enum Request {
     /// Show what this binary would show for these arguments, such as
     /// `["pr"]`.
     Open(Vec<String>),
-    /// Ask an agent about the line or selection shown (⇧⌘A).
+    /// Ask an agent about the line or selection shown (⇧⌘A): this
+    /// question at once, or with none, open the box to type one.
+    Ask(Option<String>),
+}
+
+/// `Request` on the socket: `{"open": [...]}`, `"ask"`, or with a
+/// question, `{"ask": "why?"}`. A viewer from before questions sent bare
+/// `"ask"`, which still reads the same.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Wire {
+    Bare(Bare),
+    Tagged(Tagged),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Bare {
     Ask,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Tagged {
+    Open(Vec<String>),
+    Ask(String),
+}
+
+impl From<Wire> for Request {
+    fn from(wire: Wire) -> Request {
+        match wire {
+            Wire::Bare(Bare::Ask) => Request::Ask(None),
+            Wire::Tagged(Tagged::Open(args)) => Request::Open(args),
+            Wire::Tagged(Tagged::Ask(question)) => {
+                Request::Ask(Some(question).filter(|q| !q.trim().is_empty()))
+            }
+        }
+    }
+}
+
+impl From<Request> for Wire {
+    fn from(request: Request) -> Wire {
+        match request {
+            Request::Open(args) => Wire::Tagged(Tagged::Open(args)),
+            Request::Ask(None) => Wire::Bare(Bare::Ask),
+            Request::Ask(Some(question)) => Wire::Tagged(Tagged::Ask(question)),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -276,6 +322,26 @@ mod tests {
     fn the_request_format_is_one_json_object() {
         let line = serde_json::to_string(&Request::Open(vec!["pr".into(), "42".into()])).unwrap();
         assert_eq!(line, r#"{"open":["pr","42"]}"#);
-        assert_eq!(serde_json::to_string(&Request::Ask).unwrap(), r#""ask""#);
+        assert_eq!(
+            serde_json::to_string(&Request::Ask(None)).unwrap(),
+            r#""ask""#
+        );
+        let asked = Request::Ask(Some("why 5?".into()));
+        assert_eq!(
+            serde_json::to_string(&asked).unwrap(),
+            r#"{"ask":"why 5?"}"#
+        );
+        for (line, request) in [
+            (r#""ask""#, Request::Ask(None)),
+            (r#"{"ask":"why 5?"}"#, asked),
+            (r#"{"ask":"  "}"#, Request::Ask(None)),
+            (r#"{"open":["diff"]}"#, Request::Open(vec!["diff".into()])),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<Request>(line).unwrap(),
+                request,
+                "{line}"
+            );
+        }
     }
 }

@@ -67,6 +67,10 @@ pub enum Cmd {
         /// The pane's session; looked up when left out.
         #[arg(long)]
         session: Option<SessionId>,
+        /// For `ask`: the question, sent at once; without it the viewer
+        /// opens its box to type one.
+        #[arg(long)]
+        question: Option<String>,
     },
 }
 
@@ -120,7 +124,8 @@ pub fn run(cmd: Cmd) -> Result<()> {
             block,
             what,
             session,
-        } => tell::run(block, session, what),
+            question,
+        } => tell::run(block, session, what, question),
     }
 }
 

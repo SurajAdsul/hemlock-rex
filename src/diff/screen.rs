@@ -2103,12 +2103,17 @@ impl Screen for DiffScreen {
         Vec::new()
     }
 
-    /// ⇧⌘A from Rex: the same small ask box as `@`, over the diff.
-    fn ask(&mut self) -> Option<Vec<Effect>> {
+    /// ⇧⌘A from Rex: the same small ask box as `@`, over the diff; a
+    /// question Rex's palette carried is asked at once, as leaf does.
+    fn ask(&mut self, question: Option<&str>) -> Option<Vec<Effect>> {
         self.overlay = Overlay::None;
         self.outline.focused = false;
         let mut effects = self.release_held();
         effects.extend(self.open_box(true));
+        if let (Some(question), Overlay::Input { editor, .. }) = (question, &mut self.overlay) {
+            editor.insert(question);
+            effects.extend(self.finish_input(Edit::Enter));
+        }
         Some(effects)
     }
 

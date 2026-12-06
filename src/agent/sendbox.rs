@@ -340,7 +340,7 @@ impl Screen for SendBox {
     }
 
     /// ⇧⌘A with the box already open keeps it as it is.
-    fn ask(&mut self) -> Option<Vec<Effect>> {
+    fn ask(&mut self, _: Option<&str>) -> Option<Vec<Effect>> {
         Some(Vec::new())
     }
 

@@ -135,7 +135,7 @@ fn at_opens_a_small_box_over_the_diff_and_no_window_of_code() {
 
     // ⇧⌘A from Rex opens the same box.
     press(&mut screen, KeyCode::Esc);
-    let effects = Screen::ask(&mut screen).expect("a diff has something to ask about");
+    let effects = Screen::ask(&mut screen, None).expect("a diff has something to ask about");
     assert!(effects.is_empty(), "{effects:?}");
     assert!(matches!(
         &screen.overlay,
@@ -458,4 +458,24 @@ fn lines_of_an_opened_fold_can_be_asked_about_but_github_cant_take_them() {
         matches!(screen.overlay, Overlay::Comments { .. }),
         "no question asked"
     );
+}
+
+#[test]
+fn a_question_from_the_rex_palette_is_asked_at_once_about_the_line() {
+    let (_repo, mut screen) = rust_screen();
+    to_text(&mut screen, "retries = 5");
+    let effects = Screen::ask(&mut screen, Some("why 5?")).unwrap();
+    let (text, _) = sent(&effects).expect("sent without a box");
+    assert!(text.contains("src/lib.rs line 39 (new side)"), "{text}");
+    assert!(text.ends_with("```\n\nwhy 5?\n"), "{text}");
+    assert!(matches!(screen.overlay, Overlay::None));
+    // Without one, the box opens to type it.
+    Screen::ask(&mut screen, None).unwrap();
+    assert!(matches!(
+        &screen.overlay,
+        Overlay::Input {
+            purpose: Purpose::Ask(_),
+            ..
+        }
+    ));
 }

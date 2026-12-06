@@ -20,9 +20,9 @@ pub enum Tell {
 }
 
 impl Tell {
-    fn request(self) -> Request {
+    fn request(self, question: Option<String>) -> Request {
         match self {
-            Tell::Ask => Request::Ask,
+            Tell::Ask => Request::Ask(question.filter(|q| !q.trim().is_empty())),
         }
     }
 }
@@ -41,9 +41,14 @@ fn reach(socket: &Path, request: &Request) -> Reached {
     Reached::Answered(control::send(socket, request))
 }
 
-pub fn run(block: BlockId, session: Option<SessionId>, what: Tell) -> Result<()> {
+pub fn run(
+    block: BlockId,
+    session: Option<SessionId>,
+    what: Tell,
+    question: Option<String>,
+) -> Result<()> {
     let dir = control_dir()?;
-    let request = what.request();
+    let request = what.request(question);
     if let Reached::Answered(answer) = reach(&control::socket_path(&dir, &block), &request) {
         return answer;
     }
@@ -86,17 +91,20 @@ mod tests {
             .parse()
             .unwrap();
         let socket = control::socket_path(dir.path(), &block);
-        assert!(matches!(reach(&socket, &Request::Ask), Reached::Nothing));
+        assert!(matches!(
+            reach(&socket, &Request::Ask(None)),
+            Reached::Nothing
+        ));
 
         let _server = control::serve(socket.clone(), |incoming: Incoming| {
             let answer = match incoming.request {
-                Request::Ask => Err("nothing to ask about".to_owned()),
+                Request::Ask(_) => Err("nothing to ask about".to_owned()),
                 Request::Open(_) => Ok(()),
             };
             let _ = incoming.reply.send(answer);
         })
         .unwrap();
-        let Reached::Answered(Err(err)) = reach(&socket, &Request::Ask) else {
+        let Reached::Answered(Err(err)) = reach(&socket, &Request::Ask(None)) else {
             panic!("the viewer answers");
         };
         assert_eq!(err.to_string(), "the viewer said: nothing to ask about");
