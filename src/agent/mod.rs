@@ -347,15 +347,11 @@ fn deliver_once(
     boxed: impl Fn(Router, Plan) -> SendBox,
 ) -> Result<ExitCode> {
     let (router, plan) = Router::prepare(origin, Dirs::from_env()?)?;
-    let outcome = match &plan {
-        Plan::Ranked(ranking)
-            if interactive && matches!(ranking.route, Route::Choose(_) | Route::Start(None)) =>
-        {
-            run_box(boxed(router, plan))?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        plan => router.unasked(plan, &text)?,
-    };
+    if interactive && plan.needs_pick() {
+        run_box(boxed(router, plan))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let outcome = router.unasked(&plan, &text)?;
     println!("{}", outcome.line());
     Ok(match outcome {
         Outcome::Waiting(..) | Outcome::Gone(_) | Outcome::Unsent(..) => ExitCode::FAILURE,

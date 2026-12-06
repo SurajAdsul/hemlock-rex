@@ -64,6 +64,10 @@ enum Msg {
     Finished(Result<Outcome>),
 }
 
+/// Told once where the text went, or that nothing was sent: for a screen
+/// that records it, as a diff does a comment's state.
+pub type Report = Box<dyn FnOnce(Result<Outcome, String>) + Send>;
+
 pub struct SendBox {
     title: Option<String>,
     text: String,
@@ -75,6 +79,7 @@ pub struct SendBox {
     selected: usize,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+    report: Option<Report>,
 }
 
 impl SendBox {
@@ -120,6 +125,20 @@ impl SendBox {
             selected: 0,
             tx,
             rx,
+            report: None,
+        }
+    }
+
+    /// Tells `report` where the text went, or that nothing was sent.
+    pub fn reporting(mut self, report: Report) -> SendBox {
+        self.report = Some(report);
+        self
+    }
+
+    /// Tells the report, if any, that the box closed with `outcome`.
+    fn tell(&mut self, outcome: Result<Outcome, String>) {
+        if let Some(report) = self.report.take() {
+            report(outcome);
         }
     }
 
@@ -133,17 +152,34 @@ impl SendBox {
         self.stage = Stage::Gathering;
     }
 
-    /// Runs `work`, which sends or copies the text, off the UI thread. A
-    /// panic fails the send, saying the text may have gone out.
-    fn off_thread(&self, work: impl FnOnce() -> Result<Outcome> + Send + 'static) {
+    /// Runs `work`, which sends or copies the text, off the UI thread, and
+    /// tells the report how it went. A panic fails the send, saying the
+    /// text may have gone out.
+    fn off_thread(&mut self, work: impl FnOnce() -> Result<Outcome> + Send + 'static) {
         let (tx, crashed) = (self.tx.clone(), self.tx.clone());
+        let report = std::sync::Arc::new(std::sync::Mutex::new(self.report.take()));
+        let crash_report = report.clone();
+        let tell = |report: &std::sync::Mutex<Option<Report>>, outcome: &Result<Outcome>| {
+            let report = report.lock().ok().and_then(|mut r| r.take());
+            if let Some(report) = report {
+                report(match outcome {
+                    Ok(done) => Ok(done.clone()),
+                    Err(e) => Err(format!("{e:#}")),
+                });
+            }
+        };
         crate::panics::spawn(
-            move || drop(tx.send(Msg::Finished(work()))),
+            move || {
+                let outcome = work();
+                tell(&report, &outcome);
+                drop(tx.send(Msg::Finished(outcome)));
+            },
             move |bug| {
-                let unsure = anyhow::anyhow!(
+                let unsure = Err(anyhow::anyhow!(
                     "{bug}. The text may have gone out: look before sending it again"
-                );
-                drop(crashed.send(Msg::Finished(Err(unsure))));
+                ));
+                tell(&crash_report, &unsure);
+                drop(crashed.send(Msg::Finished(unsure)));
             },
         );
     }
@@ -171,6 +207,7 @@ impl SendBox {
     fn handle(&mut self, key: KeyEvent) -> (Vec<Effect>, Option<Job>) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('c')) {
+            self.tell(Err("no agent was picked, so nothing was sent".into()));
             return (vec![Effect::Pop], None);
         }
         match (&self.stage, key.code) {
@@ -215,8 +252,10 @@ impl SendBox {
             return (vec![], None);
         };
         let job = match choice {
-            Choice::Pane(c) if c.waiting().is_some() => {
-                return (vec![Effect::Pop], Some(Job::Jump(c.pane.clone())));
+            Choice::Pane(c) if let Some(wait) = c.waiting() => {
+                let (target, pane) = (c.target(), c.pane.clone());
+                self.tell(Ok(Outcome::Waiting(target, wait)));
+                return (vec![Effect::Pop], Some(Job::Jump(pane)));
             }
             Choice::Pane(c) => Job::Send(c.target()),
             Choice::Pinned(t) => Job::Send(t.clone()),
@@ -232,7 +271,7 @@ impl SendBox {
 
     /// Runs a job: a jump at once (the box is closing, and a process
     /// exiting would cut a thread short), the rest off the UI thread.
-    fn run(&self, job: Job) {
+    fn run(&mut self, job: Job) {
         let Some(router) = self.router.clone() else {
             return;
         };
@@ -415,14 +454,14 @@ impl Screen for SendBox {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::clis::named;
     use super::super::rank::{Place, RepoMatch, rank};
     use super::*;
     use crate::rex::client::panes::{ProgramState, Wait};
     use ratatui::crossterm::event::KeyEvent;
 
-    fn cand(block: &str, repo_match: RepoMatch, state: ProgramState) -> Candidate {
+    pub(crate) fn cand(block: &str, repo_match: RepoMatch, state: ProgramState) -> Candidate {
         Candidate {
             pane: Pane {
                 session: "session:s".parse().unwrap(),
@@ -601,6 +640,51 @@ mod tests {
             settled_line(&mut b),
             " HemLock hit a bug (paste); please report it. \
              The text may have gone out: look before sending it again"
+        );
+    }
+
+    /// Every report a box made, in order.
+    type Heard = Arc<std::sync::Mutex<Vec<Result<Outcome, String>>>>;
+
+    /// A box on two tied agent panes that reports to the slot it returns.
+    fn reporting_box() -> (SendBox, Heard) {
+        let dir = std::env::temp_dir();
+        let origin = Origin {
+            cwd: dir.clone(),
+            repo: None,
+            pr: None,
+            block: None,
+        };
+        let plan = ranked(vec![
+            cand("a", RepoMatch::SameRepo, ProgramState::Idle),
+            cand("b", RepoMatch::SameRepo, ProgramState::Idle),
+        ]);
+        let router = Router::offline(origin, Dirs::under(&dir));
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let slot = heard.clone();
+        let b = SendBox::planned(router, plan, "the text".into(), None, Mode::Send, None)
+            .reporting(Box::new(move |outcome| slot.lock().unwrap().push(outcome)));
+        (b, heard)
+    }
+
+    #[test]
+    fn a_reporting_box_says_once_where_the_text_went_or_that_nothing_was_sent() {
+        let (mut b, heard) = reporting_box();
+        b.key(KeyEvent::from(KeyCode::Esc));
+        b.key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [Err("no agent was picked, so nothing was sent".to_owned())]
+        );
+
+        let (mut b, heard) = reporting_box();
+        b.key(KeyEvent::from(KeyCode::Tab));
+        b.key(KeyEvent::from(KeyCode::Enter));
+        settled_line(&mut b);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [Err("couldn't find the rex CLI".to_owned())],
+            "the send's own answer, here that this router reaches no Rex"
         );
     }
 }

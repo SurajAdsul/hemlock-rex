@@ -468,9 +468,40 @@ enum Msg {
     /// or not.
     Prefetched(Instant),
     Control(Incoming),
+    /// Diff comments on their way to an agent that HemLock can't pick for
+    /// the user: the send box asks, with this plan.
+    Pick {
+        router: Box<crate::agent::deliver::Router>,
+        plan: Box<crate::agent::deliver::Plan>,
+        send: CommentSend,
+    },
     /// The viewer can't go on, for this reason: it gives the terminal back
     /// and exits with it.
     Fatal(String),
+}
+
+/// Diff comments `ids` of the review `key` on their way to an agent, as
+/// `text` (one comment, or `what`, such as a review).
+#[derive(Clone)]
+struct CommentSend {
+    key: String,
+    ids: Vec<crate::diff::comments::CommentId>,
+    what: String,
+    text: String,
+}
+
+impl CommentSend {
+    /// Where they went, for the viewer to record as their state.
+    fn delivered(self, result: Result<crate::agent::deliver::Outcome, String>) -> Msg {
+        let done = crate::diff::Done::Delivered {
+            key: self.key,
+            ids: self.ids,
+            what: self.what,
+            text: self.text,
+            result,
+        };
+        Msg::Done(Box::new(Done::Diff(done)))
+    }
 }
 
 /// A screen on the stack, and when it asked to be woken.
@@ -873,6 +904,18 @@ impl App {
             }
             // The loop ends on it before it gets here.
             Msg::Fatal(_) => Vec::new(),
+            Msg::Pick { router, plan, send } => {
+                let title = match send.what.as_str() {
+                    "" => "Send the comment to which agent?".to_owned(),
+                    what => format!("Send {what} to which agent?"),
+                };
+                let text = send.text.clone();
+                let tx = self.tx.clone();
+                let report = Box::new(move |result| drop(tx.send(send.delivered(result))));
+                let picker = SendBox::planned(*router, *plan, text, Some(title), Mode::Send, None)
+                    .reporting(report);
+                vec![Effect::Push(Box::new(picker))]
+            }
             Msg::Control(Incoming { request, reply }) => {
                 let answer = match request {
                     Request::Open(args) => (self.env.open)(&args).map_err(|err| format!("{err:#}")),
@@ -979,35 +1022,35 @@ impl App {
                 ids,
                 what,
             } => {
+                use crate::agent::deliver::{Delivery, Router};
                 let (tx, crashed) = (self.tx.clone(), self.tx.clone());
-                let (crash_key, crash_text) = (key.clone(), text.clone());
-                let (crash_ids, crash_what) = (ids.clone(), what.clone());
+                let send = CommentSend {
+                    key,
+                    ids,
+                    what,
+                    text,
+                };
+                let crash = send.clone();
                 let dirs = dirs.clone();
                 crate::panics::spawn(
                     move || {
-                        let result = crate::agent::deliver::Router::prepare(*origin, dirs)
-                            .and_then(|(router, plan)| router.unasked(&plan, &text))
-                            .map_err(|err| format!("{err:#}"));
-                        let done = crate::diff::Done::Delivered {
-                            key,
-                            ids,
-                            what,
-                            text,
-                            result,
+                        let msg = match Router::prepare(*origin, dirs) {
+                            Err(err) => send.delivered(Err(format!("{err:#}"))),
+                            Ok((router, plan)) => match router.deliver(plan, &send.text) {
+                                Delivery::Done(result) => send.delivered(result),
+                                Delivery::Pick(router, plan) => Msg::Pick {
+                                    router,
+                                    plan: Box::new(plan),
+                                    send,
+                                },
+                            },
                         };
-                        let _ = tx.send(Msg::Done(Box::new(Done::Diff(done))));
+                        let _ = tx.send(msg);
                     },
                     move |bug| {
-                        let done = crate::diff::Done::Delivered {
-                            key: crash_key,
-                            ids: crash_ids,
-                            what: crash_what,
-                            text: crash_text,
-                            result: Err(format!(
-                                "{bug}. The text may have gone out: look before sending it again"
-                            )),
-                        };
-                        let _ = crashed.send(Msg::Done(Box::new(Done::Diff(done))));
+                        let _ = crashed.send(crash.delivered(Err(format!(
+                            "{bug}. The text may have gone out: look before sending it again"
+                        ))));
                     },
                 );
                 Vec::new()
@@ -2979,6 +3022,77 @@ mod tests {
         );
         let effects = app.handle(Msg::Input(Event::Key(key)));
         assert!(app.run_effects(effects).unwrap());
+    }
+
+    #[test]
+    fn a_comment_tied_between_agents_opens_the_picker_and_stays_a_draft_until_sent() {
+        use crate::agent::deliver::{Plan, Router};
+        use crate::agent::rank::{RepoMatch, rank};
+        use crate::agent::sendbox::tests::cand;
+        use crate::diff::comments::{Review, State, Target};
+        use crate::rex::client::panes::ProgramState;
+        let home = tempfile::tempdir().unwrap();
+        let (mut app, rx) = app(home.path(), &Arc::new(github()));
+        let state = home.path().join("state");
+        let mut review = Review::load(&state, "k").unwrap();
+        let id = review.add(Target::Change, None, "why?".into(), jiff::Timestamp::now());
+        review.save(&state).unwrap();
+        let origin = Origin {
+            cwd: home.path().into(),
+            repo: None,
+            pr: None,
+            block: None,
+        };
+        let router = Router::offline(origin, Dirs::under(home.path()));
+        let tie = Plan::Ranked(rank(
+            vec![
+                cand("a", RepoMatch::SameRepo, ProgramState::Idle),
+                cand("b", RepoMatch::SameRepo, ProgramState::Idle),
+            ],
+            None,
+            None,
+        ));
+        let send = CommentSend {
+            key: "k".into(),
+            ids: vec![id],
+            what: String::new(),
+            text: "the text".into(),
+        };
+        let effects = app.handle(Msg::Pick {
+            router: Box::new(router),
+            plan: Box::new(tie),
+            send,
+        });
+        assert!(app.run_effects(effects).unwrap());
+        assert!(
+            shown(&app).contains("Send the comment to which agent?"),
+            "{}",
+            shown(&app)
+        );
+        let esc = KeyEvent::from(ratatui::crossterm::event::KeyCode::Esc);
+        let effects = app.handle(Msg::Input(Event::Key(esc)));
+        assert!(app.run_effects(effects).unwrap());
+        let told = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the picker reports");
+        // Not run: its copy would reach the real clipboard.
+        let effects = app.handle(told);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Copy { text, .. } if text == "the text")),
+            "{effects:?}"
+        );
+        assert!(
+            effects.iter().any(|e| matches!(e, Effect::Warn(w) if w
+                == "Couldn't send it: no agent was picked, so nothing was sent; \
+                    the text is copied and the comment kept as a draft")),
+            "{effects:?}"
+        );
+        assert_eq!(
+            Review::load(&state, "k").unwrap().comments[0].state,
+            State::Draft
+        );
     }
 
     #[test]

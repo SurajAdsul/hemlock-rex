@@ -38,6 +38,24 @@ pub enum Plan {
     NotInRex,
 }
 
+impl Plan {
+    /// Whether HemLock can't pick where the text goes, so a person must:
+    /// agent panes tie, or there's none and no CLI is chosen to start.
+    pub fn needs_pick(&self) -> bool {
+        matches!(self, Plan::Ranked(ranking)
+            if matches!(ranking.route, Route::Choose(_) | Route::Start(None)))
+    }
+}
+
+/// Where a send from a screen stands once planned.
+pub enum Delivery {
+    /// Sent, started or copied; or why not.
+    Done(Result<Outcome, String>),
+    /// HemLock can't pick for the user ([`Plan::needs_pick`]): the send
+    /// box asks, with this plan.
+    Pick(Box<Router>, Plan),
+}
+
 /// What happened to the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -165,6 +183,26 @@ impl Router {
             Route::Start(Some(cli)) => self.start(cli, text),
             Route::Start(None) => self.copy(Why::NoCliChosen, text),
             Route::Clipboard(why) => self.copy(why.clone(), text),
+        }
+    }
+
+    /// Sends `text` as [`Router::unasked`] does where HemLock can pick
+    /// the agent, and leaves the pick to the user where it can't.
+    pub fn deliver(self, plan: Plan, text: &str) -> Delivery {
+        if plan.needs_pick() {
+            return Delivery::Pick(Box::new(self), plan);
+        }
+        Delivery::Done(self.unasked(&plan, text).map_err(|err| format!("{err:#}")))
+    }
+
+    /// A router with no Rex to reach, for tests that plan by hand.
+    #[cfg(test)]
+    pub fn offline(origin: Origin, dirs: Dirs) -> Router {
+        Router {
+            rex: None,
+            dirs,
+            origin,
+            here: None,
         }
     }
 
@@ -485,6 +523,43 @@ mod tests {
         assert_eq!(
             Outcome::Unsent(t, Some(Wait::Permission)).line(),
             "claude in tab 2 is waiting for your permission, so the text was pasted but Enter wasn't pressed"
+        );
+    }
+
+    #[test]
+    fn a_tie_is_left_for_the_user_to_pick_and_a_clear_winner_is_sent_to() {
+        use crate::agent::rank::{RepoMatch, rank};
+        use crate::agent::sendbox::tests::cand;
+        let dir = std::env::temp_dir();
+        let router = || {
+            let origin = Origin {
+                cwd: dir.clone(),
+                repo: None,
+                pr: None,
+                block: None,
+            };
+            Router::offline(origin, Dirs::under(&dir))
+        };
+        let tie = Plan::Ranked(rank(
+            vec![
+                cand("a", RepoMatch::SameRepo, ProgramState::Idle),
+                cand("b", RepoMatch::SameRepo, ProgramState::Idle),
+            ],
+            None,
+            None,
+        ));
+        assert!(matches!(router().deliver(tie, "x"), Delivery::Pick(..)));
+        let clear = Plan::Ranked(rank(
+            vec![
+                cand("a", RepoMatch::SameWorktree, ProgramState::Idle),
+                cand("b", RepoMatch::Unrelated, ProgramState::Idle),
+            ],
+            None,
+            None,
+        ));
+        assert!(
+            matches!(router().deliver(clear, "x"), Delivery::Done(Err(e)) if e == "couldn't find the rex CLI"),
+            "sent to the winner, which this router can't reach"
         );
     }
 }
