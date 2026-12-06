@@ -2,9 +2,10 @@
 //! hunks expand to any length. Git's objects are read by one
 //! `git cat-file --batch` process; a working-tree side is read from disk.
 
-use super::patch::{Body, FileDiff, Status};
-use super::source::{Patch, PrRev};
-use crate::forge::Forge;
+use super::cache::Blobs;
+use super::patch::{Body, FileDiff, Hunk, Kind, Status};
+use super::source::Patch;
+use crate::forge::{Blob, Forge, RepoId};
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -22,16 +23,9 @@ pub struct Contents {
     pub new: Option<Vec<String>>,
 }
 
-/// The contents of every file in `patch`, in its order: a PR's from the
-/// forge, by the blob ids in its patch, so they're the blobs GitHub diffed.
-pub fn load(patch: &Patch, forge: &dyn Forge) -> Vec<Contents> {
-    match &patch.pr {
-        Some(pr) => load_pr(patch, pr, forge),
-        None => load_git(patch),
-    }
-}
-
-fn load_git(patch: &Patch) -> Vec<Contents> {
+/// The contents of every file in a local `patch`, in its order: git's
+/// objects, and the working tree's files for a working-tree side.
+pub fn load_git(patch: &Patch) -> Vec<Contents> {
     let Some(root) = &patch.root else {
         return vec![Contents::default(); patch.diff.files.len()];
     };
@@ -73,7 +67,53 @@ fn load_git(patch: &Patch) -> Vec<Contents> {
         .collect()
 }
 
-fn load_pr(patch: &Patch, pr: &PrRev, forge: &dyn Forge) -> Vec<Contents> {
+/// What [`load_pr`] found.
+pub struct PrContents {
+    /// In the patch's file order.
+    pub contents: Vec<Contents>,
+    /// The blobs fetched, for the caller to keep once they're shown.
+    pub fetched: Vec<Blob>,
+    /// Why the forge didn't answer, when it didn't: the files it would
+    /// have filled have no contents, and their folds don't open.
+    pub failed: Option<String>,
+}
+
+/// The contents of every file in a PR's `patch`, in its order, by the blob
+/// ids in its `index` lines, so they're the blobs GitHub diffed: the ones
+/// in `kept` from disk, the rest from the forge in one batch.
+pub fn load_pr(patch: &Patch, repo: &RepoId, forge: &dyn Forge, kept: &Blobs) -> PrContents {
+    let (mut found, missing) = from_disk(patch, kept);
+    let (fetched, failed) = if missing.is_empty() {
+        (Vec::new(), None)
+    } else {
+        match forge.blobs(repo, &missing, MAX_BLOB_BYTES) {
+            Ok(fetched) => (fetched, None),
+            Err(err) => (Vec::new(), Some(err.to_string())),
+        }
+    };
+    for (id, blob) in missing.iter().zip(&fetched) {
+        if let Some(text) = blob.as_ref().and_then(|b| b.text.as_deref()) {
+            found.insert(id, lines(text.as_bytes()));
+        }
+    }
+    PrContents {
+        contents: assemble(patch, &found),
+        fetched: fetched.into_iter().flatten().collect(),
+        failed,
+    }
+}
+
+/// Like [`load_pr`] with no call: the contents when every blob is kept.
+pub fn kept_pr(patch: &Patch, kept: &Blobs) -> Option<Vec<Contents>> {
+    let (found, missing) = from_disk(patch, kept);
+    missing.is_empty().then(|| assemble(patch, &found))
+}
+
+/// The lines of each blob `patch` names that `kept` holds, by id, and the
+/// ids it doesn't. An id is abbreviated, so a kept blob it names is used
+/// only if it holds every line the patch shows of it; another blob sharing
+/// the prefix doesn't.
+fn from_disk<'p>(patch: &'p Patch, kept: &Blobs) -> (HashMap<&'p str, Vec<String>>, Vec<&'p str>) {
     let text = |f: &&FileDiff| matches!(f.body, Body::Text(_));
     let mut ids: Vec<&str> = patch
         .diff
@@ -85,15 +125,27 @@ fn load_pr(patch: &Patch, pr: &PrRev, forge: &dyn Forge) -> Vec<Contents> {
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    let texts = forge
-        .blobs(&pr.item.repo, &ids, MAX_BLOB_BYTES)
-        .unwrap_or_default();
-    let found: HashMap<&str, &str> = ids
-        .iter()
-        .zip(&texts)
-        .filter_map(|(id, text)| Some((*id, text.as_deref()?)))
-        .collect();
-    let blob = |id: &Option<String>| found.get(id.as_deref()?).map(|text| lines(text.as_bytes()));
+    let mut found = HashMap::new();
+    let mut missing = Vec::new();
+    for id in ids {
+        // A kept blob that can't be shown has no lines to check it by.
+        match kept
+            .get(id)
+            .map(|blob| blob.text.map(|t| lines(t.as_bytes())))
+        {
+            Some(None) => {}
+            Some(Some(lines)) if shows(&patch.diff.files, id, &lines) => {
+                found.insert(id, lines);
+            }
+            _ => missing.push(id),
+        }
+    }
+    (found, missing)
+}
+
+/// Each file's contents from the blob lines `found`.
+fn assemble(patch: &Patch, found: &HashMap<&str, Vec<String>>) -> Vec<Contents> {
+    let blob = |id: &Option<String>| found.get(id.as_deref()?).cloned();
     patch
         .diff
         .files
@@ -106,6 +158,34 @@ fn load_pr(patch: &Patch, pr: &PrRev, forge: &dyn Forge) -> Vec<Contents> {
             _ => Contents::default(),
         })
         .collect()
+}
+
+/// Whether `lines` hold every line the patch shows of blob `id`, at its
+/// line numbers, on each side that names it: the old side's (`Removed`)
+/// context and removed lines, the new side's (`Added`) context and added
+/// ones.
+fn shows(files: &[FileDiff], id: &str, lines: &[String]) -> bool {
+    let at = |no: Option<u32>| {
+        no.and_then(|no| (no as usize).checked_sub(1))
+            .and_then(|at| lines.get(at))
+    };
+    let holds = |hunks: &[Hunk], side: Kind| {
+        hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .all(|line| match (side, line.kind) {
+                (Kind::Removed, Kind::Added) | (Kind::Added, Kind::Removed) => true,
+                (Kind::Removed, _) => at(line.old_no) == Some(&line.text),
+                _ => at(line.new_no) == Some(&line.text),
+            })
+    };
+    files.iter().all(|file| match &file.body {
+        Body::Text(hunks) => {
+            (file.old_id.as_deref() != Some(id) || holds(hunks, Kind::Removed))
+                && (file.new_id.as_deref() != Some(id) || holds(hunks, Kind::Added))
+        }
+        _ => true,
+    })
 }
 
 fn read_worktree(root: &Path, file: &FileDiff) -> Option<Vec<String>> {

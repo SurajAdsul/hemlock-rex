@@ -662,7 +662,8 @@ impl App {
         match job {
             Job::Diff(job) => {
                 let tx = self.tx.clone();
-                crate::diff::start(job, self.env.forge.clone(), move |done| {
+                let cache = self.env.dirs.cache.clone();
+                crate::diff::start(job, self.env.forge.clone(), cache, move |done| {
                     tx.send(Msg::Done(Box::new(Done::Diff(done)))).is_ok()
                 });
                 return Vec::new();

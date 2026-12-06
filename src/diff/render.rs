@@ -29,6 +29,8 @@ pub struct Look<'a> {
     pub wrap: bool,
     /// Columns of code scrolled off to the left.
     pub hscroll: usize,
+    /// The files' full contents are still loading, so no fold opens yet.
+    pub loading: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +265,8 @@ impl Look<'_> {
         if mark == Mark::Cursor {
             let hint = if expandable {
                 "   enter shows them"
+            } else if self.loading {
+                "   loading the full files…"
             } else {
                 "   not loaded, so they can't be shown"
             };
@@ -742,6 +746,7 @@ mod tests {
             mode,
             wrap,
             hscroll,
+            loading: false,
         };
         (0..layout.rows.len())
             .flat_map(|row| look.lines(row, Mark::None))
@@ -804,6 +809,7 @@ mod tests {
             mode: Mode::Split,
             wrap: false,
             hscroll: 0,
+            loading: false,
         };
         let line = &look.lines(2, Mark::None)[0];
         let reversed: Vec<&str> = line

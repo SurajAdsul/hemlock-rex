@@ -2,13 +2,21 @@
 //! post.
 
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
 #[derive(Default)]
 pub struct Fake {
     pub detail: Option<Detail>,
+    /// The PR's diff and head as GitHub has them.
     pub patch: Option<PrPatch>,
+    /// What `head` answers first, one per call, as if the PR was pushed to
+    /// meanwhile; then `patch`'s head.
+    pub heads: Mutex<VecDeque<PrHead>>,
+    /// `blobs` fails, as when GitHub can't be reached.
+    pub blobs_fail: bool,
+    /// Each `diff`, `head` and `blobs` call, in order.
+    pub calls: Mutex<Vec<&'static str>>,
     /// Blob texts by the ids a patch names.
     pub blobs: HashMap<String, String>,
     pub threads: Vec<Thread>,
@@ -25,6 +33,8 @@ pub struct Fake {
     pub gate: Mutex<()>,
     /// `detail` panics, as a bug in parsing gh's answer would.
     pub crash: bool,
+    /// How many ids each `blobs` call asked for.
+    pub blob_asks: Mutex<Vec<usize>>,
 }
 
 impl Fake {
@@ -75,12 +85,39 @@ impl Forge for Fake {
         self.logs.get(&job).cloned().map_or_else(|| none("log"), Ok)
     }
 
-    fn patch(&self, _: &ItemRef) -> Result<PrPatch, ForgeError> {
-        self.patch.clone().map_or_else(|| none("patch"), Ok)
+    fn diff(&self, _: &ItemRef) -> Result<String, ForgeError> {
+        self.calls.lock().unwrap().push("diff");
+        self.patch
+            .as_ref()
+            .map_or_else(|| none("patch"), |p| Ok(p.diff.clone()))
     }
 
-    fn blobs(&self, _: &RepoId, ids: &[&str], _: u64) -> Result<Vec<Option<String>>, ForgeError> {
-        Ok(ids.iter().map(|id| self.blobs.get(*id).cloned()).collect())
+    fn head(&self, _: &ItemRef) -> Result<PrHead, ForgeError> {
+        self.calls.lock().unwrap().push("head");
+        if let Some(head) = self.heads.lock().unwrap().pop_front() {
+            return Ok(head);
+        }
+        self.patch
+            .as_ref()
+            .map_or_else(|| none("patch"), |p| Ok(p.head.clone()))
+    }
+
+    /// A blob's full id is the id it was asked by.
+    fn blobs(&self, _: &RepoId, ids: &[&str], _: u64) -> Result<Vec<Option<Blob>>, ForgeError> {
+        self.calls.lock().unwrap().push("blobs");
+        self.blob_asks.lock().unwrap().push(ids.len());
+        if self.blobs_fail {
+            return Err(ForgeError::Network("offline".into()));
+        }
+        Ok(ids
+            .iter()
+            .map(|id| {
+                self.blobs.get(*id).map(|text| Blob {
+                    oid: (*id).to_owned(),
+                    text: Some(text.clone()),
+                })
+            })
+            .collect())
     }
 
     fn act(&self, _: &ItemRef, action: &Action) -> Result<(), ForgeError> {

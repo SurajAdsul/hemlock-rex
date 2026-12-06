@@ -5,11 +5,12 @@
 use super::comments::{self, LineNo, Review, Side, Target};
 use super::layout::{Folds, Layout, Mode, Row};
 use super::patch::{Body, Kind, Status};
+use super::pr::Reuse;
 use super::render::{Look, Mark};
 use super::source::Spec;
 use super::syntax::{Scope, ScopeKind, Syntax};
 use super::theme::Theme;
-use super::{Done as DiffDone, Job as DiffJob, Loaded};
+use super::{Done as DiffDone, Job as DiffJob, Load, Loaded};
 use crate::agent::gather::Origin;
 use crate::agent::sendbox::{self, SendBox};
 use crate::view::app::{Done, Effect, Job, Screen};
@@ -56,9 +57,17 @@ pub struct DiffScreen {
     select_from: Option<usize>,
     overlay: Overlay,
     outline: Outline,
-    /// The load in flight answers with this number; older answers are dropped.
-    generation: u64,
+    /// The last load asked for; answers to any other are dropped.
+    load: Load,
+    /// That load has more to send: its first answer, or a PR's contents.
     loading: bool,
+    /// What the next load may reuse: the first may paint a kept PR patch,
+    /// every later one (r) fetches it again.
+    reuse: Reuse,
+    /// A PR's new head, loaded while a comment was being written; it's
+    /// shown once the comment box closes, so the comment lands in the
+    /// review it was written for.
+    held: Option<Arc<Loaded>>,
     /// Files changed while a load ran, so another follows it.
     reload_again: bool,
     /// The body's size at the last draw.
@@ -121,6 +130,19 @@ impl DiffScreen {
         mode: Mode,
         theme: Theme,
     ) -> (DiffScreen, Vec<Effect>) {
+        DiffScreen::with_head(spec, cwd, state, mode, theme, None)
+    }
+
+    /// Like `new`, for a PR whose head commit the caller knows: a patch
+    /// kept at that head paints before any call.
+    pub fn with_head(
+        spec: Spec,
+        cwd: PathBuf,
+        state: PathBuf,
+        mode: Mode,
+        theme: Theme,
+        head: Option<String>,
+    ) -> (DiffScreen, Vec<Effect>) {
         let live = spec.source.is_live();
         let mut screen = DiffScreen {
             spec,
@@ -146,8 +168,10 @@ impl DiffScreen {
                 width: OUTLINE_WIDTH,
                 selected: 0,
             },
-            generation: 0,
+            load: Load::default(),
             loading: false,
+            reuse: Reuse::Cached(head),
+            held: None,
             reload_again: false,
             size: Cell::new((80, 24)),
             posts: Default::default(),
@@ -172,25 +196,39 @@ impl DiffScreen {
         self
     }
 
+    /// Asks for a new load; the one before it, if still running, stops.
     fn reload(&mut self) -> Vec<Effect> {
-        self.generation += 1;
+        self.load = Load::default();
         self.loading = true;
         self.reload_again = false;
         vec![Effect::Fetch(Job::Diff(DiffJob::Load {
             spec: self.spec.clone(),
             cwd: self.cwd.clone(),
-            generation: self.generation,
+            load: self.load.handle(),
+            reuse: std::mem::replace(&mut self.reuse, Reuse::Fresh),
         }))]
     }
 
-    fn apply(&mut self, loaded: Arc<Loaded>) {
-        if self
-            .loaded
-            .as_ref()
-            .is_some_and(|old| old.patch.hash == loaded.patch.hash)
+    /// Shows `loaded`. The same patch with its contents now loaded, or
+    /// loaded again, keeps the cursor, scroll, selection and any open
+    /// comment box as they were; folds can then open. A PR's new head
+    /// waits while a comment is being written.
+    fn apply(&mut self, loaded: Arc<Loaded>) -> Vec<Effect> {
+        let old = self.loaded.as_ref();
+        let same_patch = old.is_some_and(|old| old.patch.hash == loaded.patch.hash);
+        if same_patch
+            && (loaded.contents.is_none() || old.is_some_and(|o| o.contents == loaded.contents))
         {
-            return;
+            return Vec::new();
         }
+        if self.review.key != loaded.patch.key && matches!(self.overlay, Overlay::Input { .. }) {
+            self.held = Some(loaded);
+            return Vec::new();
+        }
+        let moved = old
+            .and_then(|o| o.patch.pr.as_ref())
+            .zip(loaded.patch.pr.as_ref())
+            .and_then(|(was, now)| self.moved(was, now));
         let anchor = self.anchor();
         let offset = self.cursor.saturating_sub(self.top.get());
         if self.review.key != loaded.patch.key {
@@ -212,7 +250,59 @@ impl DiffScreen {
             self.cursor = self.find(&anchor);
             self.top.set(self.cursor.saturating_sub(offset));
         }
-        self.select_from = None;
+        if !same_patch {
+            self.select_from = None;
+        }
+        moved.map(Effect::Say).into_iter().collect()
+    }
+
+    /// What changed when a PR's diff gives way to a newer one: new commits,
+    /// a new base branch, or both; and where the comments on the head it
+    /// showed went, since a review is kept per head.
+    fn moved(&self, was: &super::source::PrRev, now: &super::source::PrRev) -> Option<String> {
+        let mut said = Vec::new();
+        if was.head != now.head {
+            said.push(format!(
+                "{} has new commits; showing them (head {} was {})",
+                now.item,
+                short(&now.head),
+                short(&was.head)
+            ));
+        }
+        if was.base != now.base {
+            let whose = if said.is_empty() {
+                format!("{} ", now.item)
+            } else {
+                String::new()
+            };
+            said.push(format!(
+                "{whose}now merges into {} (was {}), so its diff is against that",
+                now.base, was.base
+            ));
+        }
+        let kept = self.review.comments.len();
+        if was.head != now.head && kept > 0 {
+            let (them, stay, it) = match kept {
+                1 => ("1 comment".to_owned(), "stays", "it"),
+                n => (format!("{n} comments"), "stay", "them"),
+            };
+            said.push(format!(
+                "your {them} {stay} with head {}: hl comments lists {it}",
+                short(&was.head)
+            ));
+        }
+        (!said.is_empty()).then(|| said.join("; "))
+    }
+
+    /// Shows a load held while the comment box was open, once it closes.
+    fn release_held(&mut self) -> Vec<Effect> {
+        if matches!(self.overlay, Overlay::Input { .. }) {
+            return Vec::new();
+        }
+        match self.held.take() {
+            Some(loaded) => self.apply(loaded),
+            None => Vec::new(),
+        }
     }
 
     /// Rebuilds the rows. A selection keeps the line it started on, or
@@ -222,7 +312,7 @@ impl DiffScreen {
         let selected = self.select_from.and_then(|row| self.identity(row));
         self.layout = Layout::build(
             &loaded.patch.diff,
-            &loaded.contents,
+            loaded.contents.as_deref().unwrap_or_default(),
             &self.review,
             &self.folds,
             self.mode,
@@ -300,6 +390,11 @@ impl DiffScreen {
             .file_at(self.cursor)
             .and_then(|f| self.path_of(f));
         match (row, file) {
+            (Some(Row::Fold { new, .. }), Some(path)) => Anchor::Line {
+                path: path.to_owned(),
+                side: Side::New,
+                no: *new,
+            },
             (Some(Row::Code(code)), Some(path)) => match code.anchor() {
                 Some((side, no)) => Anchor::Line {
                     path: path.to_owned(),
@@ -343,6 +438,17 @@ impl DiffScreen {
                                 best = at;
                             }
                         }
+                        Row::Fold {
+                            file: f, old, new, ..
+                        } if *f == file => {
+                            let first = match side {
+                                Side::Old => *old,
+                                Side::New => *new,
+                            };
+                            if first >= *no {
+                                return at;
+                            }
+                        }
                         Row::Header { file: other, .. } if *other != file => break,
                         _ => {}
                     }
@@ -363,9 +469,15 @@ impl DiffScreen {
         None
     }
 
+    /// A PR's patch is shown and its files' contents are on their way.
+    fn contents_loading(&self) -> bool {
+        self.loading && self.loaded.as_ref().is_some_and(|l| l.contents.is_none())
+    }
+
     fn look(&self) -> Option<Look<'_>> {
         let loaded = self.loaded.as_ref()?;
         Some(Look {
+            loading: self.contents_loading(),
             layout: &self.layout,
             diff: &loaded.patch.diff,
             review: &self.review,
@@ -444,7 +556,8 @@ impl DiffScreen {
         else {
             return Vec::new();
         };
-        if !expandable {
+        let loading = self.contents_loading();
+        if !expandable && !loading {
             return vec![Effect::Say(
                 "Those lines weren't loaded (the file is too large, or not in this repo)".into(),
             )];
@@ -454,6 +567,11 @@ impl DiffScreen {
         };
         self.folds.gaps.insert((path, gap));
         self.relayout();
+        if loading {
+            return vec![Effect::Say(
+                "The full files are still loading; these lines show once they arrive".into(),
+            )];
+        }
         Vec::new()
     }
 
@@ -1715,6 +1833,11 @@ fn ask_text(
     (title, text)
 }
 
+/// A commit id's first 7 characters.
+fn short(oid: &str) -> &str {
+    &oid[..oid.len().min(7)]
+}
+
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width.saturating_sub(2)).max(10);
     let height = height.min(area.height).max(3);
@@ -1728,19 +1851,23 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 
 impl Screen for DiffScreen {
     fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
-        if !matches!(self.overlay, Overlay::None) {
+        let mut effects = if !matches!(self.overlay, Overlay::None) {
             self.overlay_key(key)
         } else if self.outline.shown && self.outline.focused {
             self.outline_key(key)
         } else {
             self.normal_key(key)
-        }
+        };
+        effects.extend(self.release_held());
+        effects
     }
 
     fn ask(&mut self) -> Option<Vec<Effect>> {
         self.overlay = Overlay::None;
         self.outline.focused = false;
-        Some(DiffScreen::ask(self))
+        let mut effects = self.release_held();
+        effects.extend(DiffScreen::ask(self));
+        Some(effects)
     }
 
     fn done(&mut self, done: &Done) -> Vec<Effect> {
@@ -1748,19 +1875,22 @@ impl Screen for DiffScreen {
             return Vec::new();
         };
         match done {
-            DiffDone::Loaded { generation, result } if *generation == self.generation => {
-                self.loading = false;
-                match result {
+            DiffDone::Loaded { load, result } if self.load.is(load) => {
+                self.loading = matches!(result, Ok(loaded) if loaded.contents.is_none());
+                let mut effects = match result {
                     Ok(loaded) => {
                         self.error = None;
-                        self.apply(loaded.clone());
+                        self.apply(loaded.clone())
                     }
-                    Err(err) => self.error = Some(err.clone()),
+                    Err(err) => {
+                        self.error = Some(err.clone());
+                        Vec::new()
+                    }
+                };
+                if self.reload_again && !self.loading {
+                    effects.extend(self.reload());
                 }
-                if self.reload_again {
-                    return self.reload();
-                }
-                Vec::new()
+                effects
             }
             DiffDone::Loaded { .. } => Vec::new(),
             DiffDone::Changed { cwd } if *cwd == self.cwd => {
@@ -1772,13 +1902,31 @@ impl Screen for DiffScreen {
                 }
             }
             DiffDone::Changed { .. } => Vec::new(),
-            DiffDone::Posted { key, id, result } => {
-                let Some(said) = self.posts.finish(&mut self.review, key, *id, result) else {
+            DiffDone::Posted { ticket, result } => {
+                let Some((key, id)) = self.posts.take(*ticket) else {
                     return Vec::new();
                 };
-                let mut effects = self.save();
-                effects.push(said);
-                effects
+                if key == self.review.key {
+                    let Some(said) = super::post::Posts::finish(&mut self.review, id, result)
+                    else {
+                        return Vec::new();
+                    };
+                    let mut effects = self.save();
+                    effects.push(said);
+                    return effects;
+                }
+                // Posted from the review of the PR's last head: record the
+                // link in that review's file.
+                let Ok(mut review) = Review::load(&self.state, &key) else {
+                    return Vec::new();
+                };
+                let Some(said) = super::post::Posts::finish(&mut review, id, result) else {
+                    return Vec::new();
+                };
+                match review.save(&self.state) {
+                    Ok(()) => vec![said],
+                    Err(err) => vec![said, Effect::Warn(format!("{err:#}"))],
+                }
             }
             DiffDone::Unwatched { reason } => {
                 vec![Effect::Say(format!(
@@ -1817,7 +1965,9 @@ impl Screen for DiffScreen {
             };
             left.push_str(&format!(" · {path}{}", line.unwrap_or_default()));
         }
-        if self.loading && self.loaded.is_some() {
+        if self.contents_loading() {
+            left.push_str(" · loading files…");
+        } else if self.loading && self.loaded.is_some() {
             left.push_str(" · reloading…");
         }
         if let Some(err) = &self.error {
@@ -1920,8 +2070,7 @@ mod tests {
             source: Source::Patch(file),
             paths: Vec::new(),
         };
-        let loaded =
-            super::super::load(&spec, dir.path(), &crate::forge::fake::Fake::default()).unwrap();
+        let loaded = super::super::load(&spec, dir.path()).unwrap();
         let (mut screen, _) = DiffScreen::new(
             spec,
             dir.path().to_owned(),
@@ -1930,7 +2079,7 @@ mod tests {
             Theme::default(),
         );
         screen.done(&Done::Diff(DiffDone::Loaded {
-            generation: 1,
+            load: screen.load.handle(),
             result: Ok(Arc::new(loaded)),
         }));
 
@@ -1974,8 +2123,7 @@ mod tests {
             source: Source::Uncommitted,
             paths: Vec::new(),
         };
-        let loaded =
-            super::super::load(&spec, &repo.path(), &crate::forge::fake::Fake::default()).unwrap();
+        let loaded = super::super::load(&spec, &repo.path()).unwrap();
         let (mut screen, _) = DiffScreen::new(
             spec,
             repo.path(),
@@ -1984,7 +2132,7 @@ mod tests {
             Theme::default(),
         );
         screen.done(&Done::Diff(DiffDone::Loaded {
-            generation: 1,
+            load: screen.load.handle(),
             result: Ok(Arc::new(loaded)),
         }));
         (repo, screen)
@@ -2075,8 +2223,7 @@ mod tests {
                 source: Source::Patch(file.clone()),
                 paths: Vec::new(),
             };
-            let forge = crate::forge::fake::Fake::default();
-            let loaded = super::super::load(&spec, dir.path(), &forge).unwrap();
+            let loaded = super::super::load(&spec, dir.path()).unwrap();
             let (mut screen, _) = DiffScreen::new(
                 spec,
                 dir.path().to_owned(),
@@ -2085,7 +2232,7 @@ mod tests {
                 Theme::default(),
             );
             screen.done(&Done::Diff(DiffDone::Loaded {
-                generation: 1,
+                load: screen.load.handle(),
                 result: Ok(Arc::new(loaded)),
             }));
             screen
@@ -2257,5 +2404,489 @@ mod tests {
             &press(&mut screen, KeyCode::Char('@'))[..],
             [Effect::Push(_)]
         ));
+    }
+
+    /// PR o/r#7 at `head`: `a.rs` (30 lines) changes line 15 and `b.rs`
+    /// (20 lines) changes line 10, with both sides' blobs on GitHub.
+    fn pr_forge(head: &str) -> crate::forge::fake::Fake {
+        let numbered = |prefix: &str, n: u32| -> String {
+            (1..=n).map(|i| format!("{prefix} {i}\n")).collect()
+        };
+        let a_old = numbered("line", 30);
+        let a_new = a_old.replace("line 15\n", "LINE 15\n");
+        let b_old = numbered("b", 20);
+        let b_new = b_old.replace("b 10\n", "B 10\n");
+        let patch = "diff --git a/a.rs b/a.rs\nindex aaaa001..aaaa002 100644\n--- a/a.rs\n+++ b/a.rs\n\
+            @@ -12,7 +12,7 @@\n line 12\n line 13\n line 14\n-line 15\n+LINE 15\n line 16\n line 17\n line 18\n\
+            diff --git a/b.rs b/b.rs\nindex bbbb001..bbbb002 100644\n--- a/b.rs\n+++ b/b.rs\n\
+            @@ -7,7 +7,7 @@\n b 7\n b 8\n b 9\n-b 10\n+B 10\n b 11\n b 12\n b 13\n";
+        crate::forge::fake::Fake {
+            patch: Some(super::super::pr::tests::pr_patch(patch, head)),
+            blobs: [
+                ("aaaa001", a_old),
+                ("aaaa002", a_new),
+                ("bbbb001", b_old),
+                ("bbbb002", b_new),
+            ]
+            .map(|(id, text)| (id.to_owned(), text))
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    fn pr_item() -> crate::forge::ItemRef {
+        crate::forge::ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number: 7,
+        }
+    }
+
+    /// A PR diff screen and its load's stages at `head`: the patch alone,
+    /// then with contents.
+    fn pr_screen(dir: &std::path::Path, head: &str) -> (DiffScreen, Vec<Arc<Loaded>>) {
+        let stages = super::super::pr::tests::staged(&pr_item(), &pr_forge(head), dir)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+        let spec = Spec {
+            source: Source::Pr(pr_item()),
+            paths: Vec::new(),
+        };
+        let (screen, _) = DiffScreen::new(
+            spec,
+            dir.to_owned(),
+            dir.join("state"),
+            Mode::Inline,
+            Theme::default(),
+        );
+        (screen, stages)
+    }
+
+    fn deliver(screen: &mut DiffScreen, loaded: &Arc<Loaded>) -> Vec<Effect> {
+        screen.done(&Done::Diff(DiffDone::Loaded {
+            load: screen.load.handle(),
+            result: Ok(loaded.clone()),
+        }))
+    }
+
+    /// The ticket of the post among `effects`.
+    fn ticket_of(effects: &[Effect]) -> Option<u64> {
+        effects.iter().find_map(|e| match e {
+            Effect::Fetch(Job::Diff(DiffJob::Post { ticket, .. })) => Some(*ticket),
+            _ => None,
+        })
+    }
+
+    fn row_of(lines: &[String], text: &str) -> Option<usize> {
+        lines.iter().position(|line| line.contains(text))
+    }
+
+    fn said(effects: &[Effect]) -> Vec<String> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Say(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pr_diff_paints_from_its_patch_and_says_its_files_are_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut screen, stages) = pr_screen(dir.path(), "abc");
+        deliver(&mut screen, &stages[0]);
+        let shown = shown(&screen, 80, 30);
+        assert!(row_of(&shown, "LINE 15").is_some(), "{shown:#?}");
+        assert!(
+            row_of(&shown, "⋯ 11 unmodified lines").is_some(),
+            "{shown:#?}"
+        );
+        assert_eq!(
+            row_of(&shown, "⋯ 12 unmodified lines"),
+            None,
+            "no trailing run yet"
+        );
+        let status = screen.status(jiff::Timestamp::now()).to_string();
+        assert!(status.contains("loading files…"), "{status}");
+
+        deliver(&mut screen, &stages[1]);
+        let shown = super::tests::shown(&screen, 80, 30);
+        assert!(
+            row_of(&shown, "⋯ 12 unmodified lines").is_some(),
+            "{shown:#?}"
+        );
+        let status = screen.status(jiff::Timestamp::now()).to_string();
+        assert!(!status.contains("loading"), "{status}");
+    }
+
+    #[test]
+    fn blobs_landing_keep_the_cursor_scroll_selection_and_comment_box() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut screen, stages) = pr_screen(dir.path(), "abc");
+        deliver(&mut screen, &stages[0]);
+        key(&mut screen, ']');
+        while cursor_line(&screen) != Some(10) {
+            key(&mut screen, 'j');
+        }
+        key(&mut screen, 'v');
+        key(&mut screen, 'k');
+        key(&mut screen, 'c');
+        let target = comment_target(&screen).cloned();
+        assert!(
+            matches!(&target, Some(Target::Line { file, .. }) if file == "b.rs"),
+            "{target:?}"
+        );
+        for c in "hi".chars() {
+            key(&mut screen, c);
+        }
+        let before = shown(&screen, 80, 16);
+
+        deliver(&mut screen, &stages[1]);
+        let after = shown(&screen, 80, 16);
+        assert!(row_of(&before, "b 9").is_some(), "{before:#?}");
+        assert_eq!(
+            row_of(&after, "b 9"),
+            row_of(&before, "b 9"),
+            "{before:#?}\n{after:#?}"
+        );
+        assert_eq!(row_of(&before, "⋯ 12 unmodified lines"), None);
+        assert!(
+            row_of(&after, "⋯ 12 unmodified lines").is_some(),
+            "a row came in above: {after:#?}"
+        );
+        assert_eq!(comment_target(&screen), target.as_ref());
+        press(&mut screen, KeyCode::Enter);
+        let saved = Review::load(&dir.path().join("state"), "pr o/r#7 abc").unwrap();
+        assert_eq!(saved.comments.len(), 1);
+        assert_eq!(Some(&saved.comments[0].target), target.as_ref());
+        assert_eq!(saved.comments[0].body, "hi");
+    }
+
+    #[test]
+    fn a_fold_opened_while_blobs_load_opens_when_they_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut screen, stages) = pr_screen(dir.path(), "abc");
+        deliver(&mut screen, &stages[0]);
+        key(&mut screen, 'g');
+        while !matches!(
+            screen.layout.rows.get(screen.cursor),
+            Some(Row::Fold { .. })
+        ) {
+            key(&mut screen, 'j');
+        }
+        let shown_now = shown(&screen, 80, 30);
+        assert!(
+            row_of(&shown_now, "loading the full files…").is_some(),
+            "{shown_now:#?}"
+        );
+        let effects = press(&mut screen, KeyCode::Enter);
+        assert_eq!(
+            said(&effects),
+            ["The full files are still loading; these lines show once they arrive"]
+        );
+        deliver(&mut screen, &stages[1]);
+        let shown = shown(&screen, 80, 30);
+        assert_eq!(row_of(&shown, "⋯ 11 unmodified lines"), None, "{shown:#?}");
+        let first = shown
+            .iter()
+            .position(|line| line.ends_with("line 1"))
+            .expect("line 1 shows");
+        assert!(row_of(&shown, "line 11").is_some_and(|at| at > first));
+        assert_eq!(cursor_line(&screen), Some(1), "on the run's first line");
+    }
+
+    #[test]
+    fn a_new_head_waits_for_the_comment_box_then_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut screen, stages) = pr_screen(dir.path(), "aaaaaaa111");
+        deliver(&mut screen, &stages[1]);
+        let newer =
+            super::super::pr::tests::staged(&pr_item(), &pr_forge("bbbbbbb222"), dir.path());
+        key(&mut screen, 'c');
+        for c in "note".chars() {
+            key(&mut screen, c);
+        }
+        assert!(deliver(&mut screen, &Arc::new(newer[0].clone())).is_empty());
+        assert_eq!(screen.review.key, "pr o/r#7 aaaaaaa111");
+        let effects = press(&mut screen, KeyCode::Enter);
+        let old = Review::load(&dir.path().join("state"), "pr o/r#7 aaaaaaa111").unwrap();
+        assert_eq!(
+            old.comments[0].body, "note",
+            "saved in the review it was written in"
+        );
+        assert_eq!(screen.review.key, "pr o/r#7 bbbbbbb222");
+        assert!(
+            said(&effects).contains(
+                &"o/r#7 has new commits; showing them (head bbbbbbb was aaaaaaa); \
+                  your 1 comment stays with head aaaaaaa: hl comments lists it"
+                    .to_owned()
+            ),
+            "{:?}",
+            said(&effects)
+        );
+    }
+
+    #[test]
+    fn a_post_that_lands_after_the_head_moved_is_kept_with_its_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut screen, stages) = pr_screen(dir.path(), "aaaaaaa111");
+        deliver(&mut screen, &stages[1]);
+        key(&mut screen, 'c');
+        key(&mut screen, 'x');
+        let effects = screen.key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        let ticket = ticket_of(&effects).expect("a post");
+        let newer =
+            super::super::pr::tests::staged(&pr_item(), &pr_forge("bbbbbbb222"), dir.path());
+        deliver(&mut screen, &Arc::new(newer[1].clone()));
+        assert_eq!(screen.review.key, "pr o/r#7 bbbbbbb222");
+        let url = "https://github.com/o/r/pull/7#discussion_r1".to_owned();
+        let effects = screen.done(&Done::Diff(DiffDone::Posted {
+            ticket,
+            result: Ok(url.clone()),
+        }));
+        assert!(
+            said(&effects)[0].starts_with("Posted the comment"),
+            "{effects:?}"
+        );
+        let old = Review::load(&dir.path().join("state"), "pr o/r#7 aaaaaaa111").unwrap();
+        assert_eq!(old.comments[0].posted, Some(url));
+    }
+
+    fn pr_eight() -> crate::forge::ItemRef {
+        crate::forge::ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number: 8,
+        }
+    }
+
+    /// A diff screen for PR `item`, nothing delivered yet, and the effects
+    /// it asked for.
+    fn opened(dir: &std::path::Path, item: crate::forge::ItemRef) -> (DiffScreen, Vec<Effect>) {
+        let spec = Spec {
+            source: Source::Pr(item),
+            paths: Vec::new(),
+        };
+        DiffScreen::new(
+            spec,
+            dir.to_owned(),
+            dir.join("state"),
+            Mode::Inline,
+            Theme::default(),
+        )
+    }
+
+    /// Every stage `forge` sends for `item`, errors included.
+    fn all_stages(
+        dir: &std::path::Path,
+        item: &crate::forge::ItemRef,
+        forge: &crate::forge::fake::Fake,
+    ) -> Vec<Result<Loaded, String>> {
+        let mut sent = Vec::new();
+        super::super::pr::load(
+            item,
+            forge,
+            &super::super::cache::Cache::new(dir),
+            &super::super::pr::Reuse::Fresh,
+            &mut |stage| sent.push(stage),
+            &|| true,
+        );
+        sent
+    }
+
+    fn deliver_result(screen: &mut DiffScreen, result: Result<Loaded, String>) -> Vec<Effect> {
+        screen.done(&Done::Diff(DiffDone::Loaded {
+            load: screen.load.handle(),
+            result: result.map(Arc::new),
+        }))
+    }
+
+    fn status_of(screen: &DiffScreen) -> String {
+        screen.status(jiff::Timestamp::now()).to_string()
+    }
+
+    fn to_fold(screen: &mut DiffScreen) {
+        key(screen, 'g');
+        while !matches!(
+            screen.layout.rows.get(screen.cursor),
+            Some(Row::Fold { .. })
+        ) {
+            key(screen, 'j');
+        }
+    }
+
+    #[test]
+    fn a_closed_pr_diffs_late_stages_never_reach_the_next_pr_diff() {
+        use super::super::answer;
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        // PR 7's diff paints its patch and is closed while its files load.
+        let (mut seven, asked_seven) = opened(dir.path(), pr_item());
+        let late = super::super::pr::tests::staged(&pr_item(), &pr_forge("7777777"), dir.path());
+        seven.done(&answer(&asked_seven, Ok(late[0].clone())));
+        drop(seven);
+        // PR 8's diff opens, and a comment is being written on it.
+        let (mut eight, asked_eight) = opened(dir.path(), pr_eight());
+        let stages = super::super::pr::tests::staged(&pr_eight(), &pr_forge("8888888"), dir.path());
+        eight.done(&answer(&asked_eight, Ok(stages[1].clone())));
+        key(&mut eight, 'c');
+        key(&mut eight, 'x');
+        // PR 7's late stage reaches it: the viewer hands every answer to
+        // every screen.
+        assert!(
+            eight
+                .done(&answer(&asked_seven, Ok(late[1].clone())))
+                .is_empty()
+        );
+        press(&mut eight, KeyCode::Enter);
+        assert!(
+            status_of(&eight).contains("PR o/r#8"),
+            "{}",
+            status_of(&eight)
+        );
+        let saved = Review::load(&state, "pr o/r#8 8888888").unwrap();
+        assert_eq!(saved.comments[0].body, "x", "saved to PR 8");
+        assert!(
+            Review::load(&state, "pr o/r#7 7777777")
+                .unwrap()
+                .comments
+                .is_empty()
+        );
+        let posted = ['m', 'p']
+            .iter()
+            .flat_map(|c| press(&mut eight, KeyCode::Char(*c)))
+            .find_map(|e| match e {
+                Effect::Fetch(Job::Diff(DiffJob::Post { item, anchor, .. })) => {
+                    Some((item, anchor))
+                }
+                _ => None,
+            })
+            .expect("a post");
+        assert_eq!(posted.0, pr_eight(), "posted to PR 8");
+        assert!(
+            matches!(&posted.1, crate::forge::Anchor::File { commit, .. } if commit == "8888888"),
+            "at PR 8's head: {:?}",
+            posted.1
+        );
+    }
+
+    #[test]
+    fn a_closed_screens_load_stops_before_asking_github() {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let dir = tempfile::tempdir().unwrap();
+        let (screen, effects) = opened(dir.path(), pr_item());
+        let job = effects
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Fetch(Job::Diff(job @ DiffJob::Load { .. })) => Some(job),
+                _ => None,
+            })
+            .expect("a load");
+        drop(screen);
+        let forge = Arc::new(pr_forge("abc"));
+        let (tx, rx) = channel();
+        super::super::start(job, forge.clone(), dir.path().join("cache"), move |done| {
+            tx.send(done).is_ok()
+        });
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).err(),
+            Some(RecvTimeoutError::Disconnected),
+            "no answer"
+        );
+        assert!(forge.calls.lock().unwrap().is_empty(), "no call made");
+    }
+
+    #[test]
+    fn a_reload_that_fails_before_the_files_land_doesnt_say_they_are_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut screen, stages) = pr_screen(dir.path(), "abc");
+        deliver(&mut screen, &stages[0]);
+        assert!(status_of(&screen).contains("loading files…"));
+        press(&mut screen, KeyCode::Char('r'));
+        deliver_result(&mut screen, Err("offline".into()));
+        let status = status_of(&screen);
+        assert!(!status.contains("loading"), "{status}");
+        assert!(status.contains("offline"), "{status}");
+        to_fold(&mut screen);
+        let shown = shown(&screen, 80, 30);
+        assert!(
+            row_of(&shown, "not loaded, so they can't be shown").is_some(),
+            "{shown:#?}"
+        );
+    }
+
+    #[test]
+    fn files_that_failed_to_load_say_so_and_come_back_with_r() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut screen, _) = pr_screen(dir.path(), "abc");
+        let mut offline = pr_forge("abc");
+        offline.blobs_fail = true;
+        // Caches of their own, so the blobs aren't on disk.
+        for stage in all_stages(&dir.path().join("offline"), &pr_item(), &offline) {
+            deliver_result(&mut screen, stage);
+        }
+        let status = status_of(&screen);
+        assert!(status.contains("couldn't load the files"), "{status}");
+        assert!(status.contains("r tries again"), "{status}");
+        assert_eq!(
+            row_of(&shown(&screen, 80, 30), "⋯ 12 unmodified lines"),
+            None
+        );
+
+        press(&mut screen, KeyCode::Char('r'));
+        for stage in all_stages(&dir.path().join("online"), &pr_item(), &pr_forge("abc")) {
+            deliver_result(&mut screen, stage);
+        }
+        let status = status_of(&screen);
+        assert!(!status.contains("couldn't"), "{status}");
+        let shown = shown(&screen, 80, 30);
+        assert!(
+            row_of(&shown, "⋯ 12 unmodified lines").is_some(),
+            "the contents are back: {shown:#?}"
+        );
+    }
+
+    #[test]
+    fn a_new_base_branch_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut screen, stages) = pr_screen(dir.path(), "abc");
+        deliver(&mut screen, &stages[1]);
+        let mut retargeted = pr_forge("abc");
+        let patch = retargeted.patch.as_mut().unwrap();
+        patch.head.base = "release".into();
+        patch.diff = patch.diff.replace("+B 10", "+B ten");
+        let newer = super::super::pr::tests::staged(&pr_item(), &retargeted, dir.path());
+        let effects = deliver(&mut screen, &Arc::new(newer[0].clone()));
+        assert_eq!(
+            said(&effects),
+            ["o/r#7 now merges into release (was main), so its diff is against that"]
+        );
+    }
+
+    #[test]
+    fn a_post_is_recorded_once_with_two_pr_diffs_open() {
+        use super::super::answer;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut under, stages) = pr_screen(dir.path(), "7777777");
+        deliver(&mut under, &stages[1]);
+        let (mut over, asked) = opened(dir.path(), pr_eight());
+        let eight = super::super::pr::tests::staged(&pr_eight(), &pr_forge("8888888"), dir.path());
+        over.done(&answer(&asked, Ok(eight[1].clone())));
+        key(&mut over, 'c');
+        key(&mut over, 'x');
+        let effects = over.key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        let ticket = ticket_of(&effects).expect("a post");
+        let posted = Done::Diff(DiffDone::Posted {
+            ticket,
+            result: Ok("https://github.com/o/r/pull/8#discussion_r1".into()),
+        });
+        // The viewer hands the answer to every screen, bottom first.
+        let mut effects = under.done(&posted);
+        effects.extend(over.done(&posted));
+        let posts: Vec<String> = said(&effects)
+            .into_iter()
+            .filter(|s| s.starts_with("Posted the comment"))
+            .collect();
+        assert_eq!(posts.len(), 1, "{posts:?}");
     }
 }

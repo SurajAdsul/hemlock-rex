@@ -251,7 +251,10 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     let name = path.file_name().context("a file path has a name")?;
     let mut tmp_name = OsString::from(".");
     tmp_name.push(name);
-    tmp_name.push(format!(".tmp-{}", std::process::id()));
+    // Unique per write, so two threads writing one file don't share it.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tmp_name.push(format!(".tmp-{}-{n}", std::process::id()));
     let tmp = dir.join(tmp_name);
     fs::write(&tmp, contents).with_context(|| format!("writing {}", tmp.display()))?;
     rename_or_remove(&tmp, &path).with_context(|| format!("replacing {}", path.display()))
@@ -370,5 +373,33 @@ mod tests {
                 .is_symlink()
         );
         assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+    }
+
+    #[test]
+    fn threads_writing_one_file_at_once_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shared");
+        let texts: Vec<String> = (0..16)
+            .map(|n| format!("writer {n} ").repeat(4096))
+            .collect();
+        let results: Vec<Result<()>> = std::thread::scope(|s| {
+            let writers: Vec<_> = texts
+                .iter()
+                .map(|text| {
+                    s.spawn(|| (0..20).try_for_each(|_| write_atomic(&file, text.as_bytes())))
+                })
+                .collect();
+            writers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        for result in results {
+            result.unwrap();
+        }
+        let left = fs::read_to_string(&file).unwrap();
+        assert!(texts.contains(&left), "one writer's whole text");
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no temp files left"
+        );
     }
 }

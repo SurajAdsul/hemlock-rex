@@ -308,31 +308,53 @@ pub trait Forge: Send + Sync {
     fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError>;
     /// A job's log as plain text, its tail kept when it's long.
     fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String, ForgeError>;
-    /// The PR's changes as a unified diff, and the head commit they end at.
-    fn patch(&self, pr: &ItemRef) -> Result<PrPatch, ForgeError>;
-    /// The text of each blob in `ids`, in order. An id may be abbreviated,
-    /// as in a patch's `index` line. A missing, binary or truncated blob,
-    /// or one over `max_bytes`, is `None`.
+    /// The PR's changes as a unified diff, as GitHub has them when it
+    /// answers. It names no commit: a head read before it and another after
+    /// it that agree are what pin it to one.
+    fn diff(&self, pr: &ItemRef) -> Result<String, ForgeError>;
+    /// The PR's head commit and branches, one quick call.
+    fn head(&self, pr: &ItemRef) -> Result<PrHead, ForgeError>;
+    /// Each blob in `ids`, in order; `None` for an id that names no blob,
+    /// or whose answer didn't say. An id may be abbreviated, as in a
+    /// patch's `index` line.
     fn blobs(
         &self,
         repo: &RepoId,
         ids: &[&str],
         max_bytes: u64,
-    ) -> Result<Vec<Option<String>>, ForgeError>;
+    ) -> Result<Vec<Option<Blob>>, ForgeError>;
     fn act(&self, item: &ItemRef, action: &Action) -> Result<(), ForgeError>;
     /// Posts a review comment, or a comment on the conversation for
     /// [`Anchor::Pr`], and returns its URL.
     fn post_comment(&self, pr: &ItemRef, at: &Anchor, body: &str) -> Result<String, ForgeError>;
 }
 
-/// A PR's patch, pinned to the head commit a review comment names.
+/// A PR's diff and the head commit it ends at, which review comments name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrPatch {
     pub diff: String,
+    pub head: PrHead,
+}
+
+/// Where a PR's patch ends and what it's compared with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrHead {
     /// The head commit's full id.
-    pub head: String,
+    pub oid: String,
     /// The head branch's name.
     pub branch: String,
+    /// The base branch's name.
+    pub base: String,
+}
+
+/// A blob, by its full id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blob {
+    pub oid: String,
+    /// `None` for a binary or truncated blob, or one over the size asked
+    /// for: it can't be shown, and never will be, since a blob never
+    /// changes.
+    pub text: Option<String>,
 }
 
 /// Where a posted comment goes.

@@ -713,7 +713,7 @@ impl Syntax {
             Side::New => &entry.new,
         };
         cell.get_or_init(|| {
-            let contents = self.loaded.as_ref()?.contents.get(file)?;
+            let contents = self.loaded.as_ref()?.contents.as_ref()?.get(file)?;
             let lines = match side {
                 Side::Old => contents.old.as_ref(),
                 Side::New => contents.new.as_ref(),
@@ -725,7 +725,7 @@ impl Syntax {
 
     /// Line `no` (from 1) of a side, as loaded.
     pub fn line(&self, file: usize, side: Side, no: u32) -> Option<&str> {
-        let contents = self.loaded.as_ref()?.contents.get(file)?;
+        let contents = self.loaded.as_ref()?.contents.as_ref()?.get(file)?;
         let lines = match side {
             Side::Old => contents.old.as_ref(),
             Side::New => contents.new.as_ref(),

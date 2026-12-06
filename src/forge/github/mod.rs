@@ -10,8 +10,8 @@ mod query;
 mod review;
 
 use super::{
-    Action, Anchor, CheckGroup, CloseReason, Depth, Detail, Forge, ForgeError, ItemRef, ItemState,
-    Kind, Listing, MergeMethod, PrPatch, RepoId, Rows, Scope, Thread,
+    Action, Anchor, Blob, CheckGroup, CloseReason, Depth, Detail, Forge, ForgeError, ItemRef,
+    ItemState, Kind, Listing, MergeMethod, PrHead, RepoId, Rows, Scope, Thread,
 };
 use gh::Gh;
 use serde_json::{Value, json};
@@ -90,8 +90,12 @@ impl Forge for GitHub {
         Ok(detail::log(raw.as_bytes()))
     }
 
-    fn patch(&self, pr: &ItemRef) -> Result<PrPatch, ForgeError> {
-        review::patch(&self.gh, pr)
+    fn diff(&self, pr: &ItemRef) -> Result<String, ForgeError> {
+        review::diff(&self.gh, pr)
+    }
+
+    fn head(&self, pr: &ItemRef) -> Result<PrHead, ForgeError> {
+        review::head(&self.gh, pr)
     }
 
     fn blobs(
@@ -99,7 +103,7 @@ impl Forge for GitHub {
         repo: &RepoId,
         ids: &[&str],
         max_bytes: u64,
-    ) -> Result<Vec<Option<String>>, ForgeError> {
+    ) -> Result<Vec<Option<Blob>>, ForgeError> {
         review::blobs(&self.gh, repo, ids, max_bytes)
     }
 
