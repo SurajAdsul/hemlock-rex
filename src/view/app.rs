@@ -12,8 +12,8 @@ use crate::agent::gather::{Origin, PrOrigin};
 use crate::agent::sendbox::{Mode, SendBox};
 use crate::dev::preview::Preview;
 use crate::forge::{
-    Action, CheckGroup, Depth, Detail, DetailKind, Forge, ForgeError, ItemRef, ItemState, Kind,
-    Listing, PrHead, Scope, Thread,
+    Action, CheckGroup, Depth, Detail, DetailKind, Forge, ForgeError, ItemRef, ItemState, JobLog,
+    Kind, Listing, PrHead, Scope, Thread,
 };
 use crate::paths::Dirs;
 use crate::pulls::cache::{self, Epoch, Part, PartData, Saved};
@@ -299,7 +299,7 @@ pub enum Done {
     Log {
         item: ItemRef,
         job: u64,
-        result: Result<String, ForgeError>,
+        result: Result<JobLog, ForgeError>,
     },
     Acted {
         item: ItemRef,

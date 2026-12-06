@@ -177,7 +177,7 @@ fn failed_log(
     let Some((name, id)) = failed else {
         return Ok("(no failed GitHub Actions job has a log to show)".to_owned());
     };
-    let log = forge.job_log(item, id)?;
+    let log = forge.job_log(item, id)?.text();
     Ok(format!("{name}:\n\n```\n{}\n```", around_first_error(&log)))
 }
 

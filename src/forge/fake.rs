@@ -23,7 +23,7 @@ pub struct Fake {
     pub blobs: HashMap<String, String>,
     pub threads: Vec<Thread>,
     pub checks: Vec<CheckGroup>,
-    /// Job logs by job id.
+    /// Raw job logs by job id.
     pub logs: HashMap<u64, String>,
     pub posted: Mutex<Vec<(ItemRef, Anchor, String)>>,
     /// Each page part asked for, in order: `detail #7`, `threads #7`, …
@@ -99,8 +99,10 @@ impl Forge for Fake {
         Ok(self.checks.clone())
     }
 
-    fn job_log(&self, _: &ItemRef, job: u64) -> Result<String, ForgeError> {
-        self.logs.get(&job).cloned().map_or_else(|| none("log"), Ok)
+    fn job_log(&self, _: &ItemRef, job: u64) -> Result<JobLog, ForgeError> {
+        self.logs
+            .get(&job)
+            .map_or_else(|| none("log"), |raw| Ok(JobLog::parse(raw.as_bytes())))
     }
 
     fn diff(&self, _: &ItemRef) -> Result<String, ForgeError> {

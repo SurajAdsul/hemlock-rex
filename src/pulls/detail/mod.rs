@@ -119,7 +119,7 @@ struct LogView {
     group: String,
     run: Option<u64>,
     job: CheckJob,
-    log: Load<String>,
+    log: Load<crate::forge::JobLog>,
     scroll: Cell<usize>,
     /// Scrolled to the first error, or the end, once the log arrived.
     placed: Cell<bool>,

@@ -6,8 +6,8 @@
 
 use crate::forge::{
     Action, Anchor, Blob, CheckGroup, Ci, Depth, Detail, DetailKind, Forge, ForgeError,
-    Involvement, IssueRow, IssueState, ItemRef, ItemState, Kind, Listing, PrHead, PrRow, PrState,
-    RepoId, Review, Rows, Scope, Size, Thread,
+    Involvement, IssueRow, IssueState, ItemRef, ItemState, JobLog, Kind, Listing, PrHead, PrRow,
+    PrState, RepoId, Review, Rows, Scope, Size, Thread,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -298,8 +298,8 @@ impl Forge for SnapshotForge {
         }
     }
 
-    fn job_log(&self, _: &ItemRef, _: u64) -> Result<String, ForgeError> {
-        Ok(self.snap.log.clone())
+    fn job_log(&self, _: &ItemRef, _: u64) -> Result<JobLog, ForgeError> {
+        Ok(JobLog::parse(self.snap.log.as_bytes()))
     }
 
     fn diff(&self, _: &ItemRef) -> Result<String, ForgeError> {

@@ -5,8 +5,10 @@ mod detail;
 #[cfg(test)]
 pub mod fake;
 pub mod github;
+pub mod joblog;
 
 pub use detail::*;
+pub use joblog::JobLog;
 
 use anyhow::bail;
 use serde::{Deserialize, Serialize};
@@ -316,8 +318,9 @@ pub trait Forge: Send + Sync {
     fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>, ForgeError>;
     /// The checks on the head commit, failing groups first.
     fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError>;
-    /// A job's log as plain text, its tail kept when it's long.
-    fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String, ForgeError>;
+    /// A finished job's log, its tail kept when it's long. A job that is
+    /// still running has none yet.
+    fn job_log(&self, pr: &ItemRef, job: u64) -> Result<JobLog, ForgeError>;
     /// The PR's changes as a unified diff, as GitHub has them when it
     /// answers. It names no commit: a head read before it pairs it with
     /// one, and only a head read after it that agrees confirms the pair.

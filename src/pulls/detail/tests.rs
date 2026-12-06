@@ -489,7 +489,7 @@ fn checks_open_a_jobs_steps_and_log_at_the_first_error() {
     d.done(&Done::Log {
         item: item(15111),
         job,
-        result: Ok(crate::forge::github::log_text(&raw.stdout)),
+        result: Ok(crate::forge::JobLog::parse(&raw.stdout)),
     });
     let shown = screen(&d, 100, 30);
     assert!(

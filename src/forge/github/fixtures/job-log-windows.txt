@@ -1,0 +1,338 @@
+﻿2026-12-04T19:41:14.0963781Z Current runner version: '2.338.2'
+2026-12-04T19:41:14.1268347Z ##[group]Runner Image Provisioner
+2026-12-04T19:41:14.1269247Z Hosted Compute Agent
+2026-12-04T19:41:14.1269828Z Version: 20261111.635
+2026-12-04T19:41:14.1270528Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-04T19:41:14.1271283Z Build Date: 2026-11-11T01:49:01Z
+2026-12-04T19:41:14.1271986Z Worker ID: {cd1401a1-998e-40b6-ab47-fca6910e5c18}
+2026-12-04T19:41:14.1272720Z Region: eastus
+2026-12-04T19:41:14.1273236Z Cloud: Azure
+2026-12-04T19:41:14.1273772Z ##[endgroup]
+2026-12-04T19:41:14.1275138Z ##[group]Operating System
+2026-12-04T19:41:14.1275788Z Microsoft Windows Server 2025
+2026-12-04T19:41:14.1276378Z 10.0.26100
+2026-12-04T19:41:14.1276854Z Datacenter
+2026-12-04T19:41:14.1277368Z ##[endgroup]
+2026-12-04T19:41:14.1277866Z ##[group]Runner Image
+2026-12-04T19:41:14.1278418Z Image: windows-2025-vs2026
+2026-12-04T19:41:14.1278984Z Version: 20261129.326.1
+2026-12-04T19:41:14.1280482Z Included Software: https://github.com/actions/runner-images/blob/win25-vs2026/20261129.326/images/windows/Windows2025-VS2026-Readme.md
+2026-12-04T19:41:14.1282092Z Image Release: https://github.com/actions/runner-images/releases/tag/win25-vs2026%2F20261129.326
+2026-12-04T19:41:14.1283048Z ##[endgroup]
+2026-12-04T19:41:14.1284162Z ##[group]GITHUB_TOKEN Permissions
+2026-12-04T19:41:14.1286551Z Contents: read
+2026-12-04T19:41:14.1287151Z Metadata: read
+2026-12-04T19:41:14.1287663Z ##[endgroup]
+2026-12-04T19:41:14.1289834Z Secret source: None
+2026-12-04T19:41:14.1290728Z Cache mode: write
+2026-12-04T19:41:14.1291397Z Prepare workflow directory
+2026-12-04T19:41:14.2840650Z Prepare all required actions
+2026-12-04T19:41:14.2894756Z Getting action download info
+2026-12-04T19:41:14.4481236Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-12-04T19:41:14.8546111Z Complete job name: integration-tests (windows-latest)
+2026-12-04T19:41:15.6311098Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-12-04T19:41:15.6312602Z with:
+2026-12-04T19:41:15.6313055Z   repository: cli/cli
+2026-12-04T19:41:15.6318572Z   token: ***
+2026-12-04T19:41:15.6319020Z   ssh-strict: true
+2026-12-04T19:41:15.6319460Z   ssh-user: git
+2026-12-04T19:41:15.6319901Z   persist-credentials: true
+2026-12-04T19:41:15.6320388Z   clean: true
+2026-12-04T19:41:15.6320824Z   sparse-checkout-cone-mode: true
+2026-12-04T19:41:15.6321352Z   fetch-depth: 1
+2026-12-04T19:41:15.6321775Z   fetch-tags: false
+2026-12-04T19:41:15.6322213Z   show-progress: true
+2026-12-04T19:41:15.6322651Z   lfs: false
+2026-12-04T19:41:15.6323045Z   submodules: false
+2026-12-04T19:41:15.6323464Z   set-safe-directory: true
+2026-12-04T19:41:15.6323946Z   allow-unsafe-pr-checkout: false
+2026-12-04T19:41:15.6324725Z env:
+2026-12-04T19:41:15.6328882Z   GH_TOKEN: ***
+2026-12-04T19:41:15.6329293Z ##[endgroup]
+2026-12-04T19:41:15.8526429Z Syncing repository: cli/cli
+2026-12-04T19:41:15.8528506Z ##[group]Getting Git version info
+2026-12-04T19:41:15.8529170Z Working directory is 'D:\a\cli\cli'
+2026-12-04T19:41:15.9514344Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-04T19:41:16.3205050Z git version 2.56.1.windows.1
+2026-12-04T19:41:16.3257654Z ##[endgroup]
+2026-12-04T19:41:16.3299761Z Temporarily overriding HOME='D:\a\_temp\03b2ef43-c289-4e66-9681-9835ed3c4083' before making global git config changes
+2026-12-04T19:41:16.3301605Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-04T19:41:16.3303412Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\cli\cli
+2026-12-04T19:41:16.4069676Z Deleting the contents of 'D:\a\cli\cli'
+2026-12-04T19:41:16.4074979Z ##[group]Determining repository object format
+2026-12-04T19:41:16.4076764Z ##[endgroup]
+2026-12-04T19:41:16.4078320Z ##[group]Initializing the repository
+2026-12-04T19:41:16.4086300Z [command]"C:\Program Files\Git\bin\git.exe" init D:\a\cli\cli
+2026-12-04T19:41:16.5099816Z Initialized empty Git repository in D:/a/cli/cli/.git/
+2026-12-04T19:41:16.5163693Z [command]"C:\Program Files\Git\bin\git.exe" remote add origin https://github.com/cli/cli
+2026-12-04T19:41:16.6115387Z ##[endgroup]
+2026-12-04T19:41:16.6117818Z ##[group]Disabling automatic garbage collection
+2026-12-04T19:41:16.6125804Z [command]"C:\Program Files\Git\bin\git.exe" config --local gc.auto 0
+2026-12-04T19:41:16.6521394Z ##[endgroup]
+2026-12-04T19:41:16.6523707Z ##[group]Setting up auth
+2026-12-04T19:41:16.6525330Z Removing SSH command configuration
+2026-12-04T19:41:16.6533742Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-04T19:41:16.6926048Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-04T19:41:18.6676153Z Removing HTTP extra header
+2026-12-04T19:41:18.6690755Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-04T19:41:18.7118193Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-04T19:41:19.3341552Z Removing includeIf entries pointing to credentials config files
+2026-12-04T19:41:19.3356122Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-04T19:41:19.3794413Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-04T19:41:19.9996519Z [command]"C:\Program Files\Git\bin\git.exe" config --file D:\a\_temp\git-credentials-e836c922-d5ed-444e-9712-2ff88c3cd270.config http.https://github.com/.extraheader "AUTHORIZATION: basic ***"
+2026-12-04T19:41:20.0466209Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:D:/a/cli/cli/.git.path D:\a\_temp\git-credentials-e836c922-d5ed-444e-9712-2ff88c3cd270.config
+2026-12-04T19:41:20.0910575Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:D:/a/cli/cli/.git/worktrees/*.path D:\a\_temp\git-credentials-e836c922-d5ed-444e-9712-2ff88c3cd270.config
+2026-12-04T19:41:20.1384384Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-e836c922-d5ed-444e-9712-2ff88c3cd270.config
+2026-12-04T19:41:20.1802377Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-e836c922-d5ed-444e-9712-2ff88c3cd270.config
+2026-12-04T19:41:20.2220425Z ##[endgroup]
+2026-12-04T19:41:20.2220882Z ##[group]Fetching the repository
+2026-12-04T19:41:20.2232120Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +181e00e700ce0becc1c08f04a0d68b2a39939b8b:refs/remotes/pull/15111/merge
+2026-12-04T19:41:22.0034661Z From https://github.com/cli/cli
+2026-12-04T19:41:22.0035542Z  * [new ref]         181e00e700ce0becc1c08f04a0d68b2a39939b8b -> pull/15111/merge
+2026-12-04T19:41:22.0095371Z ##[endgroup]
+2026-12-04T19:41:22.0096083Z ##[group]Determining the checkout info
+2026-12-04T19:41:22.0097393Z ##[endgroup]
+2026-12-04T19:41:22.0107961Z [command]"C:\Program Files\Git\bin\git.exe" sparse-checkout disable
+2026-12-04T19:41:22.0677031Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all extensions.worktreeConfig
+2026-12-04T19:41:22.1113557Z ##[group]Checking out the ref
+2026-12-04T19:41:22.1122487Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force refs/remotes/pull/15111/merge
+2026-12-04T19:41:22.7634894Z Note: switching to 'refs/remotes/pull/15111/merge'.
+2026-12-04T19:41:22.7640304Z 
+2026-12-04T19:41:22.7651594Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-04T19:41:22.7652543Z changes and commit them, and you can discard any commits you make in this
+2026-12-04T19:41:22.7653412Z state without impacting any branches by switching back to a branch.
+2026-12-04T19:41:22.7653927Z 
+2026-12-04T19:41:22.7654255Z If you want to create a new branch to retain commits you create, you may
+2026-12-04T19:41:22.7655575Z do so (now or later) by using -c with the switch command. Example:
+2026-12-04T19:41:22.7656074Z 
+2026-12-04T19:41:22.7656304Z   git switch -c <new-branch-name>
+2026-12-04T19:41:22.7656608Z 
+2026-12-04T19:41:22.7656784Z Or undo this operation with:
+2026-12-04T19:41:22.7657071Z 
+2026-12-04T19:41:22.7657206Z   git switch -
+2026-12-04T19:41:22.7657756Z 
+2026-12-04T19:41:22.7658095Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-04T19:41:22.7658664Z 
+2026-12-04T19:41:22.7659310Z HEAD is now at 181e00e Merge 0a4c026604c7ea2d24c447e246900b0c004b5757 into f24a94ffcb8c344ed5db0e4fb9a4d1fffd42c256
+2026-12-04T19:41:22.7769169Z ##[endgroup]
+2026-12-04T19:41:22.8305700Z [command]"C:\Program Files\Git\bin\git.exe" log -1 --format=%H
+2026-12-04T19:41:22.8694321Z 181e00e700ce0becc1c08f04a0d68b2a39939b8b
+2026-12-04T19:41:22.9448981Z Prepare all required actions
+2026-12-04T19:41:22.9449736Z Getting action download info
+2026-12-04T19:41:23.0342450Z Download action repository 'actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e' (SHA:b7ad1dad31e06c5925ef5d2fc7ad053ef454303e)
+2026-12-04T19:41:23.2645024Z Download action repository 'actions/cache@caa296126883cff596d87d8935842f9db880ef25' (SHA:caa296126883cff596d87d8935842f9db880ef25)
+2026-12-04T19:41:23.4377780Z ##[group]Run ./.github/actions/setup-go
+2026-12-04T19:41:23.4378060Z with:
+2026-12-04T19:41:23.4378246Z   cache-key-prefix: go
+2026-12-04T19:41:23.4378449Z env:
+2026-12-04T19:41:23.4381125Z   GH_TOKEN: ***
+2026-12-04T19:41:23.4381340Z ##[endgroup]
+2026-12-04T19:41:23.4443197Z ##[start-action display=Install Go;id=__self.__actions_setup-go]
+2026-12-04T19:41:23.4659959Z ##[group]Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+2026-12-04T19:41:23.4660346Z with:
+2026-12-04T19:41:23.4660543Z   go-version-file: go.mod
+2026-12-04T19:41:23.4660799Z   cache: false
+2026-12-04T19:41:23.4660978Z   check-latest: false
+2026-12-04T19:41:23.4663530Z   token: ***
+2026-12-04T19:41:23.4663719Z env:
+2026-12-04T19:41:23.4666161Z   GH_TOKEN: ***
+2026-12-04T19:41:23.4666343Z ##[endgroup]
+2026-12-04T19:41:23.6235154Z Setup go version spec 1.27.4
+2026-12-04T19:41:23.6391568Z Found in cache @ C:\hostedtoolcache\windows\go\1.27.4\x64
+2026-12-04T19:41:23.6396163Z Added go to the path
+2026-12-04T19:41:23.6400122Z Successfully set up Go version 1.27.4
+2026-12-04T19:41:25.2748960Z go version go1.27.4 windows/amd64
+2026-12-04T19:41:25.2749298Z 
+2026-12-04T19:41:25.2749718Z ##[group]go env
+2026-12-04T19:41:28.7403903Z set AR=ar
+2026-12-04T19:41:28.7404277Z set CC=gcc
+2026-12-04T19:41:28.7404580Z set CGO_CFLAGS=-O2 -g
+2026-12-04T19:41:28.7404925Z set CGO_CPPFLAGS=
+2026-12-04T19:41:28.7405237Z set CGO_CXXFLAGS=-O2 -g
+2026-12-04T19:41:28.7405541Z set CGO_ENABLED=1
+2026-12-04T19:41:28.7405816Z set CGO_FFLAGS=-O2 -g
+2026-12-04T19:41:28.7406169Z set CGO_LDFLAGS=-O2 -g
+2026-12-04T19:41:28.7406459Z set CXX=g++
+2026-12-04T19:41:28.7406697Z set GCCGO=gccgo
+2026-12-04T19:41:28.7406985Z set GO111MODULE=
+2026-12-04T19:41:28.7407252Z set GOAMD64=v1
+2026-12-04T19:41:28.7407541Z set GOARCH=amd64
+2026-12-04T19:41:28.7407816Z set GOAUTH=netrc
+2026-12-04T19:41:28.7408120Z set GOBIN=C:\Users\runneradmin\go\bin
+2026-12-04T19:41:28.7408650Z set GOCACHE=C:\Users\runneradmin\AppData\Local\go-build
+2026-12-04T19:41:28.7409135Z set GOCACHEPROG=
+2026-12-04T19:41:28.7409407Z set GODEBUG=
+2026-12-04T19:41:28.7409796Z set GOENV=C:\Users\runneradmin\AppData\Roaming\go\env
+2026-12-04T19:41:28.7410272Z set GOEXE=.exe
+2026-12-04T19:41:28.7410912Z set GOEXPERIMENT=
+2026-12-04T19:41:28.7411190Z set GOFIPS140=off
+2026-12-04T19:41:28.7411462Z set GOFLAGS=
+2026-12-04T19:41:28.7412675Z set GOGCCFLAGS=-m64 -pthread -Wl,--no-gc-sections -fmessage-length=0 -ffile-prefix-map=C:\Users\RUNNER~1\AppData\Local\Temp\go-build4139337407=/tmp/go-build -gno-record-gcc-switches
+2026-12-04T19:41:28.7413985Z set GOHOSTARCH=amd64
+2026-12-04T19:41:28.7414276Z set GOHOSTOS=windows
+2026-12-04T19:41:28.7414549Z set GOINSECURE=
+2026-12-04T19:41:28.7414821Z set GOMOD=D:\a\cli\cli\go.mod
+2026-12-04T19:41:28.7415241Z set GOMODCACHE=C:\Users\runneradmin\go\pkg\mod
+2026-12-04T19:41:28.7415670Z set GONOPROXY=
+2026-12-04T19:41:28.7415933Z set GONOSUMDB=
+2026-12-04T19:41:28.7416197Z set GOOS=windows
+2026-12-04T19:41:28.7416514Z set GOPACKAGESDRIVER=
+2026-12-04T19:41:28.7416883Z set GOPATH=C:\Users\runneradmin\go
+2026-12-04T19:41:28.7417309Z set GOPRIVATE=
+2026-12-04T19:41:28.7417679Z set GOPROXY=https://proxy.golang.org,direct
+2026-12-04T19:41:28.7418187Z set GOROOT=C:\hostedtoolcache\windows\go\1.27.4\x64
+2026-12-04T19:41:28.7418665Z set GOSUMDB=sum.golang.org
+2026-12-04T19:41:28.7419010Z set GOTELEMETRY=local
+2026-12-04T19:41:28.7419515Z set GOTELEMETRYDIR=C:\Users\runneradmin\AppData\Roaming\go\telemetry
+2026-12-04T19:41:28.7420090Z set GOTMPDIR=
+2026-12-04T19:41:28.7423077Z set GOTOOLCHAIN=local
+2026-12-04T19:41:28.7423750Z set GOTOOLDIR=C:\hostedtoolcache\windows\go\1.27.4\x64\pkg\tool\windows_amd64
+2026-12-04T19:41:28.7424383Z set GOVCS=
+2026-12-04T19:41:28.7424658Z set GOVERSION=go1.27.4
+2026-12-04T19:41:28.7424965Z set GOWORK=
+2026-12-04T19:41:28.7425256Z set PKG_CONFIG=pkg-config
+2026-12-04T19:41:28.7425500Z 
+2026-12-04T19:41:28.7425939Z ##[endgroup]
+2026-12-04T19:41:28.7545385Z ##[end-action id=__self.__actions_setup-go;outcome=success;conclusion=success;duration_ms=5310]
+2026-12-04T19:41:28.8597491Z ##[start-action display=Determine Go cache paths and key;id=__self.go-cache]
+2026-12-04T19:41:28.8766360Z ##[group]Run restore_prefix="${PREFIX}-${ImageOS}-$(go env GOVERSION)-"
+2026-12-04T19:41:28.8766938Z [36;1mrestore_prefix="${PREFIX}-${ImageOS}-$(go env GOVERSION)-"[0m
+2026-12-04T19:41:28.8767376Z [36;1mecho "modcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"[0m
+2026-12-04T19:41:28.8767779Z [36;1mecho "buildcache=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"[0m
+2026-12-04T19:41:28.8768210Z [36;1mecho "restore-prefix=${restore_prefix}" >> "$GITHUB_OUTPUT"[0m
+2026-12-04T19:41:28.8768632Z [36;1mecho "key=${restore_prefix}${GO_MOD_HASH}" >> "$GITHUB_OUTPUT"[0m
+2026-12-04T19:41:28.8792577Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-04T19:41:28.8792980Z env:
+2026-12-04T19:41:28.8795596Z   GH_TOKEN: ***
+2026-12-04T19:41:28.8795797Z   GOTOOLCHAIN: local
+2026-12-04T19:41:28.8796003Z   PREFIX: go-Windows-X64
+2026-12-04T19:41:28.8796344Z   GO_MOD_HASH: 21cb4ee400f33132d7b11a5ba5e1f25ee41b1005f413eb6b0e0e954bcf2743ee
+2026-12-04T19:41:28.8796738Z ##[endgroup]
+2026-12-04T19:41:29.2615729Z ##[end-action id=__self.go-cache;outcome=success;conclusion=success;duration_ms=401]
+2026-12-04T19:41:29.2620808Z ##[start-action display=Cache Go modules and build artifacts;id=__self.__actions_cache]
+2026-12-04T19:41:29.2627498Z ##[end-action id=__self.__actions_cache;outcome=skipped;conclusion=skipped;duration_ms=0]
+2026-12-04T19:41:29.2629911Z ##[start-action display=Restore Go modules and build artifacts;id=__self.__actions_cache_2]
+2026-12-04T19:41:29.2828975Z ##[group]Run actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+2026-12-04T19:41:29.2829334Z with:
+2026-12-04T19:41:29.2829671Z   path: C:\Users\runneradmin\go\pkg\mod
+C:\Users\runneradmin\AppData\Local\go-build
+
+2026-12-04T19:41:29.2830351Z   key: go-Windows-X64-win25-vs2026-go1.27.4-21cb4ee400f33132d7b11a5ba5e1f25ee41b1005f413eb6b0e0e954bcf2743ee
+2026-12-04T19:41:29.2831485Z   restore-keys: go-Windows-X64-win25-vs2026-go1.27.4-
+2026-12-04T19:41:29.2831796Z   enableCrossOsArchive: false
+2026-12-04T19:41:29.2832027Z   fail-on-cache-miss: false
+2026-12-04T19:41:29.2832447Z   lookup-only: false
+2026-12-04T19:41:29.2832628Z env:
+2026-12-04T19:41:29.2835238Z   GH_TOKEN: ***
+2026-12-04T19:41:29.2835429Z   GOTOOLCHAIN: local
+2026-12-04T19:41:29.2835624Z ##[endgroup]
+2026-12-04T19:41:29.7087795Z Cache hit for restore-key: go-Windows-X64-win25-vs2026-go1.27.4-ffb1814f23b92f08d309d7148fa03c65236c6343d1a53def8dd2d63cd19fda18
+2026-12-04T19:41:30.7690439Z Received 176160768 of 308904534 (57.0%), 166.7 MBs/sec
+2026-12-04T19:41:31.5860513Z Received 308904534 of 308904534 (100.0%), 161.4 MBs/sec
+2026-12-04T19:41:31.5867591Z Cache Size: ~295 MB (308904534 B)
+2026-12-04T19:41:31.5964023Z [command]"C:\Program Files\Git\usr\bin\tar.exe" -xf D:/a/_temp/e0b0a686-0d72-4368-874d-206badbae763/cache.tzst -P -C D:/a/cli/cli --force-local --use-compress-program "zstd -d"
+2026-12-04T19:42:19.5634903Z Cache restored successfully
+2026-12-04T19:42:19.5901683Z Cache restored from key: go-Windows-X64-win25-vs2026-go1.27.4-ffb1814f23b92f08d309d7148fa03c65236c6343d1a53def8dd2d63cd19fda18
+2026-12-04T19:42:19.6032618Z ##[end-action id=__self.__actions_cache_2;outcome=success;conclusion=success;duration_ms=50340]
+2026-12-04T19:42:19.6216351Z ##[group]Run make
+2026-12-04T19:42:19.6216680Z [36;1mmake[0m
+2026-12-04T19:42:20.3395616Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-04T19:42:20.3396114Z env:
+2026-12-04T19:42:20.3400483Z   GH_TOKEN: ***
+2026-12-04T19:42:20.3400755Z   GOTOOLCHAIN: local
+2026-12-04T19:42:20.3401030Z ##[endgroup]
+2026-12-04T19:42:20.7794150Z go build -o script/build.exe script/build.go
+2026-12-04T19:42:26.8718598Z go build -trimpath -ldflags "-X github.com/cli/cli/v2/internal/build.Date=2026-12-04 -X github.com/cli/cli/v2/internal/build.Version=181e00e " -o bin/gh.exe ./cmd/gh
+2026-12-04T19:42:26.9541587Z go: downloading github.com/cli/go-gh/v2 v2.17.0
+2026-12-04T19:42:27.7241037Z go: downloading charm.land/bubbles/v2 v2.2.1
+2026-12-04T19:42:27.7318829Z go: downloading charm.land/bubbletea/v2 v2.1.1
+2026-12-04T19:42:28.4584937Z go: downloading charm.land/lipgloss/v2 v2.1.0
+2026-12-04T19:42:28.6271390Z go: downloading github.com/itchyny/gojq v0.12.19
+2026-12-04T19:42:28.9304143Z go: downloading github.com/charmbracelet/x/ansi v0.11.9
+2026-12-04T19:42:28.9376345Z go: downloading github.com/mattn/go-runewidth v0.0.30
+2026-12-04T19:42:28.9495708Z go: downloading github.com/rivo/uniseg v0.4.7
+2026-12-04T19:42:29.0251459Z go: downloading github.com/sigstore/sigstore-go v1.4.0
+2026-12-04T19:42:29.1774445Z go: downloading github.com/gorilla/websocket v1.5.3
+2026-12-04T19:42:29.2980446Z go: downloading github.com/itchyny/timefmt-go v0.1.8
+2026-12-04T19:42:29.3552374Z go: downloading github.com/dustin/go-humanize v1.0.1
+2026-12-04T19:42:29.3744681Z go: downloading github.com/klauspost/compress v1.20.4
+2026-12-04T19:42:29.3749113Z go: downloading github.com/sigstore/protobuf-specs v0.5.2
+2026-12-04T19:42:29.3848483Z go: downloading github.com/theupdateframework/go-tuf/v2 v2.4.2
+2026-12-04T19:42:29.6422042Z go: downloading golang.org/x/mod v0.42.0
+2026-12-04T19:42:29.6427293Z go: downloading github.com/sigstore/sigstore v1.11.1
+2026-12-04T19:42:30.9206563Z go: downloading github.com/sigstore/rekor-tiles/v2 v2.4.0
+2026-12-04T19:42:31.4084684Z go: downloading google.golang.org/genproto/googleapis/api v0.0.0-20261012220534-4341edf3f941
+2026-12-04T19:42:31.4120008Z go: downloading github.com/go-openapi/runtime v0.33.3
+2026-12-04T19:42:31.4198675Z go: downloading github.com/sigstore/rekor v1.5.5
+2026-12-04T19:42:32.1307952Z go: downloading github.com/grpc-ecosystem/grpc-gateway/v2 v2.32.0
+2026-12-04T19:42:32.1326580Z go: downloading google.golang.org/genproto/googleapis/rpc v0.0.0-20261005182115-fad411399dd8
+2026-12-04T19:42:32.2079427Z go: downloading github.com/go-openapi/validate v1.0.0
+2026-12-04T19:42:33.3796436Z go: downloading github.com/go-openapi/analysis v1.0.0
+2026-12-04T19:42:33.7276924Z go: downloading github.com/go-openapi/jsonpointer v1.0.1
+2026-12-04T19:42:33.7471561Z go: downloading github.com/go-openapi/jsonreference v1.0.2
+2026-12-04T19:42:34.1267124Z go: downloading github.com/go-openapi/runtime/server-middleware v0.33.3
+2026-12-04T19:43:10.5336482Z ##[group]Run ./test/integration/attestation-cmd/run-all-tests.sh "windows-latest"
+2026-12-04T19:43:10.5337169Z [36;1m./test/integration/attestation-cmd/run-all-tests.sh "windows-latest"[0m
+2026-12-04T19:43:10.5354351Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-04T19:43:10.5354753Z env:
+2026-12-04T19:43:10.5357471Z   GH_TOKEN: ***
+2026-12-04T19:43:10.5357682Z   GOTOOLCHAIN: local
+2026-12-04T19:43:10.5357882Z ##[endgroup]
+2026-12-04T19:43:10.6734504Z Running all "gh attestation verify" tests
+2026-12-04T19:43:10.6739367Z Running D:/a/cli/cli/test/integration/attestation-cmd/verify/download-and-verify-package-attestation.sh...
+2026-12-04T19:43:18.6003066Z Testing with package sigstore-5.0.1.tgz and attestation sigstore-5.0.1.json
+2026-12-04T19:43:24.5580485Z Running D:/a/cli/cli/test/integration/attestation-cmd/verify/verify-oci-bundle.sh...
+2026-12-04T19:43:24.6358531Z Testing with OCI image ghcr.io/github/artifact-attestations-helm-charts/policy-controller:v0.10.0-github9 with the --bundle-from-oci flag
+2026-12-04T19:43:28.9565615Z Running D:/a/cli/cli/test/integration/attestation-cmd/verify/verify-sigstore-bundle-versions.sh...
+2026-12-04T19:43:29.2137709Z Testing with package sigstore-2.2.0.tgz and attestation sigstore-2.2.0.json
+2026-12-04T19:43:32.2889171Z Running D:/a/cli/cli/test/integration/attestation-cmd/verify/verify-with-custom-trusted-root.sh...
+2026-12-04T19:43:35.6925624Z Running D:/a/cli/cli/test/integration/attestation-cmd/verify/verify-with-internal-github-sigstore.sh...
+2026-12-04T19:43:35.7723771Z Testing with package D:/a/cli/cli/pkg/cmd/attestation/test/data/gh_2.60.1_windows_arm64.zip
+2026-12-04T19:43:41.8187259Z 
+2026-12-04T19:43:41.8188419Z Error: no attestations found
+2026-12-04T19:43:41.8279242Z Running all "gh attestation download" tests
+2026-12-04T19:43:41.8284232Z Running D:/a/cli/cli/test/integration/attestation-cmd/download/download.sh...
+2026-12-04T19:43:42.3288176Z Wrote attestations to file sha256-5ddb1d4d013a44c2e5df027867c0d4161383eb7c16e569a86384af52bfe09a65.jsonl.
+2026-12-04T19:43:42.3290027Z Any previous content has been overwritten
+2026-12-04T19:43:42.3290376Z 
+2026-12-04T19:43:42.3291110Z The trusted metadata is now available at sha256-5ddb1d4d013a44c2e5df027867c0d4161383eb7c16e569a86384af52bfe09a65.jsonl
+2026-12-04T19:43:42.3363014Z Running the test on Windows.
+2026-12-04T19:43:42.3363698Z Build the expected filename accordingly
+2026-12-04T19:43:42.4014246Z {"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","verificationMaterial":{"certificate":{"rawBytes":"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"},"tlogEntries":[{"logIndex":"143754646","logId":{"keyId":"wNI9atQGlz+VWfO6LRygH4QUfY/8W4RFwiT5i5WRgB0="},"kindVersion":{"kind":"dsse","version":"0.0.1"},"integratedTime":"1729876399","inclusionPromise":{"signedEntryTimestamp":"MEYCIQCTnaYRGJ+wjA5oGfZUwjhveJnXYEuPOGDeArPzQlZ9bAIhAP5NGMzzvFpgQ+xG47L06OkmNkMkwZitiAxBS4AB78VK"},"inclusionProof":{"logIndex":"21850384","rootHash":"y/leqZsBQ9lpYmjzKOu81YD9bk8ZlfOpYr+59eoqoEY=","treeSize":"21850385","hashes":["Pr5w8wdLYepRRIFWKjc7ZXErmrx4g0sqlkzdFmUqo7E=","uBzyfisHpy3/azQEJYUEX77Ww6WjvLZ2yTNkJK5m5AM=","Ff03SfbhH7RXNgKzZwIj+xz2stUHg/P23x2I8Gw2txk=","7y4Uq4lniQJ/daxysKjfP3Z+qemfuNA8is9FQxhNNkE=","xYCeA0lW/QN3D/KeaK/oE7T4n6nEB6m1jXcH1GwHhEc=","jXREvWcn9Z/O5zEn9T0gL7ts+qF45cGD1JIJ4zrS+N4=","NoljaxYVVQIRtWy82BiPo/glbNKgQ4WQHabitfklUSU=","PcP6pB05yCR2B1MLgwQy2aCRmvrGU7ItC8P1kUCJOAk=","DdDHEGTKP7FjWM77cNff6/LcTIhTsXB+i3kKCw/OI5I=","gf+9m552B3PnkWnO0o4KdVvjcT3WVHLrCbf1DoVYKFw="],"checkpoint":{"envelope":"rekor.sigstore.dev - 1193050959916656506\n21850385\ny/leqZsBQ9lpYmjzKOu81YD9bk8ZlfOpYr+59eoqoEY=\n\n— rekor.sigstore.dev wNI9ajBGAiEAvO2Um1kE/3gwzwy8WQPntq4MC6rZDzO3FaSFkU40lvICIQC5f2VduyNGWOb8C2dJD/pH0apbyx7CHmMw2DJlM4Z66w==\n"}},"canonicalizedBody":"eyJhcGlWZXJzaW9uIjoiMC4wLjEiLCJraW5kIjoiZHNzZSIsInNwZWMiOnsiZW52ZWxvcGVIYXNoIjp7ImFsZ29yaXRobSI6InNoYTI1NiIsInZhbHVlIjoiZDE4YjY1MWVmN2RmZTFiNjMzZDU5NDQ1NDI3OGQxMGNlODhlNDM3ZGU0ODJjNDI3MTVhZjE5YmNlM2E4YjhiMiJ9LCJwYXlsb2FkSGFzaCI6eyJhbGdvcml0aG0iOiJzaGEyNTYiLCJ2YWx1ZSI6ImY2N2IzN2RlMmVkYjY1OGY2ZjcxY2RhMDA1ZGE3ODJkY2U3ODBhMjljYTU1MzJmYjNjZGVkNWUyNTdhZDUwOTAifSwic2lnbmF0dXJlcyI6W3sic2lnbmF0dXJlIjoiTUVZQ0lRREZuaC9oZHZxVTNXdHhTakZNUStseDJkdXN6U3BzWmhIU012VUZLSEF0ZUFJaEFJc1JIQ2hQQTJEcFJXcFJoSGM1UzNLU3JJU0hKQ2FQYmxBZWVTOWFZZWVzIiwidmVyaWZpZXIiOiJMUzB0TFMxQ1JVZEpUaUJEUlZKVVNVWkpRMEZVUlMwdExTMHRDazFKU1VkcWVrTkRRbWhUWjBGM1NVSkJaMGxWWmtjMFVYaDNLMmswZW5WT1RFYzBibEJEYWxCNE9TdDFPRU5qZDBObldVbExiMXBKZW1vd1JVRjNUWGNLVG5wRlZrMUNUVWRCTVZWRlEyaE5UV015Ykc1ak0xSjJZMjFWZFZwSFZqSk5ValIzU0VGWlJGWlJVVVJGZUZaNllWZGtlbVJIT1hsYVV6RndZbTVTYkFwamJURnNXa2RzYUdSSFZYZElhR05PVFdwUmVFMUVTVEZOVkdONFRYcEZOVmRvWTA1TmFsRjRUVVJKTVUxVVkzbE5la1UxVjJwQlFVMUdhM2RGZDFsSUNrdHZXa2w2YWpCRFFWRlpTVXR2V2tsNmFqQkVRVkZqUkZGblFVVjNlamxxVURFd1R6QlNWWFZvTVhvelRVeFdPRE15UnpGS1JHcEtUSGR3UjFob2IwTUtia1ZXVG1KRWRGTTRTRGx5VGxGd2RGYzBRMDlwYVUxNlNubFJOM0ZyY0V0R1ZFUkdNRGxQV0V0RlJGZEdkRU5oZERaUFEwSlVUWGRuWjFWMlRVRTBSd3BCTVZWa1JIZEZRaTkzVVVWQmQwbElaMFJCVkVKblRsWklVMVZGUkVSQlMwSm5aM0pDWjBWR1FsRmpSRUY2UVdSQ1owNVdTRkUwUlVablVWVklPV1ZNQ2twU0syVldZVUZwZFc1MllVeDVWVTk1Y0ZGMFVVUTRkMGgzV1VSV1VqQnFRa0puZDBadlFWVXpPVkJ3ZWpGWmEwVmFZalZ4VG1wd1MwWlhhWGhwTkZrS1drUTRkMWRuV1VSV1VqQlNRVkZJTDBKR1FYZFViMXBOWVVoU01HTklUVFpNZVRsdVlWaFNiMlJYU1hWWk1qbDBUREpPYzJGVE9XcGlSMnQyVEcxa2NBcGtSMmd4V1drNU0ySXpTbkphYlhoMlpETk5kbHBIVm5kaVJ6azFZbGRXZFdSRE5UVmlWM2hCWTIxV2JXTjVPVzlhVjBaclkzazVNR051Vm5WaGVrRTFDa0puYjNKQ1owVkZRVmxQTDAxQlJVSkNRM1J2WkVoU2QyTjZiM1pNTTFKMllUSldkVXh0Um1wa1IyeDJZbTVOZFZveWJEQmhTRlpwWkZoT2JHTnRUbllLWW01U2JHSnVVWFZaTWpsMFRVSTRSME5wYzBkQlVWRkNaemM0ZDBGUlNVVkZXR1IyWTIxMGJXSkhPVE5ZTWxKd1l6TkNhR1JIVG05TlJGbEhRMmx6UndwQlVWRkNaemM0ZDBGUlRVVkxSMFY2VDBSR2FsbFVWbXRaZWxGNldsZEdhVmxVV1hwYVJFbDZUbFJhYVUxVVVUQk5iVkpvVFZSRk5VOUVXVEJaVkVVekNsbFhUWGRIUVZsTFMzZFpRa0pCUjBSMmVrRkNRa0ZSUzFKSFZuZGlSemsxWWxkV2RXUkVRVlpDWjI5eVFtZEZSVUZaVHk5TlFVVkdRa0ZrYW1KSGEzWUtXVEo0Y0UxQ05FZERhWE5IUVZGUlFtYzNPSGRCVVZsRlJVaEtiRnB1VFhaaFIxWm9Xa2hOZG1SSVNqRmliWE4zVDNkWlMwdDNXVUpDUVVkRWRucEJRZ3BEUVZGMFJFTjBiMlJJVW5kamVtOTJURE5TZG1FeVZuVk1iVVpxWkVkc2RtSnVUWFZhTW13d1lVaFdhV1JZVG14amJVNTJZbTVTYkdKdVVYVlpNamwwQ2sxR2QwZERhWE5IUVZGUlFtYzNPSGRCVVd0RlZHZDRUV0ZJVWpCalNFMDJUSGs1Ym1GWVVtOWtWMGwxV1RJNWRFd3lUbk5oVXpscVlrZHJka3h0WkhBS1pFZG9NVmxwT1ROaU0wcHlXbTE0ZG1RelRYWmFSMVozWWtjNU5XSlhWblZrUXpVMVlsZDRRV050Vm0xamVUbHZXbGRHYTJONU9UQmpibFoxWVhwQk5BcENaMjl5UW1kRlJVRlpUeTlOUVVWTFFrTnZUVXRIUlhwUFJFWnFXVlJXYTFsNlVYcGFWMFpwV1ZSWmVscEVTWHBPVkZwcFRWUlJNRTF0VW1oTlZFVTFDazlFV1RCWlZFVXpXVmROZDBoUldVdExkMWxDUWtGSFJIWjZRVUpEZDFGUVJFRXhibUZZVW05a1YwbDBZVWM1ZW1SSFZtdE5RMjlIUTJselIwRlJVVUlLWnpjNGQwRlJkMFZJUVhkaFlVaFNNR05JVFRaTWVUbHVZVmhTYjJSWFNYVlpNamwwVERKT2MyRlRPV3BpUjJ0M1QwRlpTMHQzV1VKQ1FVZEVkbnBCUWdwRVVWRnhSRU5vYUUxNlozaFpNa1V4V2tkTk1FMHlWbWhaYlVVeVRUSlJlVTE2VlRKWmFrVXdUa1JLYTFsVVJYaFBWR2N5VGtkRmVFNHlSbXBOUTBGSENrTnBjMGRCVVZGQ1p6YzRkMEZSTkVWRlozZFJZMjFXYldONU9XOWFWMFpyWTNrNU1HTnVWblZoZWtGYVFtZHZja0puUlVWQldVOHZUVUZGVUVKQmMwMEtRMVJKZUUxcVdYaE5la0V3VDFSQmJVSm5iM0pDWjBWRlFWbFBMMDFCUlZGQ1FtZE5SbTFvTUdSSVFucFBhVGgyV2pKc01HRklWbWxNYlU1MllsTTVhZ3BpUjJ0M1IwRlpTMHQzV1VKQ1FVZEVkbnBCUWtWUlVVdEVRV2N4VDFSamQwNUVZM2hOVkVKalFtZHZja0puUlVWQldVOHZUVUZGVTBKRk5FMVVSMmd3Q21SSVFucFBhVGgyV2pKc01HRklWbWxNYlU1MllsTTVhbUpIYTNaWk1uaHdUSGsxYm1GWVVtOWtWMGwyWkRJNWVXRXlXbk5pTTJSNlRESlNiR05IZUhZS1pWY3hiR0p1VVhWbFZ6RnpVVWhLYkZwdVRYWmhSMVpvV2toTmRtUklTakZpYlhOM1QwRlpTMHQzV1VKQ1FVZEVkbnBCUWtWM1VYRkVRMmhvVFhwbmVBcFpNa1V4V2tkTk1FMHlWbWhaYlVVeVRUSlJlVTE2VlRKWmFrVXdUa1JLYTFsVVJYaFBWR2N5VGtkRmVFNHlSbXBOUTBWSFEybHpSMEZSVVVKbk56aDNDa0ZTVVVWRmQzZFNaREk1ZVdFeVduTmlNMlJtV2tkc2VtTkhSakJaTW1kM1ZHZFpTMHQzV1VKQ1FVZEVkbnBCUWtaUlVrRkVSRFZ2WkVoU2QyTjZiM1lLVERKa2NHUkhhREZaYVRWcVlqSXdkbGt5ZUhCTU1rNXpZVk01YUZrelVuQmlNalY2VEROS01XSnVUWFpOVkVVeFRXcEplazU2WXpCT2VsbDJXVmhTTUFwYVZ6RjNaRWhOZGsxVVFWZENaMjl5UW1kRlJVRlpUeTlOUVVWWFFrRm5UVUp1UWpGWmJYaHdXWHBEUW1sbldVdExkMWxDUWtGSVYyVlJTVVZCWjFJNENrSkliMEZsUVVJeVFVNHdPVTFIY2tkNGVFVjVXWGhyWlVoS2JHNU9kMHRwVTJ3Mk5ETnFlWFF2TkdWTFkyOUJka3RsTms5QlFVRkNhM05UY2tVNGQwRUtRVUZSUkVGRlkzZFNVVWxvUVZCYWNUSm5lVGRQYkVScFdHRXZOMWN5WVZwemNUWkNTRGMwTjJrNFpGQTBLMWhZUlZJclZFUXlRbmhCYVVKbFJUSnhiZ3BPY3poRFN6SkVZbWhpTjFWRGNHSlFiRnA1WlRSWlpsWTNlRGxLYkhKT1JHMWlXRWsyVkVGTFFtZG5jV2hyYWs5UVVWRkVRWGRPY0VGRVFtMUJha1ZCQ25oVmJuSnFTRlptY3pWTkwxWkZiR3RaV1RkR1VtRllVMkZNVmpKSFYxSjZXRmd2WVV3eWVsaHdTRmxDYmxKV1JtMXdiV3BsWWtWT1ZUWlFiRmxJYlZNS1FXcEZRWGN2UzNGMU1uTnVaa0ZRVFRab1ZtbG1lRFJ0U1ZwSU5EQlBNRlkwZUhodmFrUmxNMEZMYmpoWU5VWkpXbU54ZGk5RE55OU5MMDU0Tkc0eWNncDVjbGRHQ2kwdExTMHRSVTVFSUVORlVsUkpSa2xEUVZSRkxTMHRMUzBLIn1dfX0="}],"timestampVerificationData":{}},"dsseEnvelope":{"payload":"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZ2hfMi42MC4xX3dpbmRvd3NfYXJtNjQuemlwIiwiZGlnZXN0Ijp7InNoYTI1NiI6IjVkZGIxZDRkMDEzYTQ0YzJlNWRmMDI3ODY3YzBkNDE2MTM4M2ViN2MxNmU1NjlhODYzODRhZjUyYmZlMDlhNjUifX1dLCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zbHNhLmRldi9wcm92ZW5hbmNlL3YxIiwicHJlZGljYXRlIjp7ImJ1aWxkRGVmaW5pdGlvbiI6eyJidWlsZFR5cGUiOiJodHRwczovL2FjdGlvbnMuZ2l0aHViLmlvL2J1aWxkdHlwZXMvd29ya2Zsb3cvdjEiLCJleHRlcm5hbFBhcmFtZXRlcnMiOnsid29ya2Zsb3ciOnsicmVmIjoicmVmcy9oZWFkcy90cnVuayIsInJlcG9zaXRvcnkiOiJodHRwczovL2dpdGh1Yi5jb20vY2xpL2NsaSIsInBhdGgiOiIuZ2l0aHViL3dvcmtmbG93cy9kZXBsb3ltZW50LnltbCJ9fSwiaW50ZXJuYWxQYXJhbWV0ZXJzIjp7ImdpdGh1YiI6eyJldmVudF9uYW1lIjoid29ya2Zsb3dfZGlzcGF0Y2giLCJyZXBvc2l0b3J5X2lkIjoiMjEyNjEzMDQ5IiwicmVwb3NpdG9yeV9vd25lcl9pZCI6IjU5NzA0NzExIiwicnVubmVyX2Vudmlyb25tZW50IjoiZ2l0aHViLWhvc3RlZCJ9fSwicmVzb2x2ZWREZXBlbmRlbmNpZXMiOlt7InVyaSI6ImdpdCtodHRwczovL2dpdGh1Yi5jb20vY2xpL2NsaUByZWZzL2hlYWRzL3RydW5rIiwiZGlnZXN0Ijp7ImdpdENvbW1pdCI6ImEzODFjYTVkYzQzZWFiYTYzZDIzNTZiMTQ0MmRhMTE5ODY0YTE3YWMifX1dfSwicnVuRGV0YWlscyI6eyJidWlsZGVyIjp7ImlkIjoiaHR0cHM6Ly9naXRodWIuY29tL2NsaS9jbGkvLmdpdGh1Yi93b3JrZmxvd3MvZGVwbG95bWVudC55bWxAcmVmcy9oZWFkcy90cnVuayJ9LCJtZXRhZGF0YSI6eyJpbnZvY2F0aW9uSWQiOiJodHRwczovL2dpdGh1Yi5jb20vY2xpL2NsaS9hY3Rpb25zL3J1bnMvMTE1MjIzNzc0NzYvYXR0ZW1wdHMvMSJ9fX19","payloadType":"application/vnd.in-toto+json","signatures":[{"sig":"MEYCIQDFnh/hdvqU3WtxSjFMQ+lx2duszSpsZhHSMvUFKHAteAIhAIsRHChPA2DpRWpRhHc5S3KSrISHJCaPblAeeS9aYees"}]}}
+2026-12-04T19:43:42.4468161Z Post job cleanup.
+2026-12-04T19:43:42.4472153Z ##[start-action display=Install Go;id=__e9cc1e1d-dabc-4c4a-832b-347c6f2c642c.__actions_setup-go]
+2026-12-04T19:43:42.4627468Z Post job cleanup.
+2026-12-04T19:43:42.6315672Z ##[end-action id=__e9cc1e1d-dabc-4c4a-832b-347c6f2c642c.__actions_setup-go;outcome=success;conclusion=success;duration_ms=184]
+2026-12-04T19:43:42.6572285Z Post job cleanup.
+2026-12-04T19:43:42.8621307Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-04T19:43:42.9042787Z git version 2.56.1.windows.1
+2026-12-04T19:43:42.9118568Z Temporarily overriding HOME='D:\a\_temp\74b41b2c-ba42-44c3-8896-45f3e8f6c839' before making global git config changes
+2026-12-04T19:43:42.9119707Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-04T19:43:42.9130251Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\cli\cli
+2026-12-04T19:43:42.9519276Z Removing SSH command configuration
+2026-12-04T19:43:42.9530514Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-04T19:43:43.0047988Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-04T19:43:43.6254447Z Removing HTTP extra header
+2026-12-04T19:43:43.6265164Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-04T19:43:43.6663106Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-04T19:43:44.2334673Z Removing includeIf entries pointing to credentials config files
+2026-12-04T19:43:44.2345843Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-04T19:43:44.2696430Z includeif.gitdir:D:/a/cli/cli/.git.path
+2026-12-04T19:43:44.2697725Z includeif.gitdir:D:/a/cli/cli/.git/worktrees/*.path
+2026-12-04T19:43:44.2698254Z includeif.gitdir:/github/workspace/.git.path
+2026-12-04T19:43:44.2698758Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-04T19:43:44.2740423Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:D:/a/cli/cli/.git.path
+2026-12-04T19:43:44.3087184Z D:\a\_temp\git-credentials-e836c922-d5ed-444e-9712-2ff88c3cd270.config
+2026-12-04T19:43:44.3136120Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:D:/a/cli/cli/.git.path D\:\\a\\_temp\\git\-credentials\-e836c922\-d5ed\-444e\-9712\-2ff88c3cd270\.config
+2026-12-04T19:43:44.3575094Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:D:/a/cli/cli/.git/worktrees/*.path
+2026-12-04T19:43:44.3924029Z D:\a\_temp\git-credentials-e836c922-d5ed-444e-9712-2ff88c3cd270.config
+2026-12-04T19:43:44.3969712Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:D:/a/cli/cli/.git/worktrees/*.path D\:\\a\\_temp\\git\-credentials\-e836c922\-d5ed\-444e\-9712\-2ff88c3cd270\.config
+2026-12-04T19:43:44.4368632Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-04T19:43:44.4718726Z /github/runner_temp/git-credentials-e836c922-d5ed-444e-9712-2ff88c3cd270.config
+2026-12-04T19:43:44.4762326Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-e836c922\-d5ed\-444e\-9712\-2ff88c3cd270\.config
+2026-12-04T19:43:44.5149268Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-04T19:43:44.5504109Z /github/runner_temp/git-credentials-e836c922-d5ed-444e-9712-2ff88c3cd270.config
+2026-12-04T19:43:44.5560608Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-e836c922\-d5ed\-444e\-9712\-2ff88c3cd270\.config
+2026-12-04T19:43:44.5977595Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-04T19:43:45.1696064Z Removing credentials config 'D:\a\_temp\git-credentials-e836c922-d5ed-444e-9712-2ff88c3cd270.config'
+2026-12-04T19:43:45.1895997Z Cleaning up orphan processes

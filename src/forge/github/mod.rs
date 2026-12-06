@@ -3,15 +3,13 @@
 mod detail;
 pub mod gh;
 
-#[cfg(test)]
-pub use detail::log as log_text;
 mod parse;
 mod query;
 mod review;
 
 use super::{
     Action, Anchor, Blob, CheckGroup, CloseReason, Depth, Detail, Forge, ForgeError, ItemRef,
-    ItemState, Kind, Listing, MergeMethod, PrHead, RepoId, Rows, Scope, Thread,
+    ItemState, JobLog, Kind, Listing, MergeMethod, PrHead, RepoId, Rows, Scope, Thread,
 };
 use gh::Gh;
 use serde_json::{Value, json};
@@ -83,11 +81,11 @@ impl Forge for GitHub {
     }
 
     /// The log holds terminal escapes, which gh refuses to print without
-    /// `--allow-escape-sequences`; `detail::log` strips them.
-    fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String, ForgeError> {
+    /// `--allow-escape-sequences`; `JobLog::parse` strips them.
+    fn job_log(&self, pr: &ItemRef, job: u64) -> Result<JobLog, ForgeError> {
         let path = format!("repos/{}/actions/jobs/{job}/logs", pr.repo);
         let raw = self.gh.text(&["api", "--allow-escape-sequences", &path])?;
-        Ok(detail::log(raw.as_bytes()))
+        Ok(JobLog::parse(raw.as_bytes()))
     }
 
     fn diff(&self, pr: &ItemRef) -> Result<String, ForgeError> {
@@ -319,8 +317,9 @@ fn request(
 }
 
 /// cli/cli#15111's page, review threads and checks, and a failed job's
-/// log, as GitHub answered them when they were recorded for the tests and
-/// parsed as a live answer is: the design preview's bundled sample.
+/// raw log, as GitHub answered them when they were recorded for the tests,
+/// the first three parsed as a live answer is: the design preview's bundled
+/// sample.
 pub fn sample() -> anyhow::Result<(Detail, Vec<Thread>, Vec<CheckGroup>, String)> {
     let data = |text: &str| -> anyhow::Result<Value> {
         Ok(serde_json::from_str::<Value>(text)?["data"].take())
@@ -334,7 +333,7 @@ pub fn sample() -> anyhow::Result<(Detail, Vec<Thread>, Vec<CheckGroup>, String)
         )?,
         detail::threads(&data(include_str!("fixtures/threads.json"))?)?,
         detail::checks(&data(include_str!("fixtures/checks.json"))?)?,
-        detail::log(include_bytes!("fixtures/job-log.txt")),
+        include_str!("fixtures/job-log.txt").to_owned(),
     ))
 }
 
@@ -813,20 +812,14 @@ mod tests {
     }
 
     #[test]
-    fn a_job_log_is_plain_text_without_timestamps_or_escapes() {
+    fn a_job_log_is_read_with_escapes_allowed_and_parsed() {
         let raw = Replay::file("job-log.txt");
-        let text = super::detail::log(&raw.stdout);
-        assert!(
-            text.starts_with("Current runner version"),
-            "{}",
-            &text[..80]
-        );
-        assert!(!text.contains('\x1b'));
-        assert!(!text.contains("2026-12-04T19:41"));
-        assert!(text.lines().any(|l| l.starts_with("##[error]")));
+        let parsed = JobLog::parse(&raw.stdout);
         let (github, replay) = replay(raw);
         let log = github.job_log(&cli_item(15111), 145313631391).unwrap();
-        assert_eq!(log, text);
+        assert_eq!(log, parsed);
+        assert_eq!(log.lines[0].text, "Current runner version: '2.338.2'");
+        assert!(log.lines.iter().all(|l| !l.text.contains('\x1b')));
         assert_eq!(
             replay.args.lock().unwrap()[0],
             [
@@ -839,11 +832,11 @@ mod tests {
 
     #[test]
     fn a_long_log_keeps_its_tail() {
-        let raw: String = (0..5000).map(|i| format!("line {i}\n")).collect();
-        let text = super::detail::log(raw.as_bytes());
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[0], "… 2000 earlier lines not shown");
-        assert_eq!(lines.last(), Some(&"line 4999"));
+        let raw: String = (0..25_000).map(|i| format!("line {i}\n")).collect();
+        let log = JobLog::parse(raw.as_bytes());
+        assert_eq!(log.dropped, 5_000);
+        assert_eq!(log.lines[0].text, "line 5000");
+        assert_eq!(log.lines.last().unwrap().text, "line 24999");
     }
 
     /// What each action sends: `gh` arguments, and the JSON on stdin.

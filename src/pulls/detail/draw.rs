@@ -926,7 +926,7 @@ fn draw_log(view: &LogView, frame: &mut Frame, area: Rect) {
         Layout::vertical([Constraint::Length(head.len() as u16), Constraint::Fill(1)]).areas(area);
     frame.render_widget(Paragraph::new(head), top);
     let lines: Vec<Line> = match (&view.log.value, &view.log.error) {
-        (Some(text), _) => log_lines(text, width),
+        (Some(text), _) => log_lines(&text.text(), width),
         (None, Some(err)) => vec![Line::from(vec![Span::raw(INDENT), dim(err.to_string())])],
         (None, None) => vec![Line::from(vec![Span::raw(INDENT), dim("Loading the log…")])],
     };
