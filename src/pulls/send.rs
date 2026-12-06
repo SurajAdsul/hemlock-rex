@@ -454,7 +454,8 @@ mod tests {
                     commit: "c0ffee".into(),
                     jobs: vec![job(2, Outcome::Passed), job(3, Outcome::Failed)],
                 },
-            ],
+            ]
+            .into(),
             logs: [(
                 3,
                 "running tests\nerror: test_parse_rows failed\n##[error]exit 1\n".to_owned(),

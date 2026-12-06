@@ -1115,7 +1115,7 @@ impl App {
             if let PartData::Detail(detail) = &data {
                 self.prefetch_patch(item, detail);
             }
-            self.pages.remember(item, jiff::Timestamp::now(), data);
+            self.pages.remember(item, crate::clock::now(), data);
         }
         self.read_ahead_next();
         current
@@ -1226,7 +1226,7 @@ impl App {
     /// for it, replacing any item already waiting.
     fn read_ahead(&mut self, item: ItemRef, kind: Kind) {
         let jobs = crate::pulls::detail::page_jobs(&item, Some(kind == Kind::Prs));
-        let now = jiff::Timestamp::now();
+        let now = crate::clock::now();
         let fresh = jobs
             .iter()
             .filter_map(Job::page)
@@ -1415,6 +1415,8 @@ pub fn open_browser(url: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    mod budget;
+
     use super::*;
     use crate::forge::fake::Fake;
     use crate::forge::github::GitHub;
@@ -1828,11 +1830,10 @@ mod tests {
             }
         };
         let fake = Arc::new(Fake {
-            runs: [
+            runs: std::sync::Mutex::new(HashMap::from([
                 (5, run(crate::forge::Outcome::Failed)),
                 (6, run(crate::forge::Outcome::Running)),
-            ]
-            .into(),
+            ])),
             ..Fake::default()
         });
         fetch(&fake, 5).unwrap();

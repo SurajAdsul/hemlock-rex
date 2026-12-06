@@ -481,8 +481,8 @@ fn record_asks_for_the_failed_jobs_steps_and_a_few_more() {
         .collect();
     assert_eq!(failed.len(), 2, "govulncheck and job 7");
     let fake = Fake {
-        checks,
-        runs: bundled.runs.clone().into_iter().collect(),
+        checks: checks.into(),
+        runs: std::sync::Mutex::new(bundled.runs.clone().into_iter().collect()),
         ..recordable(&bundled)
     };
     let recorded = Snapshot::record(&fake, &bundled.repo).unwrap();

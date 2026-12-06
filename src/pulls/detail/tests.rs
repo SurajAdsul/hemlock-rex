@@ -8,14 +8,9 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use std::sync::Arc;
 
-thread_local! {
-    /// The time a test's Detail takes as now, when it sets one.
-    pub static CLOCK: Cell<Option<jiff::Timestamp>> = const { Cell::new(None) };
-}
-
 /// Sets the time this test's Detail takes as now.
 fn clock(at: jiff::Timestamp) {
-    CLOCK.with(|c| c.set(Some(at)));
+    crate::clock::set(at);
 }
 
 fn cli() -> RepoId {
@@ -884,7 +879,7 @@ fn wakes_in(effects: &[Effect]) -> Option<Duration> {
 
 /// Moves this test's clock on by `secs`.
 fn later(secs: i64) {
-    CLOCK.with(|c| c.set(c.get().map(|t| t + jiff::SignedDuration::from_secs(secs))));
+    crate::clock::advance(jiff::SignedDuration::from_secs(secs));
 }
 
 #[test]

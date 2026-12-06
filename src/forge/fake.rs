@@ -12,6 +12,8 @@ pub struct Fake {
     pub detail: Option<Detail>,
     /// The PR's diff and head as GitHub has them.
     pub patch: Option<PrPatch>,
+    /// Each PR's own diff and head, by number, in place of `patch`.
+    pub patches: HashMap<u64, PrPatch>,
     /// What `head` answers first, one per call, as if the PR was pushed to
     /// meanwhile; then `patch`'s head.
     pub heads: Mutex<VecDeque<PrHead>>,
@@ -22,11 +24,13 @@ pub struct Fake {
     /// Blob texts by the ids a patch names.
     pub blobs: HashMap<String, String>,
     pub threads: Vec<Thread>,
-    pub checks: Vec<CheckGroup>,
+    /// What `checks` answers; a test changes it as a run moves on.
+    pub checks: Mutex<Vec<CheckGroup>>,
     /// Raw job logs by job id.
     pub logs: HashMap<u64, String>,
-    /// Jobs' states and steps by job id, each tagged with its id.
-    pub runs: HashMap<u64, JobRun>,
+    /// Jobs' states and steps by job id; a test changes them as a job
+    /// moves on.
+    pub runs: Mutex<HashMap<u64, JobRun>>,
     /// Each job asked for with `job_run`, and the tag it was asked with.
     pub runs_asked: Mutex<Vec<(u64, Option<String>)>>,
     pub posted: Mutex<Vec<(ItemRef, Anchor, String)>>,
@@ -57,6 +61,10 @@ pub struct Fake {
 }
 
 impl Fake {
+    fn patch(&self, item: &ItemRef) -> Option<&PrPatch> {
+        self.patches.get(&item.number).or(self.patch.as_ref())
+    }
+
     fn ask(&self, what: &str, item: &ItemRef) {
         let asked = format!("{what} #{}", item.number);
         self.asked.lock().unwrap().push(asked);
@@ -100,7 +108,7 @@ impl Forge for Fake {
 
     fn checks(&self, item: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError> {
         self.ask("checks", item);
-        Ok(self.checks.clone())
+        Ok(self.checks.lock().unwrap().clone())
     }
 
     fn job_log(&self, _: &ItemRef, job: u64) -> Result<JobLog, ForgeError> {
@@ -109,37 +117,40 @@ impl Forge for Fake {
             .map_or_else(|| none("log"), |raw| Ok(JobLog::parse(raw.as_bytes())))
     }
 
-    /// Answers `Unchanged` when asked with the tag `<job>`: a fake job
-    /// never changes.
+    /// Tags each answer by the job's id and state, and answers
+    /// `Unchanged` when asked with the tag of the job as it is now, as
+    /// GitHub's `ETag` does.
     fn job_run(&self, _: &ItemRef, job: u64, etag: Option<&str>) -> Result<JobAnswer, ForgeError> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
         self.runs_asked
             .lock()
             .unwrap()
             .push((job, etag.map(str::to_owned)));
-        if etag == Some(job.to_string().as_str()) {
+        let runs = self.runs.lock().unwrap();
+        let Some(run) = runs.get(&job) else {
+            return none("job");
+        };
+        let mut hasher = DefaultHasher::new();
+        format!("{run:?}").hash(&mut hasher);
+        let tag = format!("{job}-{:x}", hasher.finish());
+        if etag == Some(tag.as_str()) {
             return Ok(JobAnswer::Unchanged);
         }
-        self.runs.get(&job).map_or_else(
-            || none("job"),
-            |run| {
-                Ok(JobAnswer::Changed {
-                    run: run.clone(),
-                    etag: Some(job.to_string()),
-                })
-            },
-        )
+        Ok(JobAnswer::Changed {
+            run: run.clone(),
+            etag: Some(tag),
+        })
     }
 
-    fn diff(&self, _: &ItemRef) -> Result<String, ForgeError> {
+    fn diff(&self, item: &ItemRef) -> Result<String, ForgeError> {
         self.calls.lock().unwrap().push("diff");
         drop(self.diff_gate.lock());
         assert!(!self.diff_crash, "the fake forge crashed");
-        self.patch
-            .as_ref()
+        self.patch(item)
             .map_or_else(|| none("patch"), |p| Ok(p.diff.clone()))
     }
 
-    fn head(&self, _: &ItemRef) -> Result<PrHead, ForgeError> {
+    fn head(&self, item: &ItemRef) -> Result<PrHead, ForgeError> {
         self.calls.lock().unwrap().push("head");
         drop(self.gate.lock());
         assert!(!self.head_crash, "the fake forge crashed");
@@ -149,8 +160,7 @@ impl Forge for Fake {
         if self.heads_then_fail {
             return Err(ForgeError::Network("offline".into()));
         }
-        self.patch
-            .as_ref()
+        self.patch(item)
             .map_or_else(|| none("patch"), |p| Ok(p.head.clone()))
     }
 

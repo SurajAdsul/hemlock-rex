@@ -6,6 +6,8 @@ mod detail;
 pub mod fake;
 pub mod github;
 pub mod joblog;
+#[cfg(test)]
+pub mod meter;
 pub mod record;
 
 pub use detail::*;

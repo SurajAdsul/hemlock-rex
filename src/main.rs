@@ -1,5 +1,6 @@
 mod agent;
 mod clipboard;
+mod clock;
 mod config;
 mod dev;
 mod diff;

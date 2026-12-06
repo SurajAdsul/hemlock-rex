@@ -5,6 +5,7 @@ mod draw;
 mod job;
 mod poll;
 
+use crate::clock::now;
 use crate::forge::{
     self, Action, CheckGroup, CheckJob, Ci, CloseReason, DetailKind, EventKind, ForgeError,
     IssueRow, IssueState, ItemRef, MergeMethod, PrRow, PrState, RepoId, ReviewState, Thread,
@@ -122,15 +123,6 @@ pub fn page_jobs(item: &ItemRef, pr: Option<bool>) -> Vec<Job> {
 /// and the Checks tab shows ([`Poll`] says how it grows), and the wait
 /// before a log that failed to load is asked for again.
 const POLL: Duration = poll::FIRST;
-
-/// The time now; a test sets its own.
-fn now() -> jiff::Timestamp {
-    #[cfg(test)]
-    if let Some(at) = tests::CLOCK.with(Cell::get) {
-        return at;
-    }
-    jiff::Timestamp::now()
-}
 
 /// What the keys do right now: browse, or answer a prompt.
 #[derive(Debug)]
