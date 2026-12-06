@@ -12,6 +12,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use unicode_width::UnicodeWidthChar;
@@ -100,8 +101,8 @@ pub struct JobView {
 const WHOLE_LOG: u32 = 0;
 
 impl JobView {
-    /// The job's steps paint at once from the checks; `needs_log` says
-    /// whether its log should be fetched.
+    /// The job's steps paint at once from the checks; `wants_log` says
+    /// whether its log is to be fetched.
     pub fn new(group: &CheckGroup, job: CheckJob) -> JobView {
         let log = if group.run.is_none() || job.id.is_none() {
             LogState::Outside
@@ -146,22 +147,23 @@ impl JobView {
         self.wants_log()
     }
 
+    /// Whether the job is still running or queued, so it has no log yet.
     pub fn running(&self) -> bool {
         matches!(self.log, LogState::Waiting)
     }
 
     /// GitHub's steps, or one standing for the whole log when it gave none.
-    fn steps(&self) -> Vec<Step> {
+    fn steps(&self) -> Cow<'_, [Step]> {
         if !self.job.steps.is_empty() {
-            return self.job.steps.clone();
+            return Cow::Borrowed(&self.job.steps);
         }
-        vec![Step {
+        Cow::Owned(vec![Step {
             number: WHOLE_LOG,
             name: "Log".to_owned(),
             outcome: self.job.outcome,
             started: self.job.started,
             finished: self.job.finished,
-        }]
+        }])
     }
 
     /// Opens the failed steps (or the cancelled ones), else the running
@@ -228,7 +230,7 @@ impl JobView {
                 return;
             }
         };
-        let steps = self.steps();
+        let steps = self.steps().into_owned();
         let split = log.split(&steps);
         let mut first = None;
         for (step, part) in steps.iter().zip(&split) {

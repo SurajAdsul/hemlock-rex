@@ -664,7 +664,7 @@ impl Detail {
 
     /// Fresh checks: the list keeps its cursor on the same check, an open
     /// job takes its new state (and its log once it's done), and while one
-    /// runs they're asked for again.
+    /// runs they're asked for again, after a failed ask too.
     fn checks_came(&mut self, result: &Result<Vec<CheckGroup>, ForgeError>) -> Vec<Effect> {
         let picked = self.picked_check();
         self.checks.finish(result);
@@ -685,7 +685,7 @@ impl Detail {
                 effects.push(self.fetch_log(id));
             }
         }
-        if result.is_ok() && self.checks_running() {
+        if self.checks_running() {
             effects.push(Effect::WakeIn(POLL));
         }
         effects
