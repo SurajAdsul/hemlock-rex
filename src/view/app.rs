@@ -11,7 +11,7 @@ use crate::forge::{
     Thread,
 };
 use crate::paths::Dirs;
-use crate::pulls::cache::{self, Part, PartData, Saved};
+use crate::pulls::cache::{self, Epoch, Part, PartData, Saved};
 use crate::pulls::send::{PrContext, PrFacts, SendAction};
 use crate::rex::ids::BlockId;
 use anyhow::Result;
@@ -24,7 +24,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Stylize};
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -79,9 +79,13 @@ pub enum Effect {
     Replace(Box<dyn Screen>),
     Pop,
     Quit,
-    /// Calls the top screen's `wake` after this long. A later `WakeIn`
-    /// replaces it, and a screen pushed or popped drops it.
+    /// Calls this screen's `wake` after this long, or once it's back on
+    /// top if another screen covers it then. A later `WakeIn` from the same
+    /// screen replaces it.
     WakeIn(Duration),
+    /// Asks for the item's current page: fetches of it already running are
+    /// stale, and the page jobs that follow don't join them.
+    Renew(ItemRef),
 }
 
 impl std::fmt::Debug for Effect {
@@ -98,6 +102,7 @@ impl std::fmt::Debug for Effect {
             Effect::Pop => f.write_str("Pop"),
             Effect::Quit => f.write_str("Quit"),
             Effect::WakeIn(after) => write!(f, "WakeIn({after:?})"),
+            Effect::Renew(item) => write!(f, "Renew({item})"),
         }
     }
 }
@@ -111,12 +116,13 @@ pub enum Job {
         kind: Kind,
     },
     /// The saved copy at once, if there is one, then a fresh one. Asking
-    /// again while one runs joins it.
+    /// again while one runs joins it, unless `Effect::Renew` came between.
     Detail(ItemRef),
     Threads(ItemRef),
     Checks(ItemRef),
     /// A page's parts fetched into the cache, so opening it paints at once.
-    /// One item at a time, and none while the copy in memory is fresh.
+    /// One item at a time, and none while the copy in memory is fresh. One
+    /// still running after `READ_AHEAD_GIVE_UP` no longer holds up the next.
     ReadAhead {
         item: ItemRef,
         kind: Kind,
@@ -145,6 +151,50 @@ impl Job {
             Job::Threads(item) => Some((item, Part::Threads)),
             Job::Checks(item) => Some((item, Part::Checks)),
             _ => None,
+        }
+    }
+
+    /// What the job reports when it couldn't run to the end, so whatever
+    /// waits on it (a page, an action, the read-ahead) stops waiting.
+    fn failed(self, err: ForgeError) -> Done {
+        match self {
+            Job::List { scope, state, kind } => Done::Listing {
+                scope,
+                state,
+                kind,
+                provisional: false,
+                result: Err(err),
+            },
+            Job::Detail(item) => Done::Detail {
+                item,
+                result: Err(err),
+            },
+            Job::Threads(item) => Done::Threads {
+                item,
+                result: Err(err),
+            },
+            Job::Checks(item) => Done::Checks {
+                item,
+                result: Err(err),
+            },
+            Job::Log { item, job } => Done::Log {
+                item,
+                job,
+                result: Err(err),
+            },
+            Job::Act { item, action } => Done::Acted {
+                item,
+                action,
+                result: Err(err),
+            },
+            Job::SendContext { pr, action } => Done::SendContext {
+                item: pr.item,
+                action,
+                result: Err(err),
+            },
+            Job::Diff(_) | Job::ReadAhead { .. } => {
+                unreachable!("App::start runs diff jobs and read-aheads apart")
+            }
         }
     }
 }
@@ -276,30 +326,56 @@ pub struct Env {
 enum Msg {
     Input(Event),
     Done(Box<Done>),
+    /// A page part's fetch, started in the item's `epoch`.
+    Page {
+        epoch: Epoch,
+        done: Box<Done>,
+    },
     Control(Incoming),
 }
 
+/// A screen on the stack, and when it asked to be woken.
+struct Slot {
+    screen: Box<dyn Screen>,
+    wake: Option<Instant>,
+}
+
+impl Slot {
+    fn new(screen: Box<dyn Screen>) -> Slot {
+        Slot { screen, wake: None }
+    }
+}
+
 struct App {
-    stack: Vec<Box<dyn Screen>>,
+    stack: Vec<Slot>,
     message: Option<Message>,
     tx: Sender<Msg>,
     env: Env,
     /// Pages' parts as last fetched, this run's and earlier runs'.
     pages: cache::Pages,
-    /// Page parts being fetched; asking for one again joins the fetch.
-    fetching: HashSet<(ItemRef, Part)>,
+    /// Page parts being fetched, and the epoch each fetch started in.
+    /// Asking for one again in the same epoch joins the fetch.
+    fetching: HashMap<(ItemRef, Part), Epoch>,
     ahead: ReadAhead,
-    /// When to call the top screen's `wake`.
-    wake: Option<Instant>,
 }
 
 /// Read-ahead runs one item at a time, so resting on row after row costs
 /// one fetch at once, and the latest rest is the one read next.
 #[derive(Default)]
 struct ReadAhead {
-    running: Option<ItemRef>,
+    /// The item being read, and since when.
+    running: Option<(ItemRef, Instant)>,
     next: Option<(ItemRef, Kind)>,
 }
+
+/// gh has no timeout of its own, so a call can hang on a stalled network.
+/// A read-ahead running this long no longer holds up the next one; a
+/// page's fetch takes a second or two, so one this slow isn't coming soon.
+/// The hung thread is left to finish or not; what it brings is still kept.
+const READ_AHEAD_GIVE_UP: Duration = Duration::from_secs(15);
+
+/// Fetch threads' name, so their panics are theirs to report.
+const JOB_THREAD: &str = "hl-job";
 
 /// A copy in memory younger than this isn't read ahead again. Opening a
 /// page refreshes it anyway, so this only bounds how old the instant paint
@@ -343,6 +419,7 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
         app.say(format!("no control socket: {err:#}"));
     }
     let mut terminal = ratatui::try_init()?;
+    leave_job_panics_to_their_job();
     // The kitty keyboard protocol, where the terminal has it, tells
     // ctrl+enter (ask) and shift+enter from enter.
     let enhanced = ratatui::crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false)
@@ -383,14 +460,13 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
 impl App {
     fn new(screen: Box<dyn Screen>, env: Env, tx: Sender<Msg>) -> App {
         App {
-            stack: vec![screen],
+            stack: vec![Slot::new(screen)],
             message: None,
             tx,
             pages: cache::Pages::new(&env.dirs.cache),
             env,
-            fetching: HashSet::new(),
+            fetching: HashMap::new(),
             ahead: ReadAhead::default(),
-            wake: None,
         }
     }
 
@@ -405,7 +481,8 @@ impl App {
                 self.message = None;
             }
             terminal.draw(|frame| self.draw(frame, now))?;
-            let wait = self.wake.map_or(TICK, |at| {
+            let wake = self.stack.last().and_then(|top| top.wake);
+            let wait = wake.map_or(TICK, |at| {
                 at.saturating_duration_since(Instant::now()).min(TICK)
             });
             let mut next = rx.recv_timeout(wait).ok();
@@ -416,48 +493,88 @@ impl App {
                 }
                 next = rx.try_recv().ok();
             }
-            if self.wake.is_some_and(|at| at <= Instant::now()) {
-                self.wake = None;
-                let woken = self.stack.last_mut().map(|top| top.wake());
-                if !self.run_effects(woken.unwrap_or_default())? {
-                    return Ok(());
-                }
+            let woken = self.wake_due(Instant::now());
+            if !self.run_effects(woken)? {
+                return Ok(());
             }
-            let polled: Vec<Effect> = self.stack.iter_mut().flat_map(|s| s.poll()).collect();
+            let polled = (0..self.stack.len())
+                .flat_map(|depth| self.call(depth, |screen| screen.poll()))
+                .collect();
             if !self.run_effects(polled)? {
                 return Ok(());
             }
         }
     }
 
+    /// Calls the screen at `depth` and keeps any wake it asks for on its
+    /// own slot, so a screen under the top can't take the top's wake, and
+    /// its own waits until it's on top again.
+    fn call(
+        &mut self,
+        depth: usize,
+        f: impl FnOnce(&mut dyn Screen) -> Vec<Effect>,
+    ) -> Vec<Effect> {
+        let Some(slot) = self.stack.get_mut(depth) else {
+            return Vec::new();
+        };
+        let mut effects = f(slot.screen.as_mut());
+        effects.retain(|effect| match effect {
+            Effect::WakeIn(after) => {
+                slot.wake = Some(Instant::now() + *after);
+                false
+            }
+            _ => true,
+        });
+        effects
+    }
+
+    fn call_top(&mut self, f: impl FnOnce(&mut dyn Screen) -> Vec<Effect>) -> Vec<Effect> {
+        match self.stack.len().checked_sub(1) {
+            Some(top) => self.call(top, f),
+            None => Vec::new(),
+        }
+    }
+
+    /// Wakes the top screen if the time it asked for has come by `now`.
+    fn wake_due(&mut self, now: Instant) -> Vec<Effect> {
+        let Some(top) = self.stack.last_mut() else {
+            return Vec::new();
+        };
+        if !top.wake.is_some_and(|at| at <= now) {
+            return Vec::new();
+        }
+        top.wake = None;
+        self.call_top(|screen| screen.wake())
+    }
+
     fn handle(&mut self, msg: Msg) -> Vec<Effect> {
         match msg {
-            Msg::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => self
-                .stack
-                .last_mut()
-                .map(|top| top.key(key))
-                .unwrap_or_default(),
-            Msg::Input(Event::Paste(text)) => self
-                .stack
-                .last_mut()
-                .map(|top| top.paste(&text))
-                .unwrap_or_default(),
+            Msg::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => {
+                self.call_top(|top| top.key(key))
+            }
+            Msg::Input(Event::Paste(text)) => self.call_top(|top| top.paste(&text)),
             Msg::Input(_) => Vec::new(),
             Msg::Done(done) => {
                 self.landed(&done);
                 self.deliver(&done)
             }
+            Msg::Page { epoch, done } => {
+                if self.page_landed(epoch, &done) {
+                    self.deliver(&done)
+                } else {
+                    Vec::new()
+                }
+            }
             Msg::Control(Incoming { request, reply }) => {
                 let answer = match request {
                     Request::Open(args) => (self.env.open)(&args).map_err(|err| format!("{err:#}")),
-                    Request::Ask => {
-                        self.stack
-                            .last_mut()
-                            .and_then(|top| top.ask())
-                            .ok_or_else(|| {
-                                "this view has nothing to ask about; open hl diff".to_owned()
-                            })
-                    }
+                    Request::Ask => self
+                        .stack
+                        .last_mut()
+                        .and_then(|top| top.screen.ask())
+                        .ok_or_else(|| {
+                            "this view has nothing to ask about; open hl diff".to_owned()
+                        }),
                 };
                 match answer {
                     Ok(effects) => {
@@ -490,24 +607,25 @@ impl App {
                 },
                 Effect::Say(text) => self.say(text),
                 Effect::Warn(text) => self.warn(text),
-                Effect::Push(screen) => {
-                    self.wake = None;
-                    self.stack.push(screen);
-                }
+                Effect::Push(screen) => self.stack.push(Slot::new(screen)),
                 Effect::Open(open) => match open(&self.env.dirs) {
                     Ok(effects) => queue.extend(effects),
                     Err(err) => self.warn(format!("{err:#}")),
                 },
-                Effect::Replace(screen) => {
-                    self.wake = None;
-                    self.stack = vec![screen];
-                }
-                Effect::Pop => {
-                    self.wake = None;
-                    self.stack.pop();
-                }
+                Effect::Replace(screen) => self.stack = vec![Slot::new(screen)],
+                Effect::Pop => drop(self.stack.pop()),
                 Effect::Quit => return Ok(false),
-                Effect::WakeIn(after) => self.wake = Some(Instant::now() + after),
+                // From a screen just made (a screen's own calls go through
+                // `call`), which is the top one.
+                Effect::WakeIn(after) => {
+                    if let Some(top) = self.stack.last_mut() {
+                        top.wake = Some(Instant::now() + after);
+                    }
+                }
+                Effect::Renew(item) => {
+                    self.pages.renew(&item);
+                    self.read_ahead_next();
+                }
             }
             if self.stack.is_empty() {
                 return Ok(false);
@@ -546,9 +664,8 @@ impl App {
                 self.landed(&done);
                 effects.extend(self.deliver(&done));
             }
-            if !self.fetching.insert((item, part)) {
-                return effects;
-            }
+            self.fetch_page(job, item, part);
+            return effects;
         }
         if let Job::List { scope, state, kind } = &job {
             match cache::load(&self.env.dirs.cache, scope, *state, *kind) {
@@ -560,9 +677,7 @@ impl App {
                         provisional: true,
                         result: Ok(listing),
                     };
-                    for screen in &mut self.stack {
-                        effects.extend(screen.done(&done));
-                    }
+                    effects.extend(self.deliver(&done));
                 }
                 None if *kind == Kind::Prs => {
                     let (forge, tx) = (self.env.forge.clone(), self.tx.clone());
@@ -582,18 +697,33 @@ impl App {
                 None => {}
             }
         }
-        self.spawn(job);
+        self.spawn(job, None);
         effects
     }
 
+    /// Fetches a page part, unless a fetch of it from this epoch already
+    /// runs, which this one joins.
+    fn fetch_page(&mut self, job: Job, item: ItemRef, part: Part) {
+        let epoch = self.pages.epoch(&item);
+        if self.fetching.insert((item, part), epoch) != Some(epoch) {
+            self.spawn(job, Some(epoch));
+        }
+    }
+
     /// Runs `job` on a thread of its own, saving what it brought to the
-    /// cache there.
-    fn spawn(&self, job: Job) {
+    /// cache there. A page part's fetch carries its `epoch`, and isn't
+    /// saved once the item has moved past it. A job that panics reports
+    /// the panic as its error, so nothing waits on it forever.
+    fn spawn(&self, job: Job, epoch: Option<Epoch>) {
         let forge = self.env.forge.clone();
         let cache_dir = self.env.dirs.cache.clone();
+        let disk = self.pages.disk();
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let done = work(forge.as_ref(), job);
+        let run = move || {
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                work(forge.as_ref(), job.clone())
+            }))
+            .unwrap_or_else(|panic| job.failed(ForgeError::Failed(crashed(panic.as_ref()))));
             if let Done::Listing {
                 result: Ok(listing),
                 ..
@@ -601,22 +731,34 @@ impl App {
             {
                 let _ = cache::store(&cache_dir, listing);
             }
-            if let Some((item, _, Some(data))) = done.page() {
-                let _ = cache::store_part(&cache_dir, item, jiff::Timestamp::now(), &data);
-            }
-            let _ = tx.send(Msg::Done(Box::new(done)));
-        });
+            let msg = match epoch {
+                Some(epoch) => {
+                    if let Some((item, _, Some(data))) = done.page() {
+                        let _ = disk.save(item, epoch, jiff::Timestamp::now(), &data);
+                    }
+                    Msg::Page {
+                        epoch,
+                        done: Box::new(done),
+                    }
+                }
+                None => Msg::Done(Box::new(done)),
+            };
+            let _ = tx.send(msg);
+        };
+        std::thread::Builder::new()
+            .name(JOB_THREAD.to_owned())
+            .spawn(run)
+            .expect("starting a job's thread");
     }
 
     fn deliver(&mut self, done: &Done) -> Vec<Effect> {
-        self.stack
-            .iter_mut()
-            .flat_map(|screen| screen.done(done))
+        (0..self.stack.len())
+            .flat_map(|depth| self.call(depth, |screen| screen.done(done)))
             .collect()
     }
 
     /// Keeps the app's own books on a finished job, before any screen sees
-    /// it: what's fetching, the page cache, the read-ahead queue.
+    /// it.
     fn landed(&mut self, done: &Done) {
         match done {
             Done::Acted {
@@ -624,30 +766,40 @@ impl App {
                 result: Ok(()),
                 ..
             } => {
-                // The item changed: no copy of it is current, and a fetch
-                // already running may bring it as it was.
+                // The item changed: no copy of it is current, and what a
+                // fetch already running brings is stale.
                 self.pages.forget(item);
-                self.fetching.retain(|(have, _)| have != item);
+                self.read_ahead_next();
             }
             Done::Saved { saved, .. } => {
                 if let PartData::Detail(detail) = &saved.data {
                     self.detail_known(detail);
                 }
             }
-            _ => {
-                let Some((item, part, data)) = done.page() else {
-                    return;
-                };
-                self.fetching.remove(&(item.clone(), part));
-                if let Some(data) = data {
-                    if let PartData::Detail(detail) = &data {
-                        self.detail_known(detail);
-                    }
-                    self.pages.remember(item, jiff::Timestamp::now(), data);
-                }
-                self.read_ahead_next();
-            }
+            _ => {}
         }
+    }
+
+    /// Keeps the books on a page part a fetch from `epoch` brought: what's
+    /// fetching, the page cache, the read-ahead queue. `false` when the
+    /// item moved past `epoch` while it ran, so no screen sees it.
+    fn page_landed(&mut self, epoch: Epoch, done: &Done) -> bool {
+        let Some((item, part, data)) = done.page() else {
+            return true;
+        };
+        let key = (item.clone(), part);
+        if self.fetching.get(&key) == Some(&epoch) {
+            self.fetching.remove(&key);
+        }
+        let current = self.pages.epoch(item) == epoch;
+        if current && let Some(data) = data {
+            if let PartData::Detail(detail) = &data {
+                self.detail_known(detail);
+            }
+            self.pages.remember(item, jiff::Timestamp::now(), data);
+        }
+        self.read_ahead_next();
+        current
     }
 
     /// Every PR or issue page's `Detail` passes here as it lands, saved or
@@ -669,25 +821,36 @@ impl App {
         if fresh {
             return;
         }
-        if self.ahead.running.is_some() {
+        let busy = self
+            .ahead
+            .running
+            .as_ref()
+            .is_some_and(|(_, since)| since.elapsed() < READ_AHEAD_GIVE_UP);
+        if busy {
             self.ahead.next = Some((item, kind));
             return;
         }
-        self.ahead.running = Some(item);
+        self.ahead.running = Some((item, Instant::now()));
         for job in jobs {
-            if let Some((item, part)) = job.page()
-                && self.fetching.insert((item.clone(), part))
-            {
-                self.spawn(job);
+            if let Some((item, part)) = job.page() {
+                let (item, part) = (item.clone(), part);
+                self.fetch_page(job, item, part);
             }
         }
     }
 
-    /// Starts the waiting read-ahead once the running one's parts are in.
+    /// Starts the waiting read-ahead once the running one has nothing of
+    /// the current epoch left to fetch.
     fn read_ahead_next(&mut self) {
-        let running = self.ahead.running.as_ref();
-        if running.is_some_and(|item| self.fetching.iter().any(|(have, _)| have == item)) {
-            return;
+        if let Some((item, _)) = &self.ahead.running {
+            let epoch = self.pages.epoch(item);
+            let fetching = self
+                .fetching
+                .iter()
+                .any(|((have, _), at)| have == item && *at == epoch);
+            if fetching {
+                return;
+            }
         }
         self.ahead.running = None;
         if let Some((item, kind)) = self.ahead.next.take() {
@@ -712,7 +875,7 @@ impl App {
     }
 
     fn draw(&self, frame: &mut Frame, now: jiff::Timestamp) {
-        let Some(top) = self.stack.last() else {
+        let Some(Slot { screen: top, .. }) = self.stack.last() else {
             return;
         };
         let status_line = match &self.message {
@@ -737,6 +900,28 @@ impl App {
         );
         frame.render_widget(top.keys(), footer);
     }
+}
+
+/// ratatui's panic hook gives the terminal back for a panic on any thread.
+/// A job thread's panic is reported as that job's error instead (see
+/// `App::spawn`), and the viewer goes on, so the hook skips those.
+fn leave_job_panics_to_their_job() {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().name() != Some(JOB_THREAD) {
+            hook(info);
+        }
+    }));
+}
+
+/// A job's panic, as its error.
+fn crashed(panic: &(dyn std::any::Any + Send)) -> String {
+    let what = panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message");
+    format!("HemLock hit a bug ({what}); please report it")
 }
 
 pub fn open_browser(url: &str) -> Result<()> {
@@ -1019,14 +1204,303 @@ mod tests {
         assert!(disk.get(&item(8), Part::Detail).is_some());
     }
 
+    /// The next `count` finished jobs, held back from the app so a test
+    /// can hand them over in another order.
+    fn take(rx: &Receiver<Msg>, count: usize) -> Vec<Msg> {
+        (0..count)
+            .map(|_| {
+                rx.recv_timeout(Duration::from_secs(5))
+                    .expect("a job finished")
+            })
+            .collect()
+    }
+
+    fn hand(app: &mut App, msgs: Vec<Msg>) {
+        for msg in msgs {
+            let effects = app.handle(msg);
+            assert!(app.run_effects(effects).unwrap());
+        }
+    }
+
+    fn press(app: &mut App, c: char) {
+        let effects = app.handle(Msg::Input(Event::Key(KeyEvent::from(
+            ratatui::crossterm::event::KeyCode::Char(c),
+        ))));
+        assert!(app.run_effects(effects).unwrap());
+    }
+
+    /// Waits for gh to have been asked `count` things, which a fetch held
+    /// at the fake's gate is, before it waits.
+    fn asked_reaches(fake: &Fake, count: usize) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if fake.asked.lock().unwrap().len() >= count {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    fn comment(body: &str) -> Action {
+        Action::Comment {
+            body: body.to_owned(),
+        }
+    }
+
+    /// `c` on a page whose first fetch is still out: gh posts the comment.
+    fn comment_while_loading(app: &mut App, fake: &Fake, body: &str) {
+        fake.act(&item(7), &comment(body)).unwrap();
+        let effects = app.handle(Msg::Done(Box::new(Done::Acted {
+            item: item(7),
+            action: comment(body),
+            result: Ok(()),
+        })));
+        assert!(app.run_effects(effects).unwrap());
+    }
+
+    fn timeline_has(saved: Option<Saved>, body: &str) -> bool {
+        matches!(saved, Some(Saved { data: PartData::Detail(d), .. })
+            if d.timeline.iter().any(|e| matches!(&e.kind, crate::forge::EventKind::Comment { body: b, .. } if b == body)))
+    }
+
     #[test]
-    fn a_wake_is_dropped_when_the_screen_under_it_changes() {
+    fn a_fetch_from_before_an_action_landing_last_doesnt_undo_it() {
         let home = tempfile::tempdir().unwrap();
-        let (mut app, _rx) = app(home.path(), &Arc::new(Fake::default()));
-        app.run_effects(vec![Effect::WakeIn(Duration::from_millis(150))])
+        let fake = Arc::new(Fake {
+            detail: Some(detail()),
+            ..Fake::default()
+        });
+        let (mut app, rx) = app(home.path(), &fake);
+        open(&mut app, 7);
+        let before = take(&rx, 3);
+        comment_while_loading(&mut app, &fake, "Ship it");
+        let after = take(&rx, 3);
+
+        hand(&mut app, after);
+        hand(&mut app, before);
+        press(&mut app, '3');
+        press(&mut app, 'G');
+        let page = shown(&app);
+        assert!(page.contains("Ship it"), "the comment stays up: {page}");
+        assert!(!page.contains("Refreshing"), "{page}");
+        assert!(
+            timeline_has(app.pages.get(&item(7), Part::Detail), "Ship it"),
+            "the next open paints it too"
+        );
+        let disk = cache::Pages::new(&home.path().join("cache")).get(&item(7), Part::Detail);
+        assert!(timeline_has(disk, "Ship it"), "and so does the next run");
+    }
+
+    #[test]
+    fn a_fetch_from_before_an_action_landing_first_leaves_the_current_one_joinable() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake {
+            detail: Some(detail()),
+            ..Fake::default()
+        });
+        let (mut app, rx) = app(home.path(), &fake);
+        open(&mut app, 7);
+        let before = take(&rx, 3);
+        comment_while_loading(&mut app, &fake, "Ship it");
+        let after = take(&rx, 3);
+
+        hand(&mut app, before);
+        let page = shown(&app);
+        assert!(
+            !page.contains("Mention existing branch"),
+            "the copy from before the comment isn't shown as current: {page}"
+        );
+        open(&mut app, 7);
+        assert!(
+            nothing_more(&rx),
+            "opening it again joins the fetch under way"
+        );
+        assert_eq!(asked(&fake).len(), 6);
+        hand(&mut app, after);
+        press(&mut app, '3');
+        press(&mut app, 'G');
+        assert!(shown(&app).contains("Ship it"));
+    }
+
+    #[test]
+    fn an_action_during_a_read_ahead_leaves_no_copy_from_before_it() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake {
+            detail: Some(detail()),
+            ..Fake::default()
+        });
+        let (mut app, rx) = app(home.path(), &fake);
+        let gh = fake.gate.lock().unwrap();
+        app.run_effects(vec![Effect::Fetch(Job::ReadAhead {
+            item: item(7),
+            kind: Kind::Prs,
+        })])
+        .unwrap();
+        assert!(asked_reaches(&fake, 3));
+        let effects = app.handle(Msg::Done(Box::new(Done::Acted {
+            item: item(7),
+            action: Action::Close,
+            result: Ok(()),
+        })));
+        app.run_effects(effects).unwrap();
+        drop(gh);
+        pump(&mut app, &rx, 3);
+
+        let disk = cache::Pages::new(&home.path().join("cache"));
+        let mut disk = disk;
+        assert_eq!(disk.get(&item(7), Part::Detail), None, "nothing on disk");
+        open(&mut app, 7);
+        let page = shown(&app);
+        assert!(page.contains("Loading"), "{page}");
+        assert!(!page.contains("saved"), "{page}");
+        assert_eq!(asked(&fake).len(), 6, "opening it asks gh");
+    }
+
+    #[test]
+    fn r_leaves_a_hung_fetch_behind_instead_of_waiting_on_it() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake {
+            detail: Some(detail()),
+            ..Fake::default()
+        });
+        let (mut app, rx) = app(home.path(), &fake);
+        let gh = fake.gate.lock().unwrap();
+        open(&mut app, 7);
+        assert!(asked_reaches(&fake, 3));
+        press(&mut app, 'R');
+        assert!(asked_reaches(&fake, 6), "R asks gh again");
+        drop(gh);
+        pump(&mut app, &rx, 6);
+        assert!(nothing_more(&rx));
+        let page = shown(&app);
+        assert!(page.contains("Mention existing branch"), "{page}");
+        assert!(
+            !page.contains("Refreshing") && !page.contains("Loading"),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn a_job_that_panics_reports_it_and_read_ahead_goes_on() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake {
+            detail: Some(detail()),
+            crash: true,
+            ..Fake::default()
+        });
+        let (mut app, rx) = app(home.path(), &fake);
+        for number in [1, 2] {
+            app.run_effects(vec![Effect::Fetch(Job::ReadAhead {
+                item: item(number),
+                kind: Kind::Prs,
+            })])
             .unwrap();
-        assert!(app.wake.is_some());
-        app.run_effects(vec![Effect::Push(Box::new(Idle))]).unwrap();
-        assert!(app.wake.is_none());
+        }
+        pump(&mut app, &rx, 6);
+        assert!(asked(&fake).contains(&"detail #2".to_owned()));
+
+        open(&mut app, 7);
+        pump(&mut app, &rx, 3);
+        let page = shown(&app);
+        assert!(
+            page.contains(
+                "Couldn't load cli/cli#7: HemLock hit a bug (the fake forge crashed); please report it"
+            ),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn a_hung_read_ahead_holds_up_the_next_only_for_a_while() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake {
+            detail: Some(detail()),
+            ..Fake::default()
+        });
+        let (mut app, rx) = app(home.path(), &fake);
+        let read_ahead = |app: &mut App, number| {
+            app.run_effects(vec![Effect::Fetch(Job::ReadAhead {
+                item: item(number),
+                kind: Kind::Prs,
+            })])
+            .unwrap();
+        };
+        let gh = fake.gate.lock().unwrap();
+        read_ahead(&mut app, 1);
+        assert!(asked_reaches(&fake, 3));
+        read_ahead(&mut app, 2);
+        assert!(!asked_reaches_soon(&fake, 4), "2 waits for 1");
+        // As if 1 had hung for the whole time allowed.
+        let running = &mut app.ahead.running.as_mut().unwrap().1;
+        *running = running.checked_sub(READ_AHEAD_GIVE_UP).unwrap();
+        read_ahead(&mut app, 3);
+        assert!(asked_reaches(&fake, 6));
+        assert!(asked(&fake).contains(&"detail #3".to_owned()));
+        drop(gh);
+        pump(&mut app, &rx, 9);
+        assert!(
+            asked(&fake).contains(&"detail #2".to_owned()),
+            "2 still goes next"
+        );
+    }
+
+    fn asked_reaches_soon(fake: &Fake, count: usize) -> bool {
+        std::thread::sleep(Duration::from_millis(100));
+        fake.asked.lock().unwrap().len() >= count
+    }
+
+    fn prs(numbers: &[u64], fetched: i64) -> Msg {
+        use crate::forge::{Listing, Rows};
+        let scope = Scope::Repo("cli/cli".parse().unwrap());
+        let rows = numbers
+            .iter()
+            .map(|&n| crate::pulls::section::tests::row(n))
+            .collect();
+        Msg::Done(Box::new(Done::Listing {
+            scope: scope.clone(),
+            state: ItemState::Open,
+            kind: Kind::Prs,
+            provisional: false,
+            result: Ok(Listing {
+                scope,
+                state: ItemState::Open,
+                rows: Rows::Prs(rows),
+                quick: false,
+                fetched: jiff::Timestamp::from_second(fetched).unwrap(),
+                warning: None,
+            }),
+        }))
+    }
+
+    #[test]
+    fn a_row_the_cursor_came_to_under_a_page_is_read_ahead_once_back_on_the_list() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake {
+            detail: Some(detail()),
+            ..Fake::default()
+        });
+        let (list, _) = crate::pulls::list::List::new(
+            Some("cli/cli".parse().unwrap()),
+            &crate::config::PullsConfig::default(),
+        );
+        let (mut app, rx) = app(home.path(), &fake);
+        app.stack = vec![Slot::new(Box::new(list))];
+        hand(&mut app, vec![prs(&[1], 1)]);
+        open(&mut app, 1);
+        pump(&mut app, &rx, 3);
+
+        // A refresh under the page drops row 1, so the cursor comes to 2.
+        hand(&mut app, vec![prs(&[2], 2)]);
+        let later = Instant::now() + Duration::from_secs(1);
+        let woken = app.wake_due(later);
+        app.run_effects(woken).unwrap();
+        assert!(nothing_more(&rx), "nothing is read ahead under a page");
+
+        app.run_effects(vec![Effect::Pop]).unwrap();
+        let woken = app.wake_due(later);
+        app.run_effects(woken).unwrap();
+        pump(&mut app, &rx, 3);
+        assert!(asked(&fake).contains(&"detail #2".to_owned()));
     }
 }

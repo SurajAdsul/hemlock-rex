@@ -255,14 +255,23 @@ impl Detail {
             busy: None,
             markdown: Default::default(),
         };
-        let effects = detail.reload();
+        let effects = detail.load();
         (detail, effects)
+    }
+
+    /// Asks for the item as it is now, after an action or on `R`: a fetch
+    /// already running, which may have started before the action or hung,
+    /// is left behind rather than joined.
+    fn refresh(&mut self) -> Vec<Effect> {
+        let mut effects = vec![Effect::Renew(self.item.clone())];
+        effects.extend(self.load());
+        effects
     }
 
     /// Fetches the item, and its threads and checks unless it's known to be
     /// an issue. All three run at once, so Summary paints when the item
     /// arrives; a saved copy of each paints before that.
-    fn reload(&mut self) -> Vec<Effect> {
+    fn load(&mut self) -> Vec<Effect> {
         let jobs = page_jobs(&self.item, self.is_pr());
         for job in &jobs {
             match job {
@@ -807,7 +816,7 @@ impl Detail {
             },
             KeyCode::Char('o') => return open_web(self.link()),
             KeyCode::Char(c @ ('y' | 'Y' | 'n')) => return self.copy(c),
-            KeyCode::Char('R') => return self.reload(),
+            KeyCode::Char('R') => return self.refresh(),
             KeyCode::Char('s') => return self.send_menu(),
             KeyCode::Char('?') => self.mode = Mode::Help,
             KeyCode::Char(c @ ('m' | 'x' | 'r' | 'a' | 'A' | 'c')) => return self.action_key(c),
@@ -980,7 +989,7 @@ impl Screen for Detail {
                 return match result {
                     Ok(()) => {
                         let mut effects = vec![Effect::Say(format!("{did} {n}"))];
-                        effects.extend(self.reload());
+                        effects.extend(self.refresh());
                         effects
                     }
                     Err(err) => {

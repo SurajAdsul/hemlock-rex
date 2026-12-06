@@ -2,7 +2,8 @@
 //! state and kind, and each PR or issue page's parts. A cache file that's
 //! missing, unreadable or from another version is no cache. Every file has
 //! one kind of writer (a listing's fetch, or one part's fetch for one item),
-//! so no two fetches write the same file with different things.
+//! and page parts are written one at a time, only by a fetch of the item's
+//! current epoch (`Disk`).
 
 use crate::forge::{CheckGroup, Detail, ItemRef, ItemState, Kind, Listing, Scope, Thread};
 use crate::paths::write_atomic;
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// `<cache>/pulls/repo-<owner>--<name>-open-prs.json`,
 /// `queue-closed-issues.json`. GitHub owners can't contain `--`, so the
@@ -126,9 +128,20 @@ fn pages_dir(cache: &Path) -> PathBuf {
     cache.join("pulls").join("pages")
 }
 
+/// The one key an item has here. GitHub matches owners and names in any
+/// case and so does the Mac's disk, so `CLI/cli#7` and `cli/cli#7` must be
+/// one page, not two copies that forgetting one leaves the other of.
+fn key(item: &ItemRef) -> ItemRef {
+    ItemRef {
+        repo: item.repo.lowercase(),
+        number: item.number,
+    }
+}
+
 /// `<cache>/pulls/pages/<owner>--<name>--<number>/`, one folder per item so
 /// pruning and forgetting take an item's parts together.
 fn page_dir(cache: &Path, item: &ItemRef) -> PathBuf {
+    let item = key(item);
     pages_dir(cache).join(format!(
         "{}--{}--{}",
         item.repo.owner(),
@@ -140,91 +153,171 @@ fn page_dir(cache: &Path, item: &ItemRef) -> PathBuf {
 fn load_part(cache: &Path, item: &ItemRef, part: Part) -> Option<Saved> {
     let bytes = std::fs::read(page_dir(cache, item).join(part.file())).ok()?;
     let file: PageFile<PartData> = serde_json::from_slice(&bytes).ok()?;
-    (file.version == PAGE_VERSION && file.item == *item && file.data.part() == part).then_some(
-        Saved {
+    (file.version == PAGE_VERSION && key(&file.item) == key(item) && file.data.part() == part)
+        .then_some(Saved {
             fetched: file.fetched,
             data: file.data,
-        },
-    )
+        })
+}
+
+/// Which generation of an item's page is current. An action on the item,
+/// or `R` asking for the current copy, starts the next, and what a fetch
+/// from an earlier one brings is stale: it is neither kept nor shown.
+pub type Epoch = u64;
+
+/// The pages on disk, shared by the UI thread and the fetch threads that
+/// save what they brought. One lock holds the items' epochs and every write
+/// and removal of a page's folder, so a fetch that went stale can't write
+/// after its item was forgotten, and pruning can't remove a folder while a
+/// part is being written into it.
+#[derive(Clone)]
+pub struct Disk {
+    cache: PathBuf,
+    epochs: Arc<Mutex<HashMap<ItemRef, Epoch>>>,
 }
 
 static STORES: AtomicUsize = AtomicUsize::new(0);
 
-/// Saves a part a fetch just brought. Runs on the fetch's thread.
+impl Disk {
+    fn epochs(&self) -> MutexGuard<'_, HashMap<ItemRef, Epoch>> {
+        // The map is never left half-changed, so a panic elsewhere while
+        // holding it doesn't spoil it.
+        self.epochs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Saves a part a fetch from `epoch` brought, unless the item has moved
+    /// on since. Runs on the fetch's thread.
+    pub fn save(
+        &self,
+        item: &ItemRef,
+        epoch: Epoch,
+        fetched: jiff::Timestamp,
+        data: &PartData,
+    ) -> Result<()> {
+        let file = PageFile {
+            version: PAGE_VERSION,
+            item: item.clone(),
+            fetched,
+            data,
+        };
+        let bytes = serde_json::to_vec(&file)?;
+        let path = page_dir(&self.cache, item).join(data.part().file());
+        {
+            let epochs = self.epochs();
+            if epochs.get(&key(item)).copied().unwrap_or_default() != epoch {
+                return Ok(());
+            }
+            write_private(&path, &bytes)?;
+        }
+        if STORES
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(PRUNE_EVERY)
+        {
+            self.prune(PAGES_KEPT);
+        }
+        Ok(())
+    }
+
+    /// Keeps the `keep` pages written most recently and deletes the rest.
+    /// A page written to after the folders were listed may still go: that
+    /// costs its next open the instant paint, nothing more.
+    fn prune(&self, keep: usize) {
+        let Ok(entries) = std::fs::read_dir(pages_dir(&self.cache)) else {
+            return;
+        };
+        let mut pages: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let meta = e.metadata().ok().filter(|m| m.is_dir())?;
+                Some((meta.modified().ok()?, e.path()))
+            })
+            .collect();
+        if pages.len() <= keep {
+            return;
+        }
+        pages.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+        for (_, dir) in &pages[keep..] {
+            let _epochs = self.epochs();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Saves a part as a fetch of the item's first epoch would, for tests that
+/// start with a saved page.
+#[cfg(test)]
 pub fn store_part(
     cache: &Path,
     item: &ItemRef,
     fetched: jiff::Timestamp,
     data: &PartData,
 ) -> Result<()> {
-    let file = PageFile {
-        version: PAGE_VERSION,
-        item: item.clone(),
-        fetched,
-        data,
-    };
-    let path = page_dir(cache, item).join(data.part().file());
-    write_private(&path, &serde_json::to_vec(&file)?)?;
-    if STORES
-        .fetch_add(1, Ordering::Relaxed)
-        .is_multiple_of(PRUNE_EVERY)
-    {
-        prune_pages(cache, PAGES_KEPT);
-    }
-    Ok(())
-}
-
-/// Keeps the `keep` pages written most recently and deletes the rest.
-fn prune_pages(cache: &Path, keep: usize) {
-    let Ok(entries) = std::fs::read_dir(pages_dir(cache)) else {
-        return;
-    };
-    let mut pages: Vec<(std::time::SystemTime, PathBuf)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let meta = e.metadata().ok().filter(|m| m.is_dir())?;
-            Some((meta.modified().ok()?, e.path()))
-        })
-        .collect();
-    if pages.len() <= keep {
-        return;
-    }
-    pages.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
-    for (_, dir) in &pages[keep..] {
-        let _ = std::fs::remove_dir_all(dir);
-    }
+    Pages::new(cache).disk.save(item, 0, fetched, data)
 }
 
 /// Pages' parts in memory, read from disk the first time they're asked
 /// for. Saved here on the UI thread as fetches land; the fetch's own thread
 /// writes the disk.
 pub struct Pages {
-    cache: PathBuf,
+    disk: Disk,
     memory: HashMap<(ItemRef, Part), Saved>,
 }
 
 impl Pages {
     pub fn new(cache: &Path) -> Pages {
         Pages {
-            cache: cache.to_owned(),
+            disk: Disk {
+                cache: cache.to_owned(),
+                epochs: Arc::default(),
+            },
             memory: HashMap::new(),
         }
     }
 
+    /// For a fetch thread to save what it brings.
+    pub fn disk(&self) -> Disk {
+        self.disk.clone()
+    }
+
+    /// The generation of `item`'s page a fetch started now belongs to.
+    pub fn epoch(&self, item: &ItemRef) -> Epoch {
+        self.disk
+            .epochs()
+            .get(&key(item))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Starts the next generation of `item`'s page: fetches already running
+    /// are stale. The copies kept stay, as the last known.
+    pub fn renew(&mut self, item: &ItemRef) {
+        *self.disk.epochs().entry(key(item)).or_default() += 1;
+    }
+
+    /// Starts the next generation and drops every copy of `item`'s page,
+    /// as after an action changed it.
+    pub fn forget(&mut self, item: &ItemRef) {
+        let item = key(item);
+        self.memory.retain(|(have, _), _| *have != item);
+        let mut epochs = self.disk.epochs();
+        *epochs.entry(item.clone()).or_default() += 1;
+        let _ = std::fs::remove_dir_all(page_dir(&self.disk.cache, &item));
+    }
+
     /// The last copy of `item`'s `part`: this run's, else the disk's.
     pub fn get(&mut self, item: &ItemRef, part: Part) -> Option<Saved> {
-        let key = (item.clone(), part);
+        let key = (key(item), part);
         if let Some(saved) = self.memory.get(&key) {
             return Some(saved.clone());
         }
-        let saved = load_part(&self.cache, item, part)?;
+        let saved = load_part(&self.disk.cache, item, part)?;
         self.keep(key, saved.clone());
         Some(saved)
     }
 
-    /// Keeps what a fetch brought, for the next open.
+    /// Keeps what a fetch of the current epoch brought, for the next open.
     pub fn remember(&mut self, item: &ItemRef, fetched: jiff::Timestamp, data: PartData) {
-        self.keep((item.clone(), data.part()), Saved { fetched, data });
+        self.keep((key(item), data.part()), Saved { fetched, data });
     }
 
     fn keep(&mut self, key: (ItemRef, Part), saved: Saved) {
@@ -250,14 +343,8 @@ impl Pages {
         within: jiff::SignedDuration,
     ) -> bool {
         self.memory
-            .get(&(item.clone(), part))
+            .get(&(key(item), part))
             .is_some_and(|saved| now.duration_since(saved.fetched) < within)
-    }
-
-    /// Drops every copy of `item`'s page, as after an action changed it.
-    pub fn forget(&mut self, item: &ItemRef) {
-        self.memory.retain(|(have, _), _| have != item);
-        let _ = std::fs::remove_dir_all(page_dir(&self.cache, item));
     }
 }
 
@@ -480,11 +567,84 @@ mod tests {
                 .set_modified(when)
                 .unwrap();
         }
-        prune_pages(dir.path(), 3);
+        Pages::new(dir.path()).disk.prune(3);
         let left: Vec<bool> = (0..5)
             .map(|n| page_dir(dir.path(), &item(n)).exists())
             .collect();
         assert_eq!(left, [false, false, true, true, true]);
+    }
+
+    #[test]
+    fn an_item_is_one_page_whatever_case_its_repo_is_spelled_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let upper = ItemRef {
+            repo: "CLI/Cli".parse().unwrap(),
+            number: 7,
+        };
+        let mut pages = Pages::new(dir.path());
+        pages.remember(&item(7), at(0), checks("memory"));
+        store_part(dir.path(), &upper, at(0), &checks("disk")).unwrap();
+        assert_eq!(
+            pages.get(&upper, Part::Checks).map(|s| s.data),
+            Some(checks("memory"))
+        );
+        assert_eq!(
+            Pages::new(dir.path())
+                .get(&item(7), Part::Checks)
+                .map(|s| s.data),
+            Some(checks("disk"))
+        );
+
+        let epoch = pages.epoch(&item(7));
+        pages.forget(&upper);
+        assert_eq!(pages.get(&item(7), Part::Checks), None);
+        assert_eq!(Pages::new(dir.path()).get(&item(7), Part::Checks), None);
+        assert_ne!(pages.epoch(&item(7)), epoch, "a fetch of either is stale");
+    }
+
+    #[test]
+    fn a_stale_fetch_saves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pages = Pages::new(dir.path());
+        let started = pages.epoch(&item(7));
+        pages.renew(&item(7));
+        pages
+            .disk()
+            .save(&item(7), started, at(0), &checks("ci"))
+            .unwrap();
+        assert_eq!(Pages::new(dir.path()).get(&item(7), Part::Checks), None);
+        let now = pages.epoch(&item(7));
+        pages
+            .disk()
+            .save(&item(7), now, at(0), &checks("ci"))
+            .unwrap();
+        assert!(Pages::new(dir.path()).get(&item(7), Part::Checks).is_some());
+    }
+
+    #[test]
+    fn pruning_while_parts_are_written_costs_misses_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages = Pages::new(dir.path());
+        let (disk, pruner) = (pages.disk(), pages.disk());
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = done.clone();
+        let pruning = std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                pruner.prune(0);
+            }
+        });
+        for round in 0..100 {
+            for n in 0..4 {
+                disk.save(&item(n), 0, at(round), &checks("ci")).unwrap();
+                let got = Pages::new(dir.path()).get(&item(n), Part::Checks);
+                assert!(
+                    got.as_ref().is_none_or(|s| s.data == checks("ci")),
+                    "{got:?}"
+                );
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        pruning.join().unwrap();
     }
 
     #[test]

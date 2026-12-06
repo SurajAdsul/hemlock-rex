@@ -460,7 +460,12 @@ impl Screen for List {
 
     fn done(&mut self, done: &Done) -> Vec<Effect> {
         let effects = self.handle_done(done);
-        self.rest(effects)
+        // Only a listing changes the rows under the cursor.
+        if matches!(done, Done::Listing { .. }) {
+            self.rest(effects)
+        } else {
+            effects
+        }
     }
 
     /// The cursor rested on a row: read its page ahead, so Enter paints it
