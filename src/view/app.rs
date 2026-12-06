@@ -918,7 +918,7 @@ impl App {
                 };
                 effects.extend(self.deliver(&done));
             }
-            self.fetch_page(job, item, part);
+            self.fetch_page(job, item, part, "screen");
             return effects;
         }
         if let Job::List { scope, state, kind } = &job {
@@ -941,6 +941,7 @@ impl App {
                     let nothing = |_| {};
                     crate::panics::spawn(
                         move || {
+                            crate::forge::record::set_trigger("list-quick");
                             if let Ok(listing) = forge.list(&scope, state, kind, Depth::Quick) {
                                 let _ = tx.send(Msg::Done(Box::new(Done::Listing {
                                     scope,
@@ -957,16 +958,16 @@ impl App {
                 None => {}
             }
         }
-        self.spawn(job, None);
+        self.spawn(job, None, "screen");
         effects
     }
 
     /// Fetches a page part, unless a fetch of it from this epoch already
     /// runs, which this one joins.
-    fn fetch_page(&mut self, job: Job, item: ItemRef, part: Part) {
+    fn fetch_page(&mut self, job: Job, item: ItemRef, part: Part, trigger: &'static str) {
         let epoch = self.pages.epoch(&item);
         if self.fetching.insert((cache::key(&item), part), epoch) != Some(epoch) {
-            self.spawn(job, Some(epoch));
+            self.spawn(job, Some(epoch), trigger);
         }
     }
 
@@ -974,7 +975,8 @@ impl App {
     /// cache there. A page part's fetch carries its `epoch`, and isn't
     /// saved once the item has moved past it. A job that panics reports
     /// the panic as its error, so nothing waits on it forever.
-    fn spawn(&self, job: Job, epoch: Option<Epoch>) {
+    /// `trigger` names why, for the request record.
+    fn spawn(&self, job: Job, epoch: Option<Epoch>, trigger: &'static str) {
         let forge = self.env.forge.clone();
         let cache_dir = self.env.dirs.cache.clone();
         let disk = self.pages.disk();
@@ -988,6 +990,7 @@ impl App {
             None => Msg::Done(Box::new(done)),
         };
         let run = move || {
+            crate::forge::record::set_trigger(trigger);
             // A finished job's log never changes, so a kept one is used.
             let kept = match &job {
                 Job::Log { item, job: id } => {
@@ -1168,6 +1171,7 @@ impl App {
         let cache_dir = self.env.dirs.cache.clone();
         let (tx, crashed) = (self.tx.clone(), self.tx.clone());
         let run = move || {
+            crate::forge::record::set_trigger("prefetch");
             let _ = crate::diff::pr::prefetch_pr_patch(&item, head, forge.as_ref(), &cache_dir);
             let _ = tx.send(Msg::Prefetched(started));
         };
@@ -1243,7 +1247,7 @@ impl App {
         for job in jobs {
             if let Some((item, part)) = job.page() {
                 let (item, part) = (item.clone(), part);
-                self.fetch_page(job, item, part);
+                self.fetch_page(job, item, part, "read-ahead");
             }
         }
     }

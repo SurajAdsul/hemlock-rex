@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 const BLOBS_PER_CALL: usize = 50;
 
 const HEAD: &str = "
-query($owner: String!, $name: String!, $number: Int!) {
+query Head($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid headRefName baseRefName } }
 }";
 
@@ -44,10 +44,16 @@ pub fn blobs(
     ids: &[&str],
     max_bytes: u64,
 ) -> Result<Vec<Option<Blob>>, ForgeError> {
+    let trigger = crate::forge::record::trigger();
     let chunks: Vec<Result<Vec<Option<Blob>>, ForgeError>> = std::thread::scope(|s| {
         let calls: Vec<_> = ids
             .chunks(BLOBS_PER_CALL)
-            .map(|chunk| s.spawn(move || blob_call(gh, repo, chunk, max_bytes)))
+            .map(|chunk| {
+                s.spawn(move || {
+                    crate::forge::record::set_trigger(trigger);
+                    blob_call(gh, repo, chunk, max_bytes)
+                })
+            })
             .collect();
         calls
             .into_iter()
@@ -79,7 +85,7 @@ fn blob_call(
         vars[format!("e{n}")] = json!(id);
     }
     let query = format!(
-        "query({params}) {{\n  repository(owner: $owner, name: $name) {{\n{fields}  }}\n}}"
+        "query Blobs({params}) {{\n  repository(owner: $owner, name: $name) {{\n{fields}  }}\n}}"
     );
     let data = gh.graphql(&query, vars)?;
     let repository = &data["repository"];

@@ -109,7 +109,9 @@ struct HeadRead<'s> {
 fn read_head<'s>(s: &'s Scope<'s, '_>, item: &'s ItemRef, forge: &'s dyn Forge) -> HeadRead<'s> {
     let answer = Arc::new(OnceLock::new());
     let set = answer.clone();
+    let trigger = crate::forge::record::trigger();
     let thread = s.spawn(move || {
+        crate::forge::record::set_trigger(trigger);
         let head =
             panics::catch(|| forge.head(item)).and_then(|head| head.map_err(|err| err.to_string()));
         let _ = set.set(head);

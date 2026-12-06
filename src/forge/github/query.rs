@@ -32,7 +32,7 @@ fragment Issue on Issue {
 /// requested from the viewer or a team of theirs.
 pub fn repo_prs(fragment: &str) -> String {
     format!(
-        "query($owner: String!, $name: String!, $states: [PullRequestState!]!, $first: Int!,
+        "query RepoPrs($owner: String!, $name: String!, $states: [PullRequestState!]!, $first: Int!,
        $open: Boolean!, $reviewRequested: String!) {{
   viewer {{ login }}
   repository(owner: $owner, name: $name) {{
@@ -50,7 +50,7 @@ pub fn repo_prs(fragment: &str) -> String {
 /// A repo's issues, newest activity first.
 pub fn repo_issues() -> String {
     format!(
-        "query($owner: String!, $name: String!, $states: [IssueState!]!, $first: Int!) {{
+        "query RepoIssues($owner: String!, $name: String!, $states: [IssueState!]!, $first: Int!) {{
   viewer {{ login }}
   repository(owner: $owner, name: $name) {{
     issues(states: $states, first: $first, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
@@ -77,7 +77,7 @@ pub fn queue(aliases: &[&str], fragment: &str) -> String {
         ));
     }
     format!(
-        "query($first: Int!, {}) {{\n  viewer {{ login }}\n{body}}}{fragment}",
+        "query Queue($first: Int!, {}) {{\n  viewer {{ login }}\n{body}}}{fragment}",
         vars.join(", ")
     )
 }
@@ -105,7 +105,7 @@ pub fn detail() -> String {
         "ISSUE_COMMENT, LABELED_EVENT, UNLABELED_EVENT, CLOSED_EVENT, REOPENED_EVENT,
         ASSIGNED_EVENT, UNASSIGNED_EVENT, RENAMED_TITLE_EVENT, CROSS_REFERENCED_EVENT";
     format!(
-        "query($owner: String!, $name: String!, $number: Int!) {{
+        "query Detail($owner: String!, $name: String!, $number: Int!) {{
   repository(owner: $owner, name: $name) {{
     squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
     issueOrPullRequest(number: $number) {{
@@ -156,7 +156,7 @@ fragment Event on Node {{
 
 /// A PR's review threads with their comments and diff hunks.
 pub const THREADS: &str = "
-query($owner: String!, $name: String!, $number: Int!) {
+query Threads($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       reviewThreads(first: 100) {
@@ -174,7 +174,7 @@ query($owner: String!, $name: String!, $number: Int!) {
 /// 2026-12-06); asking for each job's steps here made it 26, so a job's
 /// steps come from its own REST call.
 pub const CHECKS: &str = "
-query($owner: String!, $name: String!, $number: Int!) {
+query Checks($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       commits(last: 1) { nodes { commit {
@@ -194,7 +194,7 @@ query($owner: String!, $name: String!, $number: Int!) {
 
 /// A reply in a review thread.
 pub const REPLY: &str = "
-mutation($thread: ID!, $body: String!) {
+mutation Reply($thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) {
     comment { url }
   }

@@ -2,6 +2,7 @@
 //! that replays recorded replies.
 
 use crate::forge::ForgeError;
+use crate::forge::record::{self, Counters, Record};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -20,15 +21,31 @@ pub trait Runner: Send + Sync {
 
 pub struct Gh {
     runner: Box<dyn Runner>,
+    record: Option<Record>,
 }
 
 impl Gh {
     pub fn new() -> Gh {
-        Gh::with(Box::new(Spawn))
+        Gh {
+            runner: Box::new(Spawn),
+            record: crate::paths::gh_record().map(Record::new),
+        }
     }
 
+    #[cfg(test)]
     pub fn with(runner: Box<dyn Runner>) -> Gh {
-        Gh { runner }
+        Gh {
+            runner,
+            record: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn recording(runner: Box<dyn Runner>, path: std::path::PathBuf) -> Gh {
+        Gh {
+            runner,
+            record: Some(Record::new(path)),
+        }
     }
 
     /// Runs one GraphQL document and returns its `data`; any `errors` fail
@@ -131,6 +148,37 @@ impl Gh {
     }
 
     fn run(&self, args: &[&str], stdin: &[u8]) -> Result<Reply, ForgeError> {
+        let Some(record) = &self.record else {
+            return self.spawn(args, stdin);
+        };
+        // The counters come in the reply's headers, which `-i` prints
+        // before the body; they're taken off again for the caller.
+        let headed = args.first() == Some(&"api") && !args.contains(&"-i");
+        let mut asked = args.to_vec();
+        if headed {
+            asked.insert(1, "-i");
+        }
+        let started = std::time::Instant::now();
+        let mut reply = self.spawn(&asked, stdin)?;
+        let (head, body) = if reply.stdout.starts_with(b"HTTP/") {
+            split_head(&reply.stdout)
+        } else {
+            (String::new(), &reply.stdout[..])
+        };
+        let what = record::what(args, stdin);
+        record.write(
+            &what,
+            &Counters::read(&head),
+            reply.code,
+            started.elapsed().as_millis(),
+        );
+        if headed {
+            reply.stdout = body.to_vec();
+        }
+        Ok(reply)
+    }
+
+    fn spawn(&self, args: &[&str], stdin: &[u8]) -> Result<Reply, ForgeError> {
         self.runner.run(args, stdin).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => MISSING,
             _ => ForgeError::Failed(format!("couldn't run gh: {e}")),
@@ -446,6 +494,28 @@ mod tests {
                 "gh failed: HTTP 502: Bad Gateway".into()
             ))
         );
+    }
+
+    #[test]
+    fn a_recording_gh_asks_for_the_head_and_hands_back_only_the_body() {
+        let replay = Arc::new(Replay::ok(
+            "HTTP/2.0 200 OK\nX-Ratelimit-Resource: graphql\r\nX-Ratelimit-Used: 7\r\n\r\n\
+             {\"data\":{\"viewer\":{\"login\":\"me\"}}}",
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.jsonl");
+        let gh = Gh::recording(Box::new(replay.clone()), path.clone());
+        let data = gh
+            .graphql("query Viewer { viewer { login } }", json!({}))
+            .unwrap();
+        assert_eq!(data, json!({"viewer": {"login": "me"}}));
+        assert_eq!(replay.args.lock().unwrap()[0][..2], ["api", "-i"]);
+        let line: Value =
+            serde_json::from_str(std::fs::read_to_string(&path).unwrap().trim()).unwrap();
+        assert_eq!(line["what"], "graphql Viewer");
+        assert_eq!(line["budget"], "graphql");
+        assert_eq!(line["used"], 7);
+        assert_eq!(line["status"], 200);
     }
 
     #[test]

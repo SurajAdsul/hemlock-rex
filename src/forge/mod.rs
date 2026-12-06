@@ -6,6 +6,7 @@ mod detail;
 pub mod fake;
 pub mod github;
 pub mod joblog;
+pub mod record;
 
 pub use detail::*;
 pub use joblog::JobLog;

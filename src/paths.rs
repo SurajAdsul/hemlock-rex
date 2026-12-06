@@ -144,6 +144,20 @@ impl std::fmt::Display for Unusable {
 
 impl std::error::Error for Unusable {}
 
+/// Where the request record goes (`forge::record`): the file
+/// `HEMLOCK_GH_RECORD` names, when it's an absolute path outside
+/// HemLock's and other tools' homes (`~/.cache`, `~/.local`, `~/.config`),
+/// so a measuring run never writes among real state. `None` turns the
+/// record off.
+pub fn gh_record() -> Option<PathBuf> {
+    let path = PathBuf::from(non_empty(std::env::var_os("HEMLOCK_GH_RECORD"))?);
+    let home = home().ok()?;
+    let refused = [".cache", ".local", ".config"]
+        .iter()
+        .any(|dir| path.starts_with(home.join(dir)));
+    (path.is_absolute() && !refused).then_some(path)
+}
+
 /// `$XDG_CONFIG_HOME`, else `~/.config`.
 pub fn config_home() -> Result<PathBuf> {
     match non_empty(std::env::var_os("XDG_CONFIG_HOME")) {
