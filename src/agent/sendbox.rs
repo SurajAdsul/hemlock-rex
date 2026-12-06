@@ -8,7 +8,7 @@ use super::deliver::{Outcome, Plan, Router};
 use super::gather::Origin;
 use super::rank::{Candidate, Pane, Route, Target, Why};
 use crate::prompts::picker::view::hint;
-use crate::view::app::{Done, Effect, Screen};
+use crate::view::app::{Done, Effect, Paint, Screen};
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -348,7 +348,7 @@ impl Screen for SendBox {
         Vec::new()
     }
 
-    fn draw(&self, frame: &mut Frame, area: Rect, _: jiff::Timestamp) {
+    fn draw(&self, frame: &mut Frame, area: Rect, _: Paint) {
         let ask = self.mode == Mode::Ask;
         let [preview, question, target] = Layout::vertical([
             Constraint::Fill(1),
@@ -383,7 +383,7 @@ impl Screen for SendBox {
         frame.render_widget(self.target_line(), target);
     }
 
-    fn status(&self, _: jiff::Timestamp) -> Line<'static> {
+    fn status(&self, _: Paint) -> Line<'static> {
         let panes = self
             .choices
             .iter()

@@ -58,6 +58,8 @@ src/
     term.rs          terminal setup, event loop (keys, resize, job results, control requests)
     control.rs       control socket server: open <args>, ask
     widgets.rs       sectioned list, status bar, text input, tabs
+    design.rs        Design: every visual choice of the list, page and diff, its presets,
+                     and SHIPPED, the one the viewer draws with (docs/design-preview.md)
   pulls/
     mod.rs           FEATURE row, `hl pr` command
     section.rs       pure: PrRow into Section (decision 3)
@@ -82,6 +84,8 @@ src/
     comments.rs      comment store (JSON per diff key)
     post.rs          posting a PR diff's comments to the forge
     screen.rs        Diff screen: navigation, selection, comments, ask box
+  dev/               hidden `hemlock dev preview`: the real screens from a snapshot, presets,
+                     ui.toml live reload, --record (docs/design-preview.md)
   agent/
     mod.rs           `hl agents`, `hl ask`, `hl send`
     gather.rs        candidates from Rex (list_blocks, program_status, process)

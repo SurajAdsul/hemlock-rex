@@ -7,6 +7,8 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 pub struct Fake {
+    /// What `list` answers for PRs.
+    pub listing: Option<Listing>,
     pub detail: Option<Detail>,
     /// The PR's diff and head as GitHub has them.
     pub patch: Option<PrPatch>,
@@ -63,8 +65,11 @@ fn none<T>(what: &str) -> Result<T, ForgeError> {
 }
 
 impl Forge for Fake {
-    fn list(&self, _: &Scope, _: ItemState, _: Kind, _: Depth) -> Result<Listing, ForgeError> {
-        none("listing")
+    fn list(&self, _: &Scope, _: ItemState, kind: Kind, _: Depth) -> Result<Listing, ForgeError> {
+        match (&self.listing, kind) {
+            (Some(listing), Kind::Prs) => Ok(listing.clone()),
+            _ => none("listing"),
+        }
     }
 
     fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError> {

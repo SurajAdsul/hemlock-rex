@@ -1,6 +1,7 @@
 mod agent;
 mod clipboard;
 mod config;
+mod dev;
 mod diff;
 mod features;
 mod forge;
@@ -56,6 +57,9 @@ enum Cmd {
     Upgrade(upgrade::UpgradeArgs),
     /// Print the version, as --version does.
     Version,
+    /// Tools for working on HemLock: `dev preview` tries designs.
+    #[command(subcommand, hide = true)]
+    Dev(dev::Cmd),
 }
 
 fn main() -> ExitCode {
@@ -80,6 +84,7 @@ fn main() -> ExitCode {
         Some(Cmd::Agents(args)) => agent::agents(args).map(|()| ExitCode::SUCCESS),
         Some(Cmd::Config(args)) => config::cmd::run(args),
         Some(Cmd::Upgrade(args)) => upgrade::run(args),
+        Some(Cmd::Dev(cmd)) => dev::run(cmd).map(|()| ExitCode::SUCCESS),
     };
     match result {
         Ok(code) => code,

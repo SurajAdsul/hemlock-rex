@@ -7,6 +7,7 @@ use super::layout::{Cell, Code, Layout, Mode, Row};
 use super::patch::{Diff, FileDiff, Kind, Status};
 use super::syntax::{Scope, Span as Token, Syntax};
 use super::theme::Theme;
+use crate::view::design::DiffNumbers;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::ops::Range;
@@ -31,6 +32,7 @@ pub struct Look<'a> {
     pub hscroll: usize,
     /// The files' full contents are still loading, so no fold opens yet.
     pub loading: bool,
+    pub numbers: DiffNumbers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -389,10 +391,11 @@ impl Look<'_> {
         } else {
             " ".repeat(w + 1)
         };
-        let style = match mark {
-            Mark::Cursor => Style::new().bold(),
-            Mark::Selected => Style::new().fg(Color::Yellow),
-            Mark::None => Style::new().fg(accent),
+        let style = match (mark, self.numbers) {
+            (Mark::Cursor, _) => Style::new().bold(),
+            (Mark::Selected, _) => Style::new().fg(Color::Yellow),
+            (Mark::None, DiffNumbers::Coloured) => Style::new().fg(accent),
+            (Mark::None, DiffNumbers::Dim) => Style::new().fg(Color::DarkGray),
         };
         vec![
             marker,
@@ -747,6 +750,7 @@ mod tests {
             wrap,
             hscroll,
             loading: false,
+            numbers: DiffNumbers::Coloured,
         };
         (0..layout.rows.len())
             .flat_map(|row| look.lines(row, Mark::None))
@@ -810,6 +814,7 @@ mod tests {
             wrap: false,
             hscroll: 0,
             loading: false,
+            numbers: DiffNumbers::Coloured,
         };
         let line = &look.lines(2, Mark::None)[0];
         let reversed: Vec<&str> = line

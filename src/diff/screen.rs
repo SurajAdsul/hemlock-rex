@@ -13,7 +13,8 @@ use super::theme::Theme;
 use super::{Done as DiffDone, Job as DiffJob, Load, Loaded};
 use crate::agent::gather::Origin;
 use crate::agent::sendbox::{self, SendBox};
-use crate::view::app::{Done, Effect, Job, Screen};
+use crate::view::app::{Done, Effect, Job, Paint, Screen};
+use crate::view::design::DiffNumbers;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout as Split, Rect};
@@ -511,6 +512,7 @@ impl DiffScreen {
             mode: self.mode,
             wrap: self.wrap,
             hscroll: self.hscroll,
+            numbers: DiffNumbers::Coloured,
         })
     }
 
@@ -1427,8 +1429,8 @@ impl DiffScreen {
         top.min(fill_from)
     }
 
-    fn draw_body(&self, frame: &mut Frame, area: Rect) {
-        let Some(look) = self.look() else {
+    fn draw_body(&self, frame: &mut Frame, area: Rect, numbers: DiffNumbers) {
+        let Some(mut look) = self.look() else {
             let text = match &self.error {
                 Some(err) => Line::from(format!(" {err}")).fg(Color::Red),
                 None => Line::from(format!(" Loading {}…", self.label())).fg(Color::DarkGray),
@@ -1436,6 +1438,7 @@ impl DiffScreen {
             frame.render_widget(Paragraph::new(text), area);
             return;
         };
+        look.numbers = numbers;
         if self.layout.rows.is_empty() {
             let live = if self.spec.source.is_live() {
                 " Watching for changes."
@@ -1951,7 +1954,7 @@ impl Screen for DiffScreen {
         }
     }
 
-    fn draw(&self, frame: &mut Frame, area: Rect, _now: jiff::Timestamp) {
+    fn draw(&self, frame: &mut Frame, area: Rect, paint: Paint) {
         let body = if self.outline.shown {
             let width = self.outline.width.min(area.width / 2);
             let [sidebar, body] =
@@ -1962,11 +1965,11 @@ impl Screen for DiffScreen {
             area
         };
         self.size.set((body.width, body.height));
-        self.draw_body(frame, body);
+        self.draw_body(frame, body, paint.design.diff_numbers);
         self.draw_overlay(frame, area);
     }
 
-    fn status(&self, _now: jiff::Timestamp) -> Line<'static> {
+    fn status(&self, _: Paint) -> Line<'static> {
         let width = usize::from(self.size.get().0);
         let Some(loaded) = &self.loaded else {
             return Line::from(format!(" {}", self.label())).fg(Color::DarkGray);
@@ -2062,7 +2065,13 @@ mod tests {
     fn shown(screen: &DiffScreen, width: u16, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|f| screen.draw(f, f.area(), jiff::Timestamp::now()))
+            .draw(|f| {
+                screen.draw(
+                    f,
+                    f.area(),
+                    crate::view::app::Paint::at(jiff::Timestamp::now()),
+                )
+            })
             .unwrap();
         let buffer = terminal.backend().buffer();
         (0..height)
@@ -2558,7 +2567,9 @@ mod tests {
             None,
             "no trailing run yet"
         );
-        let status = screen.status(jiff::Timestamp::now()).to_string();
+        let status = screen
+            .status(crate::view::app::Paint::at(jiff::Timestamp::now()))
+            .to_string();
         assert!(status.contains("loading files…"), "{status}");
 
         deliver(&mut screen, &stages[1]);
@@ -2567,7 +2578,9 @@ mod tests {
             row_of(&shown, "⋯ 12 unmodified lines").is_some(),
             "{shown:#?}"
         );
-        let status = screen.status(jiff::Timestamp::now()).to_string();
+        let status = screen
+            .status(crate::view::app::Paint::at(jiff::Timestamp::now()))
+            .to_string();
         assert!(!status.contains("loading"), "{status}");
     }
 
@@ -2767,7 +2780,9 @@ mod tests {
     }
 
     fn status_of(screen: &DiffScreen) -> String {
-        screen.status(jiff::Timestamp::now()).to_string()
+        screen
+            .status(crate::view::app::Paint::at(jiff::Timestamp::now()))
+            .to_string()
     }
 
     fn to_fold(screen: &mut DiffScreen) {

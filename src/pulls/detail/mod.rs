@@ -9,7 +9,7 @@ use crate::forge::{
 };
 use crate::pulls::cache::PartData;
 use crate::pulls::send::PrFacts;
-use crate::view::app::{Done, Effect, Job, Screen};
+use crate::view::app::{Done, Effect, Job, Paint, Screen};
 use crate::view::input::{self, Input};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -1008,12 +1008,12 @@ impl Screen for Detail {
         vec![]
     }
 
-    fn draw(&self, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
-        draw::draw(self, frame, area, now);
+    fn draw(&self, frame: &mut Frame, area: Rect, paint: Paint) {
+        draw::draw(self, frame, area, paint);
     }
 
-    fn status(&self, now: jiff::Timestamp) -> Line<'static> {
-        draw::status(self, now)
+    fn status(&self, paint: Paint) -> Line<'static> {
+        draw::status(self, paint.now)
     }
 
     fn keys(&self) -> Line<'static> {

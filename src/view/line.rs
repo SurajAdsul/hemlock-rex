@@ -62,12 +62,9 @@ pub fn unindent(mut line: Line<'static>) -> (usize, Line<'static>) {
 }
 
 /// A key line, one style with its hints joined by ` · `, cut to `room`
-/// columns by dropping whole hints from its end; `? keys`, which lists
-/// them all, stays last.
-pub fn fit_hints(keys: Line<'static>, room: usize) -> Line<'static> {
-    if keys.width() <= room {
-        return keys;
-    }
+/// columns, and to `most` hints when it has `? keys`, by dropping whole
+/// hints from its end; `? keys`, which lists them all, stays last.
+pub fn fit_hints(keys: Line<'static>, room: usize, most: usize) -> Line<'static> {
     let style = keys
         .spans
         .first()
@@ -78,6 +75,11 @@ pub fn fit_hints(keys: Line<'static>, room: usize) -> Line<'static> {
         .iter()
         .position(|&hint| hint == HELP)
         .map(|at| hints.remove(at));
+    // Only a line with `? keys` can leave hints out while there's room.
+    let most = if help.is_some() { most } else { usize::MAX };
+    if keys.width() <= room && hints.len() <= most {
+        return keys;
+    }
     let line = |n: usize| {
         hints[..n]
             .iter()
@@ -86,7 +88,7 @@ pub fn fit_hints(keys: Line<'static>, room: usize) -> Line<'static> {
             .collect::<Vec<_>>()
             .join(HINT_GAP)
     };
-    let shown = (0..=hints.len())
+    let shown = (0..=hints.len().min(most))
         .rev()
         .map(line)
         .find(|line| line.width() <= room)

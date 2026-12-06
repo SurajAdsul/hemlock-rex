@@ -318,6 +318,26 @@ fn request(
     }
 }
 
+/// cli/cli#15111's page, review threads and checks, and a failed job's
+/// log, as GitHub answered them when they were recorded for the tests and
+/// parsed as a live answer is: the design preview's bundled sample.
+pub fn sample() -> anyhow::Result<(Detail, Vec<Thread>, Vec<CheckGroup>, String)> {
+    let data = |text: &str| -> anyhow::Result<Value> {
+        Ok(serde_json::from_str::<Value>(text)?["data"].take())
+    };
+    let repo: RepoId = "cli/cli".parse()?;
+    Ok((
+        detail::detail(
+            &repo,
+            15111,
+            &data(include_str!("fixtures/detail-pr.json"))?,
+        )?,
+        detail::threads(&data(include_str!("fixtures/threads.json"))?)?,
+        detail::checks(&data(include_str!("fixtures/checks.json"))?)?,
+        detail::log(include_bytes!("fixtures/job-log.txt")),
+    ))
+}
+
 fn review_requested(repo: &RepoId, who: &str) -> String {
     format!("repo:{repo} is:pr is:open archived:false sort:updated-desc review-requested:{who}")
 }

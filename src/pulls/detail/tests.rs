@@ -90,7 +90,9 @@ fn issue() -> Detail {
 
 fn screen(d: &Detail, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    terminal.draw(|f| d.draw(f, f.area(), now())).unwrap();
+    terminal
+        .draw(|f| d.draw(f, f.area(), crate::view::app::Paint::at(now())))
+        .unwrap();
     let buffer = terminal.backend().buffer().clone();
     (0..height)
         .map(|y| {
@@ -640,7 +642,9 @@ fn s_offers_the_send_actions_that_apply_to_the_pr() {
         panic!("a menu");
     };
     let mut terminal = Terminal::new(TestBackend::new(70, 6)).unwrap();
-    terminal.draw(|f| menu.draw(f, f.area(), now())).unwrap();
+    terminal
+        .draw(|f| menu.draw(f, f.area(), crate::view::app::Paint::at(now())))
+        .unwrap();
     let buffer = terminal.backend().buffer().clone();
     let text: String = (0..6)
         .flat_map(|y| (0..70).map(move |x| (x, y)))
@@ -723,7 +727,7 @@ fn a_saved_copy_paints_at_once_and_says_its_refreshing() {
         "{shown}"
     );
     assert_eq!(
-        d.status(now()).to_string(),
+        d.status(crate::view::app::Paint::at(now())).to_string(),
         "   Refreshing… showing the copy saved 5m ago"
     );
 
@@ -748,7 +752,7 @@ fn a_saved_copy_paints_at_once_and_says_its_refreshing() {
         item: item(15111),
         result: github("checks.json").checks(&item(15111)),
     });
-    assert_eq!(d.status(now()).to_string(), "");
+    assert_eq!(d.status(crate::view::app::Paint::at(now())).to_string(), "");
     press(&mut d, "m");
     assert!(matches!(d.mode, Mode::Choose { .. }), "merge works now");
 }
@@ -762,7 +766,7 @@ fn a_failed_refresh_keeps_the_saved_copy_and_says_why() {
     });
     assert!(screen(&d, 100, 30).contains("Status"), "still shown");
     assert_eq!(
-        d.status(now()).to_string(),
+        d.status(crate::view::app::Paint::at(now())).to_string(),
         "   Couldn't refresh cli/cli#15111: network error: couldn't reach GitHub · showing the copy saved 5m ago"
     );
     assert!(
@@ -793,7 +797,7 @@ fn a_saved_copy_never_replaces_a_fresh_one() {
         },
     });
     assert!(!d.threads.value.as_ref().unwrap().is_empty());
-    assert_eq!(d.status(now()).to_string(), "");
+    assert_eq!(d.status(crate::view::app::Paint::at(now())).to_string(), "");
 }
 
 #[test]
@@ -838,7 +842,9 @@ fn a_wide_pane_centres_the_page_and_its_key_line() {
     let d = pr();
     let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
     terminal
-        .draw(|f| crate::view::app::draw_screen(f, &d, None, now()))
+        .draw(|f| {
+            crate::view::app::draw_screen(f, f.area(), &d, None, crate::view::app::Paint::at(now()))
+        })
         .unwrap();
     let buffer = terminal.backend().buffer().clone();
     let row = |y: u16| -> String { (0..160).map(|x| buffer[(x, y)].symbol()).collect() };
@@ -861,7 +867,15 @@ fn the_key_line_stays_in_the_column_dropping_whole_hints_and_keeping_the_help_ke
     for width in [30, 40, 60, 80, 100, 160, 235] {
         let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
         terminal
-            .draw(|f| crate::view::app::draw_screen(f, &d, None, now()))
+            .draw(|f| {
+                crate::view::app::draw_screen(
+                    f,
+                    f.area(),
+                    &d,
+                    None,
+                    crate::view::app::Paint::at(now()),
+                )
+            })
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         let keys: String = (0..width).map(|x| buffer[(x, 19)].symbol()).collect();

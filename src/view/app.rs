@@ -6,7 +6,9 @@
 //! terminal, `gh` or Rex.
 
 use super::control::{self, Incoming, Request};
+use super::design::{Design, Keys};
 use super::line;
+use crate::dev::preview::Preview;
 use crate::forge::{
     Action, CheckGroup, Depth, Detail, DetailKind, Forge, ForgeError, ItemRef, ItemState, Kind,
     Listing, PrHead, Scope, Thread,
@@ -39,9 +41,9 @@ pub trait Screen {
     }
     /// A background job this screen asked for has finished.
     fn done(&mut self, done: &Done) -> Vec<Effect>;
-    fn draw(&self, frame: &mut Frame, area: Rect, now: jiff::Timestamp);
+    fn draw(&self, frame: &mut Frame, area: Rect, paint: Paint);
     /// What the status bar says when there's no message.
-    fn status(&self, now: jiff::Timestamp) -> Line<'static>;
+    fn status(&self, paint: Paint) -> Line<'static>;
     fn keys(&self) -> Line<'static>;
     /// Called every tick, for a screen that runs work of its own (the
     /// send box gathers and delivers off the UI thread).
@@ -58,19 +60,36 @@ pub trait Screen {
         Vec::new()
     }
     /// Reads like a page, so it and its status and key lines draw in the
-    /// centred [`PAGE_WIDTH`] column rather than across a wide pane.
+    /// centred page column ([`Design::width`]) rather than across a wide
+    /// pane.
     fn page(&self) -> bool {
         false
     }
 }
 
-/// The page column: 96 columns of text plus the 3-column gutter and the
-/// 1-column margin page screens draw inside it.
-const PAGE_WIDTH: u16 = 100;
+/// What a frame is drawn with besides the screen's own state.
+#[derive(Debug, Clone, Copy)]
+pub struct Paint {
+    pub now: jiff::Timestamp,
+    pub design: Design,
+}
 
-/// `area` narrowed to [`PAGE_WIDTH`] and centred; all of it when narrower.
-fn page_column(area: Rect) -> Rect {
-    let width = area.width.min(PAGE_WIDTH);
+impl Paint {
+    /// The shipped design at `now`.
+    pub fn at(now: jiff::Timestamp) -> Paint {
+        Paint {
+            now,
+            design: Design::default(),
+        }
+    }
+}
+
+/// The hints a short key line keeps before `? keys`.
+const SHORT_KEYS: usize = 4;
+
+/// `area` narrowed to `width` and centred; all of it when narrower.
+fn page_column(area: Rect, width: u16) -> Rect {
+    let width = area.width.min(width);
     Rect {
         x: area.x + (area.width - width) / 2,
         width,
@@ -397,6 +416,7 @@ struct App {
     /// id. Answers carry no attempt, so while one is out a failure is
     /// taken as its answer and leaves a later attempt's guard standing.
     abandoned: HashMap<(String, u64), usize>,
+    preview: Option<Preview>,
 }
 
 /// A diff comment on its way to the forge.
@@ -474,6 +494,26 @@ const TICK: Duration = Duration::from_millis(100);
 
 /// Runs the viewer on `screen` until a screen quits or the stack empties.
 pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()> {
+    run_with(screen, effects, env, None)
+}
+
+/// [`run`] under the design preview, which takes its keys first, picks
+/// the design and has a line under the screen.
+pub fn run_preview(
+    screen: Box<dyn Screen>,
+    effects: Vec<Effect>,
+    env: Env,
+    preview: Preview,
+) -> Result<()> {
+    run_with(screen, effects, env, Some(preview))
+}
+
+fn run_with(
+    screen: Box<dyn Screen>,
+    effects: Vec<Effect>,
+    env: Env,
+    preview: Option<Preview>,
+) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let control_tx = tx.clone();
     let server = env.block.as_ref().map(|block| {
@@ -483,6 +523,7 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
         )
     });
     let mut app = App::new(screen, env, tx);
+    app.preview = preview;
     if let Some(Err(err)) = &server {
         app.say(format!("no control socket: {err:#}"));
     }
@@ -552,6 +593,7 @@ impl App {
             posting: HashMap::new(),
             abandoned: HashMap::new(),
             posted: HashMap::new(),
+            preview: None,
         }
     }
 
@@ -564,6 +606,9 @@ impl App {
             let now = jiff::Timestamp::now();
             if self.message.as_ref().is_some_and(Message::expired) {
                 self.message = None;
+            }
+            if let Some(preview) = &mut self.preview {
+                preview.poll();
             }
             terminal.draw(|frame| self.draw(frame, now))?;
             let wake = self.stack.last().and_then(|top| top.wake);
@@ -642,7 +687,10 @@ impl App {
     fn handle(&mut self, msg: Msg) -> Vec<Effect> {
         match msg {
             Msg::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => {
-                self.call_top(|top| top.key(key))
+                match self.preview.as_mut().and_then(|p| p.key(key)) {
+                    Some(effects) => effects,
+                    None => self.call_top(|top| top.key(key)),
+                }
             }
             Msg::Input(Event::Paste(text)) => self.call_top(|top| top.paste(&text)),
             Msg::Input(_) => Vec::new(),
@@ -1114,7 +1162,23 @@ impl App {
             return;
         };
         let message = self.message.as_ref().map(|m| (m.text.as_str(), m.warn));
-        draw_screen(frame, top.as_ref(), message, now);
+        let (mut area, mut paint) = (frame.area(), Paint::at(now));
+        if let Some(preview) = &self.preview {
+            paint.design = preview.design();
+            let [screen, line] =
+                Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+            // From the column's edge, but on to the pane's: it isn't part
+            // of the design being tried.
+            let x = page_column(line, paint.design.width).x;
+            let line = Rect {
+                x,
+                width: line.right() - x,
+                ..line
+            };
+            frame.render_widget(preview.line(usize::from(line.width)), line);
+            area = screen;
+        }
+        draw_screen(frame, area, top.as_ref(), message, paint);
     }
 }
 
@@ -1127,12 +1191,16 @@ impl App {
 /// keeps its most important hints, whole, and `? keys` last.
 pub fn draw_screen(
     frame: &mut Frame,
+    pane: Rect,
     top: &dyn Screen,
     message: Option<(&str, bool)>,
-    now: jiff::Timestamp,
+    paint: Paint,
 ) {
-    let pane = frame.area();
-    let column = if top.page() { page_column(pane) } else { pane };
+    let column = if top.page() {
+        page_column(pane, paint.design.width)
+    } else {
+        pane
+    };
     let (status_indent, status_line) = match message {
         // A message starts where the screen's own status line does.
         Some((text, warn)) => {
@@ -1140,7 +1208,7 @@ pub fn draw_screen(
             let indent = if top.page() { 3 } else { 1 };
             (indent, Line::from(text.to_owned()).fg(colour))
         }
-        None => line::unindent(top.status(now)),
+        None => line::unindent(top.status(paint)),
     };
     let (keys_indent, keys) = line::unindent(top.keys());
     let right = column.right();
@@ -1156,7 +1224,15 @@ pub fn draw_screen(
             shifted
         }
     };
-    let keys = line::fit_hints(keys, usize::from(right - natural(keys_indent).min(edge)));
+    let most = match paint.design.keys {
+        Keys::Full => usize::MAX,
+        Keys::Short => SHORT_KEYS,
+    };
+    let keys = line::fit_hints(
+        keys,
+        usize::from(right - natural(keys_indent).min(edge)),
+        most,
+    );
     let status_x = start(status_indent, status_line.width());
     let keys_x = start(keys_indent, keys.width());
     let rows = status_line
@@ -1181,7 +1257,7 @@ pub fn draw_screen(
             width: column.width,
             ..body
         },
-        now,
+        paint,
     );
     frame.render_widget(
         Paragraph::new(status_line).wrap(Wrap { trim: false }),
@@ -1241,8 +1317,8 @@ mod tests {
         fn done(&mut self, _: &Done) -> Vec<Effect> {
             vec![]
         }
-        fn draw(&self, _: &mut Frame, _: Rect, _: jiff::Timestamp) {}
-        fn status(&self, _: jiff::Timestamp) -> Line<'static> {
+        fn draw(&self, _: &mut Frame, _: Rect, _: Paint) {}
+        fn status(&self, _: Paint) -> Line<'static> {
             Line::default()
         }
         fn keys(&self) -> Line<'static> {
@@ -1316,6 +1392,75 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Hands the app finished jobs until `shown` has `text`.
+    fn until_shown(app: &mut App, rx: &Receiver<Msg>, text: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let screen = shown(app);
+            if screen.contains(text) {
+                return screen;
+            }
+            assert!(Instant::now() < deadline, "no {text:?} in\n{screen}");
+            if let Ok(msg) = rx.recv_timeout(Duration::from_millis(50)) {
+                let effects = app.handle(msg);
+                assert!(app.run_effects(effects).unwrap());
+            }
+        }
+    }
+
+    fn press_key(app: &mut App, code: ratatui::crossterm::event::KeyCode) {
+        let key = KeyEvent::new(code, ratatui::crossterm::event::KeyModifiers::NONE);
+        let effects = app.handle(Msg::Input(Event::Key(key)));
+        assert!(app.run_effects(effects).unwrap());
+    }
+
+    #[test]
+    fn the_preview_draws_the_snapshot_through_its_own_forge_and_switches_presets_and_screens() {
+        use crate::dev::preview::{Preview, View};
+        use crate::dev::snapshot::{Snapshot, SnapshotForge};
+        use crate::view::design::Preset;
+        use ratatui::crossterm::event::KeyCode;
+        let home = tempfile::tempdir().unwrap();
+        let snap = Snapshot::bundled(jiff::Timestamp::now()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        // The snapshot's forge is the only one: nothing reaches gh.
+        let env = Env {
+            forge: Arc::new(SnapshotForge::new(snap.clone())),
+            dirs: Dirs::under(home.path()),
+            open: |_| Ok(vec![]),
+            block: None,
+        };
+        let mut app = App::new(Box::new(Idle), env, tx);
+        let preview = Preview::new(
+            Preset::Current,
+            home.path().join("ui.toml"),
+            View::List,
+            Arc::new(snap),
+            "bundled cli/cli".to_owned(),
+        );
+        let start = preview.start();
+        app.preview = Some(preview);
+        assert!(app.run_effects(start).unwrap());
+        let list = until_shown(&mut app, &rx, "✓ CI");
+        assert!(
+            list.lines().last().unwrap().contains("preview  1 current"),
+            "{list}"
+        );
+        press_key(&mut app, KeyCode::Char('4'));
+        let exceptions = shown(&app);
+        assert!(!exceptions.contains("✓ CI"), "{exceptions}");
+        assert!(exceptions.lines().last().unwrap().contains("4 exceptions"));
+        press_key(&mut app, KeyCode::Down);
+        assert!(shown(&app).contains("▌"), "arrows still move the cursor");
+        press_key(&mut app, KeyCode::Tab);
+        until_shown(&mut app, &rx, "How did you test this change?");
+        press_key(&mut app, KeyCode::Tab);
+        let diff = until_shown(&mut app, &rx, "emptyBranchError");
+        assert!(diff.contains("develop.go"), "{diff}");
+        press_key(&mut app, KeyCode::Tab);
+        until_shown(&mut app, &rx, "Pull requests 16");
     }
 
     fn asked(fake: &Fake) -> Vec<String> {

@@ -8,7 +8,7 @@ use crate::agent::sendbox::{Mode, SendBox};
 use crate::config::Config;
 use crate::paths::Dirs;
 use crate::prompts::store::Library;
-use crate::view::app::{Done, Effect, Job, Screen};
+use crate::view::app::{Done, Effect, Job, Paint, Screen};
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -149,7 +149,7 @@ impl Screen for SendMenu {
         }
     }
 
-    fn draw(&self, frame: &mut Frame, area: Rect, _now: jiff::Timestamp) {
+    fn draw(&self, frame: &mut Frame, area: Rect, _: Paint) {
         let mut lines = vec![Line::default()];
         for (n, action) in self.actions.iter().enumerate() {
             let picked = n == self.selected;
@@ -188,7 +188,7 @@ impl Screen for SendMenu {
         );
     }
 
-    fn status(&self, _now: jiff::Timestamp) -> Line<'static> {
+    fn status(&self, _: Paint) -> Line<'static> {
         Line::from(format!(" {} · {}", self.pr.title, self.pr.branch)).fg(Color::DarkGray)
     }
 
@@ -230,7 +230,13 @@ mod tests {
     fn shown(screen: &dyn Screen) -> String {
         let mut terminal = Terminal::new(TestBackend::new(70, 8)).unwrap();
         terminal
-            .draw(|f| screen.draw(f, f.area(), jiff::Timestamp::now()))
+            .draw(|f| {
+                screen.draw(
+                    f,
+                    f.area(),
+                    crate::view::app::Paint::at(jiff::Timestamp::now()),
+                )
+            })
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         (0..8)

@@ -9,7 +9,8 @@ use crate::forge::{
     Ci, ForgeError, IssueRow, IssueState, ItemRef, ItemState, Kind, Listing, PrRow, PrState,
     RepoId, Review, Rows, Scope,
 };
-use crate::view::app::{Done, Effect, Job, Screen};
+use crate::view::app::{Done, Effect, Job, Paint, Screen};
+use crate::view::design::{self, CiMark, Design, Dot, Neutral};
 use crate::view::line::spread;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -496,13 +497,18 @@ impl Screen for List {
         })]
     }
 
-    fn draw(&self, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
+    fn draw(&self, frame: &mut Frame, area: Rect, paint: Paint) {
+        let design = paint.design;
         // A short pane loses the blank lines, top first, then the blank
         // after each row and then the details, before the cursor's row
         // would no longer fit.
+        let lines = match design.rows {
+            design::Rows::TwoLine => 2,
+            design::Rows::OneLine => 1,
+        } + u16::from(design.gap);
         let row_height: u16 = match area.height {
-            5.. => 3,
-            4 => 2,
+            5.. => lines,
+            4 => lines.min(2),
             _ => 1,
         };
         let blanks = area.height.saturating_sub(2 + row_height).min(3);
@@ -516,7 +522,7 @@ impl Screen for List {
             Constraint::Fill(1),
         ])
         .areas(area);
-        frame.render_widget(self.header(usize::from(area.width)), header);
+        frame.render_widget(self.header(usize::from(area.width), &design), header);
         let prompt = Span::raw(format!("{GUTTER}/  ")).fg(Color::DarkGray);
         let typed = if self.filter.is_empty() {
             Span::raw("Filter by title, number, author or branch").fg(Color::DarkGray)
@@ -524,10 +530,31 @@ impl Screen for List {
             Span::raw(self.filter.clone())
         };
         let typed_at = filter.x + prompt.width() as u16;
-        frame.render_widget(Line::from(vec![prompt, typed]), filter);
+        let fresh = match (design.updated, self.slot().and_then(|s| s.listing.as_ref())) {
+            (design::Updated::Header, Some(listing)) => vec![
+                Span::raw(format!(
+                    "updated {}",
+                    design.ago(listing.fetched, paint.now)
+                ))
+                .fg(Color::DarkGray),
+            ],
+            _ => vec![],
+        };
+        let line = match fresh.is_empty() {
+            true => Line::from(vec![prompt, typed]),
+            false => spread(vec![prompt, typed], fresh, usize::from(filter.width)),
+        };
+        frame.render_widget(line, filter);
         frame.set_cursor_position((typed_at + self.filter.width() as u16, filter.y));
 
-        let entries = self.entries();
+        let mut entries = self.entries();
+        let headers = entries
+            .iter()
+            .filter(|e| matches!(e, Entry::Header(..)))
+            .count();
+        if headers == 1 && !design.lone_section {
+            entries.retain(|e| !matches!(e, Entry::Header(..)));
+        }
         if entries.is_empty() {
             frame.render_widget(
                 Paragraph::new(self.empty_text())
@@ -540,6 +567,7 @@ impl Screen for List {
         }
         let queue = self.scope() == Scope::Queue;
         let width = usize::from(body.width);
+        let style = RowStyle::new(&entries, queue, width, paint);
         let selected = self.selected_index(&entries);
         let items: Vec<ListItem> = entries
             .iter()
@@ -547,9 +575,11 @@ impl Screen for List {
             .map(|(i, entry)| {
                 let marked = Some(i) == selected;
                 let mut lines = match entry {
-                    Entry::Header(section, count) => section_line(*section, *count, width).into(),
-                    Entry::Pr(pr) => pr_lines(pr, queue, marked, width, now),
-                    Entry::Issue(issue) => issue_lines(issue, queue, marked, width, now),
+                    Entry::Header(section, count) => {
+                        section_line(*section, *count, width, &design).into()
+                    }
+                    Entry::Pr(pr) => pr_lines(pr, marked, &style),
+                    Entry::Issue(issue) => issue_lines(issue, marked, &style),
                 };
                 lines.lines.truncate(usize::from(row_height));
                 ListItem::new(lines)
@@ -564,15 +594,17 @@ impl Screen for List {
         self.draw_help(frame, area);
     }
 
-    fn status(&self, now: jiff::Timestamp) -> Line<'static> {
+    fn status(&self, paint: Paint) -> Line<'static> {
         let Some(slot) = self.slot() else {
             return Line::default();
         };
         let age = slot
             .listing
             .as_ref()
-            .map(|l| ago(l.fetched, now))
+            .map(|l| paint.design.ago(l.fetched, paint.now))
             .unwrap_or_default();
+        // The header says how fresh the rows are, so this needn't.
+        let header = paint.design.updated == design::Updated::Header;
         let dim = |text: String| Line::from(format!("{GUTTER}{text}")).fg(Color::DarkGray);
         match (&slot.error, &slot.listing, slot.loading) {
             (_, None, true) => dim("Loading…".to_owned()),
@@ -584,6 +616,10 @@ impl Screen for List {
             ]),
             (Some(err), None, false) => Line::from(format!("{GUTTER}{err}")).fg(Color::Red),
             (None, Some(l), false) => match &l.warning {
+                Some(warning) if header => {
+                    Line::from(format!("{GUTTER}{warning}")).fg(Color::Yellow)
+                }
+                None if header => Line::default(),
                 Some(warning) => Line::from(vec![
                     Span::raw(format!("{GUTTER}{warning}")).fg(Color::Yellow),
                     Span::raw(format!(" · updated {age}")).fg(Color::DarkGray),
@@ -649,7 +685,7 @@ impl List {
 
     /// Where, the PR and issue tabs with their counts, and the open or
     /// closed switch at the right.
-    fn header(&self, width: usize) -> Line<'static> {
+    fn header(&self, width: usize, design: &Design) -> Line<'static> {
         let count = |n: Option<usize>| n.map(|n| format!(" {n}")).unwrap_or_default();
         let len = |kind| {
             self.slot_of(kind)
@@ -666,8 +702,7 @@ impl List {
         };
         let state = |label: &str, on: bool, colour: Color| {
             if on {
-                Span::raw(label.to_owned())
-                    .fg(colour)
+                Span::styled(label.to_owned(), design.plain(colour))
                     .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
             } else {
                 Span::raw(label.to_owned()).fg(Color::DarkGray)
@@ -754,11 +789,9 @@ const GAP: &str = " · ";
 /// The columns left of the header, the filter and each row's icon; the
 /// cursor's bar sits in it.
 const GUTTER: &str = "   ";
-/// Where a row's title and the details under it start.
-const TEXT_AT: usize = 6;
 
 /// A section's name, how many rows it has, and a rule to the edge.
-fn section_line(section: Section, count: usize, width: usize) -> Line<'static> {
+fn section_line(section: Section, count: usize, width: usize, design: &Design) -> Line<'static> {
     let colour = match section {
         Section::NeedsYourReview => Color::Cyan,
         Section::YourPrsNeedAction => Color::Yellow,
@@ -770,7 +803,7 @@ fn section_line(section: Section, count: usize, width: usize) -> Line<'static> {
     let rule = width.saturating_sub(GUTTER.len() + title.width() + count.width() + 3);
     Line::from(vec![
         Span::raw(GUTTER),
-        Span::raw(title).fg(colour).bold(),
+        Span::styled(title, design.plain(colour)).bold(),
         Span::raw(format!(" {count} ")).fg(Color::DarkGray),
         Span::raw("─".repeat(rule)).fg(Color::DarkGray),
     ])
@@ -794,119 +827,274 @@ fn number(item: &ItemRef, queue: bool) -> String {
     }
 }
 
-/// A row: its title with `number` at the right; under it, the details,
-/// people and attention on the left and `right` against the edge; then a
-/// blank line.
-fn row_lines(
-    marked: bool,
-    icon: Span<'static>,
-    title: &str,
-    number: String,
-    details: Vec<Vec<Span<'static>>>,
-    right: Vec<Span<'static>>,
+/// What every row of one frame is drawn with.
+struct RowStyle {
+    queue: bool,
     width: usize,
-) -> Text<'static> {
-    let title = if marked {
-        Span::raw(title.to_owned()).bold()
-    } else {
-        Span::raw(title.to_owned())
-    };
-    let first = spread(
-        vec![bar(marked), icon, Span::raw("  "), title],
-        vec![Span::raw(number).fg(Color::DarkGray)],
-        width,
-    );
-    let mut left = vec![bar(marked), Span::raw(" ".repeat(TEXT_AT - GUTTER.len()))];
-    for (i, part) in details.into_iter().enumerate() {
-        if i > 0 {
-            left.push(Span::raw(GAP).fg(Color::DarkGray));
-        }
-        left.extend(part);
-    }
-    Text::from(vec![first, spread(left, right, width), Line::default()])
+    paint: Paint,
+    /// The widest number and right-hand figures of the rows, so one-line
+    /// rows line them up.
+    numbers: usize,
+    rights: usize,
 }
 
-fn pr_lines(
-    pr: &PrRow,
-    queue: bool,
-    marked: bool,
-    width: usize,
-    now: jiff::Timestamp,
-) -> Text<'static> {
-    let icon = match (pr.state, pr.draft) {
-        (PrState::Merged, _) => Span::raw("◆").fg(Color::Magenta),
-        (PrState::Closed, _) => Span::raw("✕").fg(Color::Red),
-        (PrState::Open, true) => Span::raw("○").fg(Color::DarkGray),
-        (PrState::Open, false) => Span::raw("●").fg(Color::Green),
+impl RowStyle {
+    fn new(entries: &[Entry], queue: bool, width: usize, paint: Paint) -> RowStyle {
+        let widest = |f: &dyn Fn(&Entry) -> usize| entries.iter().map(f).max().unwrap_or(0);
+        RowStyle {
+            numbers: widest(&|e| e.item().map_or(0, |item| number(item, queue).width())),
+            rights: widest(&|e| match e {
+                Entry::Header(..) => 0,
+                Entry::Pr(pr) => cells(&pr_right(pr, &paint.design)),
+                Entry::Issue(issue) => cells(&issue_right(issue)),
+            }),
+            queue,
+            width,
+            paint,
+        }
+    }
+
+    fn design(&self) -> &Design {
+        &self.paint.design
+    }
+
+    /// The row's state glyph, or the blank that keeps titles in line;
+    /// `None` when the design has no glyph column.
+    fn icon(&self, glyph: &'static str, colour: Color, draft: bool) -> Option<Span<'static>> {
+        match self.design().dot {
+            Dot::Always => Some(Span::styled(glyph, self.design().calm(colour))),
+            Dot::Draft if draft => Some(Span::raw("○").fg(Color::DarkGray)),
+            Dot::Draft => Some(Span::raw(" ")),
+            Dot::None => None,
+        }
+    }
+
+    /// The row's number; on one line, padded to line up with the others.
+    fn number(&self, item: &ItemRef) -> Span<'static> {
+        let text = match self.design().rows {
+            design::Rows::TwoLine => number(item, self.queue),
+            design::Rows::OneLine => format!("{:>w$}", number(item, self.queue), w = self.numbers),
+        };
+        match self.design().figures {
+            design::Figures::Plain => Span::raw(text),
+            _ => Span::raw(text).fg(Color::DarkGray),
+        }
+    }
+}
+
+fn cells(spans: &[Span]) -> usize {
+    spans.iter().map(|s| s.content.width()).sum()
+}
+
+/// A PR or an issue, in the parts a row lays out.
+struct Row {
+    icon: Option<Span<'static>>,
+    title: String,
+    number: Span<'static>,
+    author: String,
+    when: String,
+    /// What it needs, each part one or more spans.
+    attention: Vec<Vec<Span<'static>>>,
+    /// The size and CI, or the comment count.
+    right: Vec<Span<'static>>,
+}
+
+/// The fewest columns a one-line row leaves its title before it drops
+/// what the row needs.
+const TITLE_ROOM: usize = 24;
+
+/// A row. Two-line: the title with the number at the right; under it the
+/// author, when and what it needs on the left and `right` against the
+/// edge. One-line: the title, then what it needs, when, `right` and the
+/// number, each lined up down the list. Then a blank line, if the design
+/// has one.
+fn row_lines(row: Row, marked: bool, style: &RowStyle) -> Text<'static> {
+    let width = style.width;
+    let dim = |s: String| Span::raw(s).fg(Color::DarkGray);
+    let title = if marked {
+        Span::raw(row.title).bold()
+    } else {
+        Span::raw(row.title)
     };
-    let dim = |s: String| vec![Span::raw(s).fg(Color::DarkGray)];
-    let mut parts = vec![dim(pr.author.clone()), dim(ago(pr.updated, now))];
+    let mut lead = vec![bar(marked)];
+    if let Some(icon) = row.icon {
+        lead.extend([icon, Span::raw("  ")]);
+    }
+    let text_at = cells(&lead);
+    let joined = |parts: Vec<Vec<Span<'static>>>| {
+        let mut spans = Vec::new();
+        for (i, part) in parts.into_iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::raw(GAP).fg(Color::DarkGray));
+            }
+            spans.extend(part);
+        }
+        spans
+    };
+    // On one line, set off from the title it follows.
+    let after_title = |parts: Vec<Vec<Span<'static>>>| {
+        let mut spans = joined(parts);
+        if !spans.is_empty() {
+            spans.insert(0, Span::raw(" "));
+        }
+        spans
+    };
+    let mut lines = match style.design().rows {
+        design::Rows::TwoLine => {
+            let mut parts = vec![vec![dim(row.author)], vec![dim(row.when)]];
+            parts.extend(row.attention);
+            let mut left = vec![bar(marked), Span::raw(" ".repeat(text_at - GUTTER.len()))];
+            left.extend(joined(parts));
+            lead.push(title);
+            vec![
+                spread(lead, vec![row.number], width),
+                spread(left, row.right, width),
+            ]
+        }
+        // No author: what it needs and how old it is say more on one line.
+        design::Rows::OneLine => {
+            let pad = style.rights.saturating_sub(cells(&row.right));
+            let mut fixed = vec![
+                dim(format!("{:>5}", row.when)),
+                Span::raw(" ".repeat(pad + 3)),
+            ];
+            fixed.extend(row.right);
+            fixed.extend([Span::raw("  "), row.number]);
+            // A narrow pane drops what the row needs, last first, before
+            // the title.
+            let mut attention = row.attention;
+            let mut end = after_title(attention.clone());
+            while !attention.is_empty()
+                && width.saturating_sub(text_at + cells(&end) + cells(&fixed)) < TITLE_ROOM
+            {
+                attention.pop();
+                end = after_title(attention.clone());
+            }
+            end.extend(fixed);
+            lead.push(title);
+            vec![spread(lead, end, width)]
+        }
+    };
+    if style.design().gap {
+        lines.push(Line::default());
+    }
+    Text::from(lines)
+}
+
+/// The CI glyph or label in a slot of its own width, so CI lines up down
+/// the right edge.
+fn ci_mark(ci: Ci, design: &Design) -> Span<'static> {
+    let slot = match design.ci {
+        CiMark::Glyph => 1,
+        CiMark::Label | CiMark::HidePassing => 4,
+    };
+    let (glyph, style) = match ci {
+        Ci::None => return Span::raw(" ".repeat(slot)),
+        Ci::Passing if design.ci == CiMark::HidePassing => return Span::raw(" ".repeat(slot)),
+        Ci::Passing => ("✓", design.calm(Color::Green)),
+        Ci::Failing => ("✗", Style::new().fg(Color::Red)),
+        Ci::Pending => ("●", design.calm(Color::Yellow)),
+    };
+    match design.ci {
+        CiMark::Glyph => Span::styled(glyph, style),
+        CiMark::Label | CiMark::HidePassing => Span::styled(format!("{glyph} CI"), style),
+    }
+}
+
+/// A PR's size, then its CI in a slot of its own.
+fn pr_right(pr: &PrRow, design: &Design) -> Vec<Span<'static>> {
+    let mut right = design.size(pr.size.added, pr.size.removed);
+    right.extend([Span::raw("   "), ci_mark(pr.ci, design)]);
+    right
+}
+
+fn issue_right(issue: &IssueRow) -> Vec<Span<'static>> {
+    let comments = match issue.comments {
+        0 => return vec![],
+        1 => "1 comment".to_owned(),
+        n => format!("{n} comments"),
+    };
+    vec![Span::raw(comments).fg(Color::DarkGray)]
+}
+
+fn pr_lines(pr: &PrRow, marked: bool, style: &RowStyle) -> Text<'static> {
+    let design = style.design();
+    let (glyph, colour) = match (pr.state, pr.draft) {
+        (PrState::Merged, _) => ("◆", Color::Magenta),
+        (PrState::Closed, _) => ("✕", Color::Red),
+        (PrState::Open, true) => ("○", Color::DarkGray),
+        (PrState::Open, false) => ("●", Color::Green),
+    };
+    let mut attention = Vec::new();
     if pr.draft {
-        parts.push(dim("draft".to_owned()));
+        attention.push(vec![Span::raw("draft").fg(Color::DarkGray)]);
     }
     if pr.state == PrState::Open {
         let review = match (pr.you.review_requested && !pr.you.authored, pr.review) {
-            (_, Review::Approved) => Some(Span::raw("approved").fg(Color::Green)),
+            (_, Review::Approved) => Some(Span::styled("approved", design.calm(Color::Green))),
             (_, Review::ChangesRequested) => Some(Span::raw("changes requested").fg(Color::Red)),
-            (true, _) => Some(Span::raw("your review requested").fg(Color::Cyan).bold()),
-            (false, Review::Required) => Some(Span::raw("review required").fg(Color::Yellow)),
+            (true, _) => {
+                Some(Span::styled("your review requested", design.plain(Color::Cyan)).bold())
+            }
+            (false, Review::Required) => match design.neutral {
+                Neutral::Coloured => Some(Span::raw("review required").fg(Color::Yellow)),
+                Neutral::Dim => Some(Span::raw("review required").fg(Color::DarkGray)),
+                Neutral::Hidden => None,
+            },
             (false, Review::None) => None,
         };
-        parts.extend(review.map(|r| vec![r]));
+        attention.extend(review.map(|r| vec![r]));
     }
     if pr.unresolved > 0 {
-        parts.push(vec![
+        attention.push(vec![
             Span::raw(format!("{} unresolved", pr.unresolved)).fg(Color::Yellow),
         ]);
     }
     if pr.conflict && pr.state == PrState::Open {
-        parts.push(vec![Span::raw("conflict").fg(Color::Red).bold()]);
+        attention.push(vec![Span::raw("conflict").fg(Color::Red).bold()]);
     }
-    // Size, then CI in a slot of its own, so CI lines up down the right edge.
-    let ci = match pr.ci {
-        Ci::None => Span::raw("    "),
-        Ci::Passing => Span::raw("✓ CI").fg(Color::Green),
-        Ci::Failing => Span::raw("✗ CI").fg(Color::Red),
-        Ci::Pending => Span::raw("● CI").fg(Color::Yellow),
+    let row = Row {
+        icon: style.icon(glyph, colour, pr.draft && pr.state == PrState::Open),
+        title: pr.title.clone(),
+        number: style.number(&pr.item),
+        author: pr.author.clone(),
+        when: design.ago(pr.updated, style.paint.now),
+        attention,
+        right: pr_right(pr, design),
     };
-    let right = vec![
-        Span::raw(format!("+{}", pr.size.added)).fg(Color::Green),
-        Span::raw(" "),
-        Span::raw(format!("−{}", pr.size.removed)).fg(Color::Red),
-        Span::raw("   "),
-        ci,
-    ];
-    let number = number(&pr.item, queue);
-    row_lines(marked, icon, &pr.title, number, parts, right, width)
+    row_lines(row, marked, style)
 }
 
-fn issue_lines(
-    issue: &IssueRow,
-    queue: bool,
-    marked: bool,
-    width: usize,
-    now: jiff::Timestamp,
-) -> Text<'static> {
-    let icon = match issue.state {
-        IssueState::Open => Span::raw("●").fg(Color::Green),
-        IssueState::Completed => Span::raw("✓").fg(Color::Magenta),
-        IssueState::NotPlanned => Span::raw("⊘").fg(Color::DarkGray),
+fn issue_lines(issue: &IssueRow, marked: bool, style: &RowStyle) -> Text<'static> {
+    let design = style.design();
+    let (glyph, colour) = match issue.state {
+        IssueState::Open => ("●", Color::Green),
+        IssueState::Completed => ("✓", Color::Magenta),
+        IssueState::NotPlanned => ("⊘", Color::DarkGray),
     };
-    let dim = |s: String| vec![Span::raw(s).fg(Color::DarkGray)];
-    let mut parts = vec![dim(issue.author.clone()), dim(ago(issue.updated, now))];
+    let mut attention = Vec::new();
     if issue.assigned_to_you {
-        parts.push(vec![Span::raw("assigned to you").fg(Color::Cyan)]);
+        attention.push(vec![Span::styled(
+            "assigned to you",
+            design.plain(Color::Cyan),
+        )]);
     }
     if !issue.labels.is_empty() {
-        parts.push(vec![Span::raw(issue.labels.join(", ")).fg(Color::Blue)]);
+        attention.push(vec![Span::styled(
+            issue.labels.join(", "),
+            design.calm(Color::Blue),
+        )]);
     }
-    let right = match issue.comments {
-        0 => vec![],
-        1 => dim("1 comment".to_owned()),
-        n => dim(format!("{n} comments")),
+    let row = Row {
+        icon: style.icon(glyph, colour, false),
+        title: issue.title.clone(),
+        number: style.number(&issue.item),
+        author: issue.author.clone(),
+        when: design.ago(issue.updated, style.paint.now),
+        attention,
+        right: issue_right(issue),
     };
-    let number = number(&issue.item, queue);
-    row_lines(marked, icon, &issue.title, number, parts, right, width)
+    row_lines(row, marked, style)
 }
 
 #[cfg(test)]
@@ -970,7 +1158,9 @@ mod tests {
 
     fn screen(list: &List, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|f| list.draw(f, f.area(), now())).unwrap();
+        terminal
+            .draw(|f| list.draw(f, f.area(), crate::view::app::Paint::at(now())))
+            .unwrap();
         text_of(&terminal, width, height)
     }
 
@@ -1012,7 +1202,9 @@ mod tests {
             panic!("a menu")
         };
         let mut terminal = Terminal::new(TestBackend::new(60, 6)).unwrap();
-        terminal.draw(|f| menu.draw(f, f.area(), now())).unwrap();
+        terminal
+            .draw(|f| menu.draw(f, f.area(), crate::view::app::Paint::at(now())))
+            .unwrap();
         let buffer = terminal.backend().buffer().clone();
         let text: String = (0..6)
             .flat_map(|y| (0..60).map(move |x| (x, y)))
@@ -1020,7 +1212,10 @@ mod tests {
             .collect();
         assert!(text.contains("Fix failing check"), "{text}");
         assert!(!text.contains("Address review comments"), "{text}");
-        assert_eq!(menu.status(now()).to_string(), " PR 1 · fix-x");
+        assert_eq!(
+            menu.status(crate::view::app::Paint::at(now())).to_string(),
+            " PR 1 · fix-x"
+        );
     }
 
     #[test]
@@ -1103,7 +1298,7 @@ mod tests {
             true,
         ));
         assert_eq!(
-            list.status(now()).to_string(),
+            list.status(crate::view::app::Paint::at(now())).to_string(),
             "   from 2h ago · refreshing…"
         );
         assert!(screen(&list, 80, 12).contains("PR 1"));
@@ -1112,7 +1307,10 @@ mod tests {
         list.done(&done(fresh, false));
         let shown = screen(&list, 80, 12);
         assert!(shown.contains("PR 2") && !shown.contains("PR 1"), "{shown}");
-        assert_eq!(list.status(now()).to_string(), "   updated 3m ago");
+        assert_eq!(
+            list.status(crate::view::app::Paint::at(now())).to_string(),
+            "   updated 3m ago"
+        );
 
         let older = listing(scope, ItemState::Open, vec![row(3)], 1_700_000_000);
         list.done(&done(older, true));
@@ -1131,7 +1329,7 @@ mod tests {
         list.done(&done(quick.clone(), true));
         assert!(screen(&list, 80, 12).contains("PR 1"));
         assert_eq!(
-            list.status(now()).to_string(),
+            list.status(crate::view::app::Paint::at(now())).to_string(),
             "   loading CI, reviews and threads…"
         );
         let mut full = row(1);
@@ -1159,7 +1357,7 @@ mod tests {
             )),
         });
         assert!(screen(&list, 80, 12).contains("PR 1"));
-        let status = list.status(now()).to_string();
+        let status = list.status(crate::view::app::Paint::at(now())).to_string();
         assert!(
             status.contains("network error: error connecting to api.github.com"),
             "{status}"
@@ -1174,7 +1372,7 @@ mod tests {
         partial.warning = Some("GitHub said: You do not have permission".into());
         list.done(&done(partial, false));
         assert!(screen(&list, 80, 12).contains("PR 1"));
-        let status = list.status(now()).to_string();
+        let status = list.status(crate::view::app::Paint::at(now())).to_string();
         assert!(
             status.starts_with("   GitHub said: You do not have permission · updated"),
             "{status}"
@@ -1272,7 +1470,15 @@ mod tests {
         let draw = |width: u16| {
             let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
             terminal
-                .draw(|f| crate::view::app::draw_screen(f, &list, None, now()))
+                .draw(|f| {
+                    crate::view::app::draw_screen(
+                        f,
+                        f.area(),
+                        &list,
+                        None,
+                        crate::view::app::Paint::at(now()),
+                    )
+                })
                 .unwrap();
             text_of(&terminal, width, 12)
         };
@@ -1313,7 +1519,15 @@ mod tests {
         for height in 5..=14 {
             let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
             terminal
-                .draw(|f| crate::view::app::draw_screen(f, &list, None, now()))
+                .draw(|f| {
+                    crate::view::app::draw_screen(
+                        f,
+                        f.area(),
+                        &list,
+                        None,
+                        crate::view::app::Paint::at(now()),
+                    )
+                })
                 .unwrap();
             let shown = text_of(&terminal, 80, height);
             let marked: Vec<&str> = shown.lines().filter(|l| l.contains('▌')).collect();
@@ -1334,7 +1548,15 @@ mod tests {
     fn drawn(list: &List, message: Option<(&str, bool)>, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|f| crate::view::app::draw_screen(f, list, message, now()))
+            .draw(|f| {
+                crate::view::app::draw_screen(
+                    f,
+                    f.area(),
+                    list,
+                    message,
+                    crate::view::app::Paint::at(now()),
+                )
+            })
             .unwrap();
         text_of(&terminal, width, height)
     }

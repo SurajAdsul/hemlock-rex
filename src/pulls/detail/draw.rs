@@ -8,6 +8,8 @@ use crate::forge::{
     PrState, ReviewState, Size, Thread,
 };
 use crate::pulls::list::ago;
+use crate::view::app::Paint;
+use crate::view::design::{Density, Design};
 use crate::view::line::{spread, truncate};
 use crate::view::markdown;
 use ratatui::Frame;
@@ -37,10 +39,10 @@ fn body(md: &markdown::Cache, text: &str, bar: Span<'static>, width: usize) -> V
         .collect()
 }
 
-pub fn draw(d: &Detail, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
+pub fn draw(d: &Detail, frame: &mut Frame, area: Rect, paint: Paint) {
     let prompt = prompt_height(d, area.width);
     let width = usize::from(area.width);
-    let header = header(d, width, now);
+    let header = header(d, width, paint);
     let [head, tabs, content, bottom] = Layout::vertical([
         Constraint::Length(header.len() as u16),
         Constraint::Length(2),
@@ -49,7 +51,7 @@ pub fn draw(d: &Detail, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
     ])
     .areas(area);
     frame.render_widget(Paragraph::new(header), head);
-    frame.render_widget(tab_bar(d, width), tabs);
+    frame.render_widget(tab_bar(d, width, &paint.design), tabs);
     d.page.set(usize::from(content.height).max(1));
     match (d.tab, &d.log) {
         (Tab::Checks, Some(view)) => draw_log(view, frame, content),
@@ -62,7 +64,7 @@ pub fn draw(d: &Detail, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
             scrolled(frame, content, lines, scroll);
         }
         (Tab::Comments, _) => {
-            let (lines, spans) = comments_lines(d, width, now);
+            let (lines, spans) = comments_lines(d, width, paint);
             let scroll = &d.scroll[Tab::Comments.index()];
             if d.follow.replace(false)
                 && let Some(&(start, end)) = d.pick.and_then(|at| spans.get(at))
@@ -81,8 +83,8 @@ pub fn draw(d: &Detail, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
         }
         (tab, _) => {
             let lines = match tab {
-                Tab::Summary => summary_lines(d, width),
-                _ => timeline_lines(d, width, now),
+                Tab::Summary => summary_lines(d, width, &paint.design),
+                _ => timeline_lines(d, width, paint),
             };
             scrolled(frame, content, lines, &d.scroll[tab.index()]);
         }
@@ -167,7 +169,7 @@ fn head(d: &Detail) -> Option<Head> {
 
 /// A blank line, the title in bold on up to two lines, then its state and
 /// who opened it, with the size at the right.
-fn header(d: &Detail, width: usize, now: jiff::Timestamp) -> Vec<Line<'static>> {
+fn header(d: &Detail, width: usize, paint: Paint) -> Vec<Line<'static>> {
     let Some(head) = head(d) else {
         return vec![
             Line::default(),
@@ -175,22 +177,28 @@ fn header(d: &Detail, width: usize, now: jiff::Timestamp) -> Vec<Line<'static>> 
             Line::default(),
         ];
     };
+    let design = paint.design;
     let (icon, word, color) = head.state;
+    let compact = design.page_meta == Density::Compact;
+    // Compact: `#12 · octo · 3d`, the repo and "opened" left to the
+    // context.
+    let (item, opened) = match compact {
+        true => (format!("#{}", d.item.number), ""),
+        false => (d.item.to_string(), "opened "),
+    };
     let mut meta = vec![
         Span::raw(INDENT),
-        Span::raw(format!("{icon} {word}")).fg(color).bold(),
+        Span::styled(format!("{icon} {word}"), design.plain(color)).bold(),
         Span::raw("   "),
-        dim(format!("{} · {}", d.item, head.author)),
+        dim(format!("{item} · {}", head.author)),
     ];
     if let Some(since) = head.since {
-        meta.push(dim(format!(" · opened {}", ago(since, now))));
+        meta.push(dim(format!(" · {opened}{}", design.ago(since, paint.now))));
     }
     let right = head.size.map_or_else(Vec::new, |size| {
-        vec![
-            Span::raw(format!("+{}", size.added)).fg(Color::Green),
-            Span::raw(" "),
-            Span::raw(format!("−{} ", size.removed)).fg(Color::Red),
-        ]
+        let mut spans = design.size(size.added, size.removed);
+        spans.push(Span::raw(" "));
+        spans
     });
     let mut lines = vec![Line::default()];
     let room = width.saturating_sub(INDENT.width() + 1).max(1);
@@ -232,7 +240,7 @@ fn title_rows(title: &str, room: usize) -> Vec<String> {
         .collect()
 }
 
-fn tab_bar(d: &Detail, width: usize) -> Paragraph<'static> {
+fn tab_bar(d: &Detail, width: usize, design: &Design) -> Paragraph<'static> {
     let mut spans = vec![Span::raw(INDENT)];
     for &tab in d.tabs() {
         let count = match tab {
@@ -259,12 +267,12 @@ fn tab_bar(d: &Detail, width: usize) -> Paragraph<'static> {
         spans.push(Span::styled(label, style));
         spans.push(Span::raw("    "));
     }
-    let right = check_summary(d).map_or_else(Vec::new, |s| vec![s, Span::raw(" ")]);
+    let right = check_summary(d, design).map_or_else(Vec::new, |s| vec![s, Span::raw(" ")]);
     Paragraph::new(spread(spans, right, width))
 }
 
 /// `✗ 1 of 11 failing`, `● 2 of 5 running`, `✓ All 11 passed`.
-fn check_summary(d: &Detail) -> Option<Span<'static>> {
+fn check_summary(d: &Detail, design: &Design) -> Option<Span<'static>> {
     if let Some(groups) = &d.checks.value {
         let outcomes: Vec<Outcome> = groups
             .iter()
@@ -278,58 +286,67 @@ fn check_summary(d: &Detail) -> Option<Span<'static>> {
                 count(Outcome::Running) + count(Outcome::Queued),
             ) {
                 _ if total == 0 => dim("No checks"),
-                (0, 0) => Span::raw(format!("✓ All {total} passed")).fg(Color::Green),
-                (0, running) => {
-                    Span::raw(format!("● {running} of {total} running")).fg(Color::Yellow)
-                }
+                (0, 0) => Span::styled(format!("✓ All {total} passed"), design.calm(Color::Green)),
+                (0, running) => Span::styled(
+                    format!("● {running} of {total} running"),
+                    design.calm(Color::Yellow),
+                ),
                 (failed, _) => Span::raw(format!("✗ {failed} of {total} failing")).fg(Color::Red),
             },
         );
     }
     match d.pr()?.ci {
-        Ci::Passing => Some(Span::raw("✓ Checks passed").fg(Color::Green)),
+        Ci::Passing => Some(Span::styled("✓ Checks passed", design.calm(Color::Green))),
         Ci::Failing => Some(Span::raw("✗ Checks failing").fg(Color::Red)),
-        Ci::Pending => Some(Span::raw("● Checks running").fg(Color::Yellow)),
+        Ci::Pending => Some(Span::styled("● Checks running", design.calm(Color::Yellow))),
         Ci::None => None,
     }
 }
 
-fn field(name: &str, value: Vec<Span<'static>>) -> Line<'static> {
-    let mut spans = vec![Span::raw(INDENT), dim(format!("{name:<11}"))];
+/// A field under its label, or, compact, alone.
+fn field(name: &str, value: Vec<Span<'static>>, design: &Design) -> Line<'static> {
+    let mut spans = vec![Span::raw(INDENT)];
+    if design.page_meta == Density::Full {
+        spans.push(dim(format!("{name:<11}")));
+    }
     spans.extend(value);
     Line::from(spans)
 }
 
-fn merge_status(pr: &PrDetail) -> Span<'static> {
+fn merge_status(pr: &PrDetail, design: &Design) -> Span<'static> {
     let base = &pr.base;
+    let note = |text: String, colour| Span::styled(text, design.plain(colour));
     match (pr.state, pr.merge) {
-        (PrState::Merged, _) => Span::raw("Merged").fg(Color::Magenta),
-        (PrState::Closed, _) => Span::raw("Closed without merging").fg(Color::Red),
+        (PrState::Merged, _) => note("Merged".into(), Color::Magenta),
+        (PrState::Closed, _) => note("Closed without merging".into(), Color::Red),
         (_, MergeStatus::Draft) => dim("Draft: not ready for review"),
         (_, MergeStatus::Clean | MergeStatus::HasHooks) => {
-            Span::raw("Ready to merge").fg(Color::Green)
+            note("Ready to merge".into(), Color::Green)
         }
-        (_, MergeStatus::Unstable) => {
-            Span::raw("Mergeable, with failing checks that aren't required").fg(Color::Yellow)
-        }
-        (_, MergeStatus::Blocked) => {
-            Span::raw("Blocked by required reviews or checks").fg(Color::Yellow)
-        }
-        (_, MergeStatus::Behind) => {
-            Span::raw(format!("Behind {base}: the branch needs updating")).fg(Color::Yellow)
-        }
+        (_, MergeStatus::Unstable) => note(
+            "Mergeable, with failing checks that aren't required".into(),
+            Color::Yellow,
+        ),
+        (_, MergeStatus::Blocked) => note(
+            "Blocked by required reviews or checks".into(),
+            Color::Yellow,
+        ),
+        (_, MergeStatus::Behind) => note(
+            format!("Behind {base}: the branch needs updating"),
+            Color::Yellow,
+        ),
         (_, MergeStatus::Conflicting) => Span::raw(format!("Conflicts with {base}")).fg(Color::Red),
         (_, MergeStatus::Unknown) => dim("GitHub is still checking whether it can merge"),
     }
 }
 
-fn review_mark(state: Option<ReviewState>) -> Span<'static> {
+fn review_mark(state: Option<ReviewState>, design: &Design) -> Span<'static> {
     match state {
-        Some(ReviewState::Approved) => Span::raw("✓").fg(Color::Green),
+        Some(ReviewState::Approved) => Span::styled("✓", design.calm(Color::Green)),
         Some(ReviewState::ChangesRequested) => Span::raw("✗").fg(Color::Red),
         Some(ReviewState::Commented) => dim("◆"),
         Some(ReviewState::Dismissed) => dim("–"),
-        None => Span::raw("○").fg(Color::Yellow),
+        None => Span::styled("○", design.calm(Color::Yellow)),
     }
 }
 
@@ -347,27 +364,34 @@ fn names(names: &[String], color: Color) -> Vec<Span<'static>> {
     vec![Span::raw(names.join("  ")).fg(color)]
 }
 
-fn summary_lines(d: &Detail, width: usize) -> Vec<Line<'static>> {
+fn summary_lines(d: &Detail, width: usize, design: &Design) -> Vec<Line<'static>> {
+    let field = |name: &str, value: Vec<Span<'static>>| field(name, value, design);
+    let compact = design.page_meta == Density::Compact;
     let Some(detail) = &d.detail.value else {
         return vec![Line::from(vec![Span::raw(INDENT), dim(loading_text(d))])];
     };
     let mut lines = Vec::new();
     match &detail.kind {
         DetailKind::Pr(pr) => {
-            lines.push(field("Status", vec![merge_status(pr)]));
-            lines.push(field(
-                "Branch",
-                vec![
-                    Span::raw(pr.head.clone()).fg(Color::Cyan),
-                    dim(" → "),
-                    Span::raw(pr.base.clone()),
-                ],
-            ));
+            let branch = vec![
+                Span::styled(pr.head.clone(), design.plain(Color::Cyan)),
+                dim(" → "),
+                Span::raw(pr.base.clone()),
+            ];
+            if compact {
+                // One line: where it goes, then whether it can.
+                let mut spans = branch;
+                spans.extend([dim(" · "), merge_status(pr, design)]);
+                lines.push(field("", spans));
+            } else {
+                lines.push(field("Status", vec![merge_status(pr, design)]));
+                lines.push(field("Branch", branch));
+            }
             if !pr.reviewers.is_empty() {
                 let mut spans = Vec::new();
                 for r in &pr.reviewers {
                     spans.extend([
-                        review_mark(r.verdict),
+                        review_mark(r.verdict, design),
                         Span::raw(format!(" {} ", r.login)),
                         dim(format!("{}   ", review_word(r.verdict))),
                     ]);
@@ -385,10 +409,20 @@ fn summary_lines(d: &Detail, width: usize) -> Vec<Line<'static>> {
         }
     }
     if !detail.assignees.is_empty() {
-        lines.push(field("Assignees", names(&detail.assignees, Color::Reset)));
+        let mut spans = names(&detail.assignees, Color::Reset);
+        if compact {
+            spans.insert(0, dim("assigned to "));
+        }
+        lines.push(field("Assignees", spans));
     }
     if !detail.labels.is_empty() {
-        lines.push(field("Labels", names(&detail.labels, Color::Blue)));
+        lines.push(field(
+            "Labels",
+            vec![Span::styled(
+                detail.labels.join("  "),
+                design.calm(Color::Blue),
+            )],
+        ));
     }
     if let Some(groups) = &d.checks.value {
         let failing: Vec<Line> = groups
@@ -449,15 +483,19 @@ fn event_line(
     mark: Span<'static>,
     text: Vec<Span<'static>>,
     at: jiff::Timestamp,
-    now: jiff::Timestamp,
+    paint: Paint,
     width: usize,
 ) -> Line<'static> {
     let mut left = vec![Span::raw(INDENT), mark, Span::raw("  ")];
     left.extend(text);
-    spread(left, vec![dim(ago(at, now)), Span::raw(" ")], width)
+    spread(
+        left,
+        vec![dim(paint.design.ago(at, paint.now)), Span::raw(" ")],
+        width,
+    )
 }
 
-fn timeline_lines(d: &Detail, width: usize, now: jiff::Timestamp) -> Vec<Line<'static>> {
+fn timeline_lines(d: &Detail, width: usize, paint: Paint) -> Vec<Line<'static>> {
     let Some(detail) = &d.detail.value else {
         return vec![Line::from(vec![Span::raw(INDENT), dim(loading_text(d))])];
     };
@@ -473,7 +511,7 @@ fn timeline_lines(d: &Detail, width: usize, now: jiff::Timestamp) -> Vec<Line<'s
             Span::raw(format!(" opened this {noun}")),
         ],
         detail.created,
-        now,
+        paint,
         width,
     )];
     for event in &detail.timeline {
@@ -489,7 +527,7 @@ fn timeline_lines(d: &Detail, width: usize, now: jiff::Timestamp) -> Vec<Line<'s
                 None,
             ),
             EventKind::Review { state, body } => (
-                review_mark(Some(*state)),
+                review_mark(Some(*state), &paint.design),
                 vec![
                     who,
                     plain(match state {
@@ -570,7 +608,7 @@ fn timeline_lines(d: &Detail, width: usize, now: jiff::Timestamp) -> Vec<Line<'s
             ),
         };
         lines.push(bar());
-        lines.push(event_line(mark, text, event.at, now, width));
+        lines.push(event_line(mark, text, event.at, paint, width));
         if let Some(text) = text_body.filter(|b| !b.trim().is_empty()) {
             lines.extend(body(&d.markdown, text, dim("│"), width));
         }
@@ -582,7 +620,7 @@ fn timeline_lines(d: &Detail, width: usize, now: jiff::Timestamp) -> Vec<Line<'s
 fn comments_lines(
     d: &Detail,
     width: usize,
-    now: jiff::Timestamp,
+    paint: Paint,
 ) -> (Vec<Line<'static>>, Vec<(usize, usize)>) {
     let entries = d.entries();
     let mut lines = Vec::new();
@@ -607,7 +645,7 @@ fn comments_lines(
         let hint = if picked { "enter replies · " } else { "" };
         match entry {
             Entry::Thread(thread) => {
-                thread_lines(&d.markdown, thread, picked, bar, width, now, &mut lines);
+                thread_lines(&d.markdown, thread, picked, bar, width, paint, &mut lines);
             }
             Entry::Said {
                 author,
@@ -619,7 +657,7 @@ fn comments_lines(
                 let mark = if picked {
                     Span::raw("▶").fg(Color::Cyan)
                 } else {
-                    review.map_or_else(|| dim("◆"), |s| review_mark(Some(s)))
+                    review.map_or_else(|| dim("◆"), |s| review_mark(Some(s), &paint.design))
                 };
                 let verb = match review {
                     None => "commented".to_owned(),
@@ -633,7 +671,10 @@ fn comments_lines(
                         Span::raw(author.to_string()).bold(),
                         Span::raw(format!(" {verb}")),
                     ],
-                    vec![dim(format!("{hint}{}", ago(*at, now))), Span::raw(" ")],
+                    vec![
+                        dim(format!("{hint}{}", paint.design.ago(*at, paint.now))),
+                        Span::raw(" "),
+                    ],
                     width,
                 ));
                 lines.extend(body(&d.markdown, text, bar.clone(), width));
@@ -651,7 +692,7 @@ fn thread_lines(
     picked: bool,
     bar: Span<'static>,
     width: usize,
-    now: jiff::Timestamp,
+    paint: Paint,
     lines: &mut Vec<Line<'static>>,
 ) {
     let hint = if picked { "enter replies · " } else { "" };
@@ -686,7 +727,8 @@ fn thread_lines(
         vec![
             dim(format!(
                 "{hint}{}",
-                at.map(|at| ago(at, now)).unwrap_or_default()
+                at.map(|at| paint.design.ago(at, paint.now))
+                    .unwrap_or_default()
             )),
             Span::raw(" "),
         ],
@@ -727,7 +769,7 @@ fn thread_lines(
             bar.clone(),
             Span::raw("   "),
             Span::raw(comment.author.clone()).bold(),
-            dim(format!(" · {}", ago(comment.at, now))),
+            dim(format!(" · {}", paint.design.ago(comment.at, paint.now))),
         ]));
         lines.extend(body(md, &comment.body, bar.clone(), width));
     }

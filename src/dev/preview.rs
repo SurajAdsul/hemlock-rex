@@ -1,0 +1,235 @@
+//! The design preview: the real list, page and diff screens drawn from a
+//! snapshot. Keys 1-4 pick a preset, Tab cycles the screens, and
+//! `ui.toml`, laid over the preset, reloads when it's saved.
+
+use super::snapshot::Snapshot;
+use crate::config::PullsConfig;
+use crate::pulls::detail::{Detail, Seed};
+use crate::pulls::list::List;
+use crate::view::app::Effect;
+use crate::view::design::{self, Design, Preset};
+use crate::view::line::truncate;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::{Color, Stylize};
+use ratatui::text::{Line, Span};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
+pub enum View {
+    List,
+    Page,
+    Diff,
+}
+
+impl View {
+    const ALL: [View; 3] = [View::List, View::Page, View::Diff];
+
+    fn step(self, by: isize) -> View {
+        let at = View::ALL.iter().position(|&v| v == self).unwrap_or(0) as isize;
+        View::ALL[(at + by).rem_euclid(3) as usize]
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            View::List => "list",
+            View::Page => "page",
+            View::Diff => "diff",
+        }
+    }
+}
+
+pub struct Preview {
+    preset: Preset,
+    /// `ui.toml`'s keys as last read without error.
+    overrides: toml::Table,
+    design: Design,
+    /// Why the last read of `ui.toml` failed, while it still does.
+    error: Option<String>,
+    ui: PathBuf,
+    /// `ui.toml`'s modified time when last read; `None` when there's none.
+    seen: Option<SystemTime>,
+    view: View,
+    snap: Arc<Snapshot>,
+    /// Where the snapshot came from, for the preview's line.
+    source: String,
+}
+
+impl Preview {
+    pub fn new(
+        preset: Preset,
+        ui: PathBuf,
+        view: View,
+        snap: Arc<Snapshot>,
+        source: String,
+    ) -> Preview {
+        let mut preview = Preview {
+            preset,
+            overrides: toml::Table::new(),
+            design: preset.design(),
+            error: None,
+            ui,
+            seen: None,
+            view,
+            snap,
+            source,
+        };
+        preview.read();
+        preview
+    }
+
+    pub fn design(&self) -> Design {
+        self.design
+    }
+
+    /// The effects that show the starting screen.
+    pub fn start(&self) -> Vec<Effect> {
+        self.open(self.view)
+    }
+
+    /// Takes 1-4 (a preset) and Tab or Shift+Tab (the next or previous
+    /// screen); `None` leaves the key to the screen.
+    pub fn key(&mut self, key: KeyEvent) -> Option<Vec<Effect>> {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return None;
+        }
+        match key.code {
+            KeyCode::Char(c @ '1'..='4') => {
+                self.preset = Preset::ALL[usize::from(c as u8 - b'1')];
+                self.apply();
+                Some(Vec::new())
+            }
+            KeyCode::Tab => {
+                self.view = self.view.step(1);
+                Some(self.open(self.view))
+            }
+            KeyCode::BackTab => {
+                self.view = self.view.step(-1);
+                Some(self.open(self.view))
+            }
+            _ => None,
+        }
+    }
+
+    /// Reads `ui.toml` again if it changed since it was last read.
+    pub fn poll(&mut self) {
+        let modified = std::fs::metadata(&self.ui).and_then(|m| m.modified()).ok();
+        if modified != self.seen {
+            self.read();
+        }
+    }
+
+    fn read(&mut self) {
+        self.seen = std::fs::metadata(&self.ui).and_then(|m| m.modified()).ok();
+        let text = match std::fs::read_to_string(&self.ui) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => {
+                self.error = Some(err.to_string());
+                return;
+            }
+        };
+        let read = design::read_ui(&text).and_then(|(preset, overrides)| {
+            let preset = preset.unwrap_or(self.preset);
+            let design = Design::over(preset.design(), overrides.clone())?;
+            Ok((preset, design, overrides))
+        });
+        match read {
+            Ok((preset, design, overrides)) => {
+                (self.preset, self.design, self.overrides) = (preset, design, overrides);
+                self.error = None;
+            }
+            Err(err) => self.error = Some(err),
+        }
+    }
+
+    /// The preset with the last good overrides; they fit any preset, as
+    /// every preset has every key.
+    fn apply(&mut self) {
+        if let Ok(design) = Design::over(self.preset.design(), self.overrides.clone()) {
+            self.design = design;
+        }
+    }
+
+    /// The preview's own line, under the screen: the preset, `ui.toml`
+    /// and the snapshot, or what's wrong with `ui.toml`.
+    pub fn line(&self, width: usize) -> Line<'static> {
+        let number = Preset::ALL
+            .iter()
+            .position(|&p| p == self.preset)
+            .unwrap_or(0)
+            + 1;
+        let ui = home_relative(&self.ui);
+        let mut spans = vec![
+            Span::raw(" preview ").fg(Color::Black).on_magenta(),
+            Span::raw(format!(" {number} {} ", self.preset.name())).bold(),
+        ];
+        let rest = match &self.error {
+            Some(err) => {
+                // The error first, as a narrow line cuts the end.
+                spans.push(Span::raw("· ").fg(Color::DarkGray));
+                spans.push(Span::raw(format!("ui.toml: {err}")).fg(Color::Red));
+                spans.push(Span::raw(" · kept the last good look").fg(Color::DarkGray));
+                return Line::from(fit(spans, width));
+            }
+            None if self.overrides.is_empty() => format!("· {ui} "),
+            None => format!("+ {} from {ui} ", self.overrides.len()),
+        };
+        spans.push(Span::raw(rest).fg(Color::DarkGray));
+        spans.push(
+            Span::raw(format!(
+                "· {} · {} · 1-4 preset · tab list/page/diff",
+                self.view.name(),
+                self.source
+            ))
+            .fg(Color::DarkGray),
+        );
+        Line::from(fit(spans, width))
+    }
+
+    fn open(&self, view: View) -> Vec<Effect> {
+        let repo = self.snap.repo.clone();
+        let (list, mut effects) = List::new(Some(repo.clone()), &PullsConfig::default());
+        effects.insert(0, Effect::Replace(Box::new(list)));
+        if view >= View::Page {
+            let item = self.snap.item().clone();
+            let seed = self.snap.row(&item).cloned().map(Seed::Pr);
+            let (page, more) = Detail::new(item, seed, Some(repo), false);
+            effects.push(Effect::Push(Box::new(page)));
+            effects.extend(more);
+        }
+        if view == View::Diff {
+            let item = self.snap.item().clone();
+            let head = self.snap.head.oid.clone();
+            effects.push(Effect::Open(Box::new(move |dirs| {
+                crate::diff::open_pr(item, Some(head), None, dirs)
+            })));
+        }
+        effects
+    }
+}
+
+/// `spans` cut to `width` columns.
+fn fit(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
+    use unicode_width::UnicodeWidthStr;
+    let mut room = width;
+    let mut out = Vec::new();
+    for span in spans {
+        let text = truncate(&span.content, room);
+        room = room.saturating_sub(text.width());
+        out.push(Span::styled(text, span.style));
+    }
+    out
+}
+
+/// `path` with the home dir as `~`.
+pub fn home_relative(path: &std::path::Path) -> String {
+    match std::env::home_dir().and_then(|home| path.strip_prefix(home).ok().map(PathBuf::from)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}

@@ -598,7 +598,9 @@ mod tests {
         };
         let loaded = pr::tests::loaded(&item, &forge, home.path());
         screen.done(&answer(&effects, Ok(loaded)));
-        let status = screen.status(jiff::Timestamp::now()).to_string();
+        let status = screen
+            .status(crate::view::app::Paint::at(jiff::Timestamp::now()))
+            .to_string();
         assert!(status.contains("PR o/r#7 · f30.rs"), "{status}");
         let key = |code| ratatui::crossterm::event::KeyEvent::from(code);
         use ratatui::crossterm::event::KeyCode;
