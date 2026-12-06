@@ -1703,6 +1703,120 @@ fn the_readme_lists_the_page_keys_in_one_table_and_an_open_checks_after_it() {
     assert!(!has(&tables[1], "| R |"), "{:?}", tables[1]);
 }
 
+/// govulncheck finished, as the checks say; lint still runs.
+fn lint_running() -> Vec<CheckGroup> {
+    let (_, _, mut checks, _) = crate::forge::github::sample().unwrap();
+    let lint = &mut checks[0].jobs[1];
+    lint.outcome = Outcome::Running;
+    lint.finished = None;
+    checks
+}
+
+/// govulncheck runs with its job open at step 3, the tick asks for the
+/// checks and its steps, and the checks come back with it done.
+fn ended_while_its_steps_were_asked(d: &mut Detail) -> u64 {
+    checks_came(d, running_checks());
+    press(d, "4\r");
+    let job = govulncheck(d);
+    steps_came(d, job, running(3));
+    later(10);
+    let asked = fetches(&d.wake());
+    assert_eq!(
+        asked,
+        [
+            Job::Checks(item(15111)),
+            steps_job(job, Some("W/\"145313631391\""))
+        ]
+    );
+    let (_, _, done, _) = crate::forge::github::sample().unwrap();
+    let effects = checks_came(d, done);
+    assert_eq!(
+        fetches(&effects),
+        [Job::Log {
+            item: item(15111),
+            job
+        }],
+        "its steps are on their way already"
+    );
+    job
+}
+
+/// The tick's steps answer was read a moment before the job ended (or
+/// GitHub's REST lags its GraphQL): the checks say it failed, its own
+/// answer has it running.
+#[test]
+fn steps_read_just_before_the_job_ended_are_asked_for_again() {
+    clock(now());
+    let mut d = pr();
+    let job = ended_while_its_steps_were_asked(&mut d);
+    let effects = steps_came(&mut d, job, running(4));
+    assert_eq!(wakes_in(&effects), Some(POLL), "asked again soon");
+    log_came(&mut d, job);
+    later(10);
+    assert_eq!(
+        fetches(&d.wake()),
+        [steps_job(job, Some("W/\"145313631391\""))],
+        "its steps alone: every check is done"
+    );
+    steps_came(&mut d, job, govulncheck_run());
+    let shown = screen(&d, 100, 60);
+    assert!(shown.contains("▾ ✗  Check Go vulnerabilities"), "{shown}");
+    assert!(shown.contains("▸ –  Post Set up Go"), "{shown}");
+    assert!(
+        !rows_from(&shown, "Failed after").concat().contains('●'),
+        "nothing runs:\n{shown}"
+    );
+    for _ in 0..3 {
+        later(120);
+        assert!(fetches(&d.wake()).is_empty(), "nothing is left to ask");
+    }
+}
+
+#[test]
+fn steps_that_stay_behind_the_checks_are_asked_for_three_times_then_the_whole_log_shows() {
+    clock(now());
+    let mut d = pr();
+    let job = ended_while_its_steps_were_asked(&mut d);
+    steps_came(&mut d, job, running(4));
+    log_came(&mut d, job);
+    for _ in 0..3 {
+        later(10);
+        assert_eq!(
+            fetches(&d.wake()),
+            [steps_job(job, Some("W/\"145313631391\""))]
+        );
+        d.done(&Done::Steps {
+            item: item(15111),
+            job,
+            result: Ok(JobAnswer::Unchanged),
+        });
+    }
+    for _ in 0..3 {
+        later(120);
+        assert!(fetches(&d.wake()).is_empty(), "three times at most");
+    }
+    let shown = screen(&d, 100, 60);
+    assert!(
+        !rows_from(&shown, "Failed after").concat().contains('●'),
+        "nothing runs:\n{shown}"
+    );
+    assert!(shown.contains("▾ ✗  Log"), "{shown}");
+    assert!(
+        shown.contains("Process completed with exit code 1."),
+        "at its last error:\n{shown}"
+    );
+    press(&mut d, "g");
+    assert!(
+        screen(&d, 100, 60).contains("Couldn't load the steps:"),
+        "{shown}"
+    );
+    assert_eq!(
+        fetches(&press(&mut d, "R")).last(),
+        Some(&steps_job(job, None)),
+        "R asks again"
+    );
+}
+
 /// The checks see the job end and its log and steps go out together; the
 /// log lands first, while the steps still have it at step 3.
 #[test]
@@ -1736,4 +1850,106 @@ fn a_log_that_comes_before_the_final_steps_opens_at_their_last_error() {
         shown.contains(" ▌ ▾ ✗  Check Go vulnerabilities"),
         "the failed step opens, picked:\n{shown}"
     );
+}
+
+/// A fork's job (404) or a token without Actions read (403): the steps of
+/// a finished job that won't load are asked for once a tick at most, and
+/// three times again by themselves, then its log shows under one row.
+#[test]
+fn a_finished_jobs_steps_that_fail_are_asked_for_once_a_tick_three_times_at_most() {
+    clock(now());
+    let mut d = pr();
+    checks_came(&mut d, lint_running());
+    press(&mut d, "4");
+    let effects = press(&mut d, "\r");
+    let job = govulncheck(&d);
+    assert_eq!(fetches(&effects)[0], steps_job(job, None));
+    log_came(&mut d, job);
+    let gone = |d: &mut Detail| {
+        d.done(&Done::Steps {
+            item: item(15111),
+            job,
+            result: Err(ForgeError::Failed("GitHub said: Not Found".into())),
+        })
+    };
+    gone(&mut d);
+    let mut asks = 0;
+    for _ in 0..30 {
+        later(10);
+        let mut queue = fetches(&d.wake());
+        let mut asked = Vec::new();
+        while let Some(fetch) = queue.pop() {
+            let effects = match &fetch {
+                Job::Steps { .. } => gone(&mut d),
+                Job::Checks(_) => checks_came(&mut d, lint_running()),
+                _ => vec![],
+            };
+            queue.extend(fetches(&effects));
+            asked.push(fetch);
+        }
+        let steps = asked
+            .iter()
+            .filter(|j| matches!(j, Job::Steps { .. }))
+            .count();
+        assert!(steps <= 1, "{asked:?}");
+        asks += steps;
+    }
+    assert_eq!(asks, 3, "three times again, then no more");
+    let shown = screen(&d, 100, 60);
+    assert!(shown.contains("▾ ✗  Log"), "{shown}");
+    assert!(
+        shown.contains("Process completed with exit code 1."),
+        "{shown}"
+    );
+    press(&mut d, "g");
+    assert!(
+        screen(&d, 100, 60).contains("Couldn't load the steps: GitHub said: Not Found"),
+        "{shown}"
+    );
+    assert_eq!(
+        fetches(&press(&mut d, "R")).last(),
+        Some(&steps_job(job, None)),
+        "R asks again"
+    );
+}
+
+#[test]
+fn a_log_the_rate_limit_refused_is_asked_for_again_after_the_pause() {
+    clock(now());
+    let mut d = pr();
+    let job = open_govulncheck(&mut d);
+    let log = Job::Log {
+        item: item(15111),
+        job,
+    };
+    let effects = d.done(&Done::Log {
+        item: item(15111),
+        job,
+        result: Err(ForgeError::RateLimited("API rate limit exceeded".into())),
+    });
+    assert_eq!(wakes_in(&effects), Some(Duration::from_secs(60)));
+    assert!(
+        screen(&d, 100, 30).contains("GitHub's rate limit: checking again in"),
+        "the tab says so"
+    );
+    later(10);
+    assert!(fetches(&d.wake()).is_empty(), "not inside the pause");
+    later(50);
+    assert_eq!(fetches(&d.wake()), std::slice::from_ref(&log));
+
+    // A log retry already due waits out a pause another answer started.
+    d.done(&Done::Log {
+        item: item(15111),
+        job,
+        result: Err(ForgeError::Failed("HTTP 404: Not Found".into())),
+    });
+    later(5);
+    d.done(&Done::Checks {
+        item: item(15111),
+        result: Err(ForgeError::RateLimited("API rate limit exceeded".into())),
+    });
+    later(5);
+    assert!(fetches(&d.wake()).is_empty(), "inside the pause");
+    later(120);
+    assert_eq!(fetches(&d.wake()), [log]);
 }

@@ -95,6 +95,10 @@ pub struct JobView {
     etag: Option<String>,
     /// An ask for the steps is on its way.
     steps_asked: bool,
+    /// How many times the steps of a job the checks have finished were
+    /// asked for again without the person asking, as they came stale or
+    /// failed.
+    steps_retried: u32,
     log: LogState,
     /// The log as it came, dealt to the steps again when they change.
     raw: Option<JobLog>,
@@ -122,6 +126,13 @@ const WHOLE_LOG: u32 = 0;
 /// there at all stays a failure.
 const LOG_RETRIES: u32 = 3;
 
+/// How many times the steps of a job the checks have finished are asked
+/// for again by themselves while they don't say so: an answer read just
+/// before the job ended, or a REST that lags, catches up; a job whose
+/// steps can't be read (a fork's, or a token without Actions access)
+/// stops.
+const STEPS_RETRIES: u32 = 3;
+
 impl JobView {
     /// The job's name and state paint at once from the checks; its steps
     /// once its own answer comes ([`JobView::wants_steps`]), and its log
@@ -144,6 +155,7 @@ impl JobView {
             steps_error: None,
             etag: None,
             steps_asked: false,
+            steps_retried: 0,
             log,
             raw: None,
             settled: false,
@@ -177,6 +189,40 @@ impl JobView {
         Some((id, self.etag.clone()))
     }
 
+    /// The poll's ask for its steps, while the checks have the job
+    /// running. A finished job's are asked for as it opens or ends, and
+    /// again by themselves ([`JobView::retry_steps_by_itself`]).
+    pub fn poll_steps(&mut self) -> Option<(u64, Option<String>)> {
+        if self.job.outcome.finished() {
+            return None;
+        }
+        self.wants_steps(false)
+    }
+
+    /// The checks have the job done but its own answer doesn't, or didn't
+    /// come: it was read just before the job ended, GitHub's REST lags its
+    /// GraphQL, or it failed.
+    fn steps_behind(&self) -> bool {
+        !matches!(self.log, LogState::Outside)
+            && self.job.outcome.finished()
+            && !self.steps.as_ref().is_some_and(|r| r.outcome.finished())
+    }
+
+    /// Whether steps that are behind will be asked for again by
+    /// themselves.
+    fn steps_retries_left(&self) -> bool {
+        self.steps_behind() && !self.steps_asked && self.steps_retried < STEPS_RETRIES
+    }
+
+    /// Asks again by itself for steps that are behind, a few times.
+    pub fn retry_steps_by_itself(&mut self) -> Option<(u64, Option<String>)> {
+        if !self.steps_retries_left() {
+            return None;
+        }
+        self.steps_retried += 1;
+        self.wants_steps(false)
+    }
+
     /// The job's id, when its log is still to be fetched.
     pub fn wants_log(&self) -> Option<u64> {
         matches!(self.log, LogState::Loading)
@@ -195,13 +241,18 @@ impl JobView {
 
     /// Whether a log that failed to load will be asked for again by
     /// itself.
-    pub fn retries_left(&self) -> bool {
+    fn log_retries_left(&self) -> bool {
         matches!(self.log, LogState::Failed(_)) && self.retried < LOG_RETRIES
+    }
+
+    /// Whether its log or its steps will be asked for again by themselves.
+    pub fn retries_left(&self) -> bool {
+        self.log_retries_left() || self.steps_retries_left()
     }
 
     /// Asks again by itself for a log that failed to load, a few times.
     pub fn retry_by_itself(&mut self) -> Option<u64> {
-        if !self.retries_left() {
+        if !self.log_retries_left() {
             return None;
         }
         self.retried += 1;
@@ -305,25 +356,47 @@ impl JobView {
         self.finish()
     }
 
-    /// Its steps as the job's own answer has them. A running step that
-    /// moved on opens the next, and the cursor follows it if it was on the
-    /// last; once the steps say the job finished its failed steps open,
-    /// and its log is fetched: the job's id when that's now, once. Folds
-    /// the person opened stay open.
+    /// Its steps as the job's own answer has them, or why they couldn't
+    /// be loaded; the job's id when its log is to be fetched now, once.
+    /// Steps still behind the checks once they've been asked for again a
+    /// few times give way to the whole log under one row, with why.
     pub fn steps_came(&mut self, result: &Result<JobAnswer, ForgeError>) -> Option<u64> {
         self.steps_asked = false;
-        let (run, etag) = match result {
-            Ok(JobAnswer::Unchanged) => return None,
-            Ok(JobAnswer::Changed { run, etag }) => (run, etag),
+        let fetch = match result {
+            Ok(JobAnswer::Unchanged) => None,
+            Ok(JobAnswer::Changed { run, etag }) => self.take_steps(run, etag),
             Err(err) => {
                 if self.steps.is_none() {
+                    let first = self.steps_error.is_none();
                     self.steps_error = Some(err.clone());
                     self.generation += 1;
-                    self.first_steps();
+                    if first {
+                        self.first_steps();
+                    }
                 }
-                return None;
+                None
             }
         };
+        if self.steps.is_some() && self.steps_behind() && !self.steps_retries_left() {
+            self.steps_error = Some(match result {
+                Err(err) => err.clone(),
+                Ok(_) => {
+                    ForgeError::Failed("GitHub's answer for the job still has it running".into())
+                }
+            });
+            self.steps = None;
+            self.etag = None;
+            self.generation += 1;
+            self.first_steps();
+        }
+        fetch
+    }
+
+    /// A running step that moved on opens the next, and the cursor follows
+    /// it if it was on the last; once the steps say the job finished its
+    /// failed steps open, and its log is fetched: the job's id when that's
+    /// now, once. Folds the person opened stay open.
+    fn take_steps(&mut self, run: &JobRun, etag: &Option<String>) -> Option<u64> {
         self.etag = etag.clone();
         self.steps_error = None;
         let first = self.steps.is_none();

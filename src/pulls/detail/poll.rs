@@ -170,7 +170,8 @@ impl Poll {
         }
     }
 
-    fn not_before(&self, at: Timestamp) -> Timestamp {
+    /// `at`, or the end of the rate limit's pause if that's later.
+    pub fn not_before(&self, at: Timestamp) -> Timestamp {
         self.paused_until.map_or(at, |until| at.max(until))
     }
 }

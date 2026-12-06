@@ -231,8 +231,10 @@ pub struct Detail {
     log: Option<JobView>,
     /// When the checks and the open job's steps are asked for again.
     poll: Poll,
-    /// When the open job's log, which failed to load, is asked for again.
-    retry_log_at: Option<jiff::Timestamp>,
+    /// When the open job's log, which failed to load, or its steps, which
+    /// came behind the checks, are asked for again; not inside a rate
+    /// limit's pause.
+    retry_at: Option<jiff::Timestamp>,
     mode: Mode,
     /// An action under way; one at a time.
     busy: Option<Action>,
@@ -264,7 +266,7 @@ impl Detail {
             code: 0,
             log: None,
             poll: Poll::new(now()),
-            retry_log_at: None,
+            retry_at: None,
             mode: Mode::Browse,
             busy: None,
             markdown: Default::default(),
@@ -489,9 +491,9 @@ impl Detail {
         }
     }
 
-    /// Asks to be woken when the next poll or log retry is due.
+    /// Asks to be woken when the next poll or retry is due.
     fn arm(&self, now: jiff::Timestamp) -> Vec<Effect> {
-        let at = [self.poll.next(), self.retry_log_at]
+        let at = [self.poll.next(), self.retry_due()]
             .into_iter()
             .flatten()
             .min();
@@ -501,6 +503,24 @@ impl Detail {
         })
         .into_iter()
         .collect()
+    }
+
+    /// When the open job's log or steps are asked for again: once the rate
+    /// limit's pause is over.
+    fn retry_due(&self) -> Option<jiff::Timestamp> {
+        self.retry_at.map(|at| self.poll.not_before(at))
+    }
+
+    /// Keeps the books on an answer for the open job: the poll's, and a
+    /// log or steps to be asked for again by themselves soon.
+    fn job_answered(&mut self, before: u64, error: Option<&ForgeError>) -> Vec<Effect> {
+        self.answered(before, error);
+        let now = now();
+        if self.log.as_ref().is_some_and(JobView::retries_left) {
+            let at = now + jiff::SignedDuration::try_from(POLL).unwrap_or_default();
+            self.retry_at = Some(self.retry_at.map_or(at, |was| was.min(at)));
+        }
+        self.arm(now)
     }
 
     /// Why the checks aren't asked for again, when it's worth saying.
@@ -770,9 +790,12 @@ impl Detail {
                 .flat_map(|g| &g.jobs)
                 .find(|j| j.id == Some(id))
         {
+            let ended = job.outcome.finished() && !view.job.outcome.finished();
             log = view.update(job.clone());
-            // Its steps as they ended, though the poll may stop now.
-            if job.outcome.finished() {
+            // Its steps as they ended, though the poll may stop now, unless
+            // an ask is on its way: its answer is asked for again if it's
+            // behind.
+            if ended {
                 steps = view.wants_steps(false);
             }
         }
@@ -823,7 +846,7 @@ impl Detail {
             effects.push(self.fetch_log(id));
         }
         self.log = Some(view);
-        self.retry_log_at = None;
+        self.retry_at = None;
         let now = now();
         self.poll.reset(now);
         effects.extend(self.arm(now));
@@ -1172,17 +1195,12 @@ impl Screen for Detail {
                 }
             }
             Done::Log { item, job, result } if *item == self.item => {
-                if let Some(view) = &mut self.log
-                    && view.job.id == Some(*job)
-                {
-                    view.arrive(result);
-                    if view.retries_left() {
-                        let now = now();
-                        self.retry_log_at =
-                            Some(now + jiff::SignedDuration::try_from(POLL).unwrap_or_default());
-                        return self.arm(now);
-                    }
-                }
+                let before = self.fingerprint();
+                let Some(view) = self.log.as_mut().filter(|v| v.job.id == Some(*job)) else {
+                    return vec![];
+                };
+                view.arrive(result);
+                return self.job_answered(before, result.as_ref().err());
             }
             Done::Steps { item, job, result } if *item == self.item => {
                 let before = self.fingerprint();
@@ -1193,8 +1211,7 @@ impl Screen for Detail {
                 if let Some(id) = view.steps_came(result) {
                     effects.push(self.fetch_log(id));
                 }
-                self.answered(before, result.as_ref().err());
-                effects.extend(self.arm(now()));
+                effects.extend(self.job_answered(before, result.as_ref().err()));
                 return effects;
             }
             Done::Acted {
@@ -1224,17 +1241,21 @@ impl Screen for Detail {
         vec![]
     }
 
-    /// The one wake for both: an open job's log that failed to load is
-    /// asked for again, and while a check runs the Checks tab asks for
-    /// the checks and the open job's steps as [`Poll`] says. On another
-    /// tab nothing is asked for until the Checks tab is back.
+    /// The one wake for both: an open job's log that failed to load, or
+    /// its steps that came behind the checks, are asked for again, and
+    /// while a check runs the Checks tab asks for the checks and the open
+    /// running job's steps as [`Poll`] says. On another tab the checks
+    /// aren't asked for until the Checks tab is back.
     fn wake(&mut self) -> Vec<Effect> {
         let now = now();
         let mut effects = Vec::new();
-        if self.retry_log_at.is_some_and(|at| at <= now) {
-            self.retry_log_at = None;
+        if self.retry_due().is_some_and(|at| at <= now) {
+            self.retry_at = None;
             if let Some(id) = self.log.as_mut().and_then(JobView::retry_by_itself) {
                 effects.push(self.fetch_log(id));
+            }
+            if let Some((job, etag)) = self.log.as_mut().and_then(JobView::retry_steps_by_itself) {
+                effects.push(self.fetch_steps(job, etag));
             }
         }
         if self.poll.due(now) {
@@ -1242,7 +1263,7 @@ impl Screen for Detail {
                 self.poll.suspend();
             } else if self.poll.tick(now, self.watch()) {
                 effects.push(Effect::Fetch(Job::Checks(self.item.clone())));
-                if let Some((job, etag)) = self.log.as_mut().and_then(|v| v.wants_steps(false)) {
+                if let Some((job, etag)) = self.log.as_mut().and_then(JobView::poll_steps) {
                     effects.push(self.fetch_steps(job, etag));
                 }
             }
