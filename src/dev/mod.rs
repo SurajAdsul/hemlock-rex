@@ -73,6 +73,13 @@ fn preview(args: PreviewArgs) -> Result<()> {
     let temp = std::env::temp_dir();
     prune_scratch(&temp, SystemTime::now());
     let scratch = scratch(&temp)?;
+    // A preview left open for days keeps its folder: pruning skips a
+    // folder whose owner is still running.
+    std::fs::write(
+        scratch.path().join(OWNER_FILE),
+        std::process::id().to_string(),
+    )
+    .context("marking the scratch folder as this preview's")?;
     let mut scratch_dirs = Dirs::under(scratch.path());
     scratch_dirs.config_file = dirs.config_file.clone();
     let ui = dirs.config_file.with_file_name("ui.toml");
@@ -93,6 +100,18 @@ fn preview(args: PreviewArgs) -> Result<()> {
 
 const SCRATCH_PREFIX: &str = "hemlock-preview-";
 
+/// The file in a scratch folder naming the pid of the preview using it.
+const OWNER_FILE: &str = "owner.pid";
+
+/// Whether the preview that made `folder` still runs, by the pid it
+/// wrote there. No pid file, or one that doesn't parse, counts as gone.
+fn owner_runs(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join(OWNER_FILE))
+        .ok()
+        .and_then(|pid| pid.trim().parse::<libc::pid_t>().ok())
+        .is_some_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0)
+}
+
 /// A scratch folder under `temp` with a name of its own, only the user's
 /// (0700), made new so nothing already there is followed. It's removed
 /// when dropped, as a panic unwinds too.
@@ -105,9 +124,9 @@ fn scratch(temp: &Path) -> Result<TempDir> {
         .with_context(|| format!("making a scratch folder in {}", temp.display()))
 }
 
-/// Removes scratch folders under `temp` a day old by `now`: a preview
-/// that was killed (its pane closed) leaves its folder behind. Only the
-/// user's own folders, never a link.
+/// Removes scratch folders under `temp` a day old by `now` whose preview
+/// no longer runs: a preview that was killed (its pane closed) leaves its
+/// folder behind. Only the user's own folders, never a link.
 fn prune_scratch(temp: &Path, now: SystemTime) {
     use std::os::unix::fs::MetadataExt;
     let day = std::time::Duration::from_secs(24 * 60 * 60);
@@ -126,7 +145,7 @@ fn prune_scratch(temp: &Path, now: SystemTime) {
         let stale = meta
             .modified()
             .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > day));
-        if meta.is_dir() && meta.uid() == uid && stale {
+        if meta.is_dir() && meta.uid() == uid && stale && !owner_runs(&entry.path()) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }

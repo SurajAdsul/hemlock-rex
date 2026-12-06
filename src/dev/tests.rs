@@ -294,7 +294,9 @@ fn ui_toml_overrides_the_preset_and_a_bad_one_keeps_the_last_good_look() {
     assert_eq!(p.design(), want, "keeps the last good look");
     let line = p.line(300).to_string();
     assert!(
-        line.contains("three-line") && line.contains("kept the last good look"),
+        line.contains("three-line")
+            && line.contains("kept the last good look")
+            && line.contains("^x preview keys"),
         "{line}"
     );
 
@@ -518,6 +520,20 @@ fn a_killed_previews_scratch_folder_goes_once_a_day_old_and_nothing_else_does() 
     assert!(other.exists());
     assert!(temp.path().join("hemlock-preview-link").exists());
     assert!(target.join("keep").exists());
+}
+
+#[test]
+fn a_preview_open_for_days_keeps_its_scratch_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let live = temp.path().join("hemlock-preview-live");
+    std::fs::create_dir(&live).unwrap();
+    std::fs::write(live.join(super::OWNER_FILE), std::process::id().to_string()).unwrap();
+    let days = std::time::Duration::from_secs(3 * 24 * 60 * 60);
+    super::prune_scratch(temp.path(), std::time::SystemTime::now() + days);
+    assert!(live.exists(), "its preview still runs");
+    std::fs::write(live.join(super::OWNER_FILE), "not a pid").unwrap();
+    super::prune_scratch(temp.path(), std::time::SystemTime::now() + days);
+    assert!(!live.exists(), "no running owner");
 }
 
 #[test]

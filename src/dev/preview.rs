@@ -187,6 +187,14 @@ impl Preview {
         }
     }
 
+    /// How to reach the preview's keys, or them while they're on.
+    fn keys_hint(&self) -> Span<'static> {
+        match self.armed {
+            true => Span::raw("· 1-4 preset · tab list/page/diff · esc done ").fg(Color::Magenta),
+            false => Span::raw("· ^x preview keys ").fg(Color::DarkGray),
+        }
+    }
+
     /// The preview's own line, under the screen: the preset, `ui.toml`
     /// and the snapshot, or what's wrong with `ui.toml`.
     pub fn line(&self, width: usize) -> Line<'static> {
@@ -203,6 +211,7 @@ impl Preview {
         let rest = match &self.error {
             Some(err) => {
                 // The error first, as a narrow line cuts the end.
+                spans.push(self.keys_hint());
                 spans.push(Span::raw("· ").fg(Color::DarkGray));
                 spans.push(Span::raw(format!("ui.toml: {err}")).fg(Color::Red));
                 spans.push(Span::raw(" · kept the last good look").fg(Color::DarkGray));
@@ -213,15 +222,7 @@ impl Preview {
         };
         spans.push(Span::raw(rest).fg(Color::DarkGray));
         // The keys first, as a narrow line cuts the end.
-        spans.insert(
-            2,
-            match self.armed {
-                true => {
-                    Span::raw("· 1-4 preset · tab list/page/diff · esc done ").fg(Color::Magenta)
-                }
-                false => Span::raw("· ^x preview keys ").fg(Color::DarkGray),
-            },
-        );
+        spans.insert(2, self.keys_hint());
         spans.push(
             Span::raw(format!("· {} · {}", self.view.name(), self.source)).fg(Color::DarkGray),
         );
