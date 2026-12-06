@@ -383,16 +383,13 @@ impl DiffScreen {
     }
 
     /// Shows a load held while the comment box was open, once it closes.
-    /// A comment is being written and isn't saved yet: in the box, or
-    /// waiting on the question before posting it.
+    /// A comment is being written, or is waiting on the question before
+    /// posting it: in the box, or asked from the box or the `m` list. The
+    /// review mustn't change under it.
     fn writing(&self) -> bool {
         matches!(
             self.overlay,
-            Overlay::Input { .. }
-                | Overlay::Confirm {
-                    back: Back::Box { .. },
-                    ..
-                }
+            Overlay::Input { .. } | Overlay::Confirm { .. }
         )
     }
 
@@ -3206,6 +3203,30 @@ mod tests {
             "{:?}",
             said(&effects)
         );
+    }
+
+    #[test]
+    fn a_new_head_waits_for_a_post_asked_from_the_m_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut screen, stages) = pr_screen(dir.path(), "aaaaaaa111");
+        deliver_current(&mut screen, &stages[1]);
+        key(&mut screen, 'c');
+        key(&mut screen, 'x');
+        press(&mut screen, KeyCode::Enter);
+        key(&mut screen, 'm');
+        key(&mut screen, 'p');
+        assert!(matches!(screen.overlay, Overlay::Confirm { .. }));
+        let newer =
+            super::super::pr::tests::staged(&pr_item(), &pr_forge("bbbbbbb222"), dir.path());
+        assert!(deliver(&mut screen, &Arc::new(newer[0].clone())).is_empty());
+        assert_eq!(screen.review.key, "pr o/r#7 aaaaaaa111", "held");
+        let effects = screen.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert_eq!(
+            post_of(&effects).map(|(key, _)| key),
+            Some("pr o/r#7 aaaaaaa111".to_owned()),
+            "{effects:?}"
+        );
+        assert_eq!(screen.review.key, "pr o/r#7 bbbbbbb222", "then shown");
     }
 
     #[test]

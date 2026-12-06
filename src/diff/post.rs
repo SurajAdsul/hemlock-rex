@@ -215,7 +215,9 @@ pub fn start(
     found: Option<&(Lookup, OpenPr)>,
 ) -> Vec<Effect> {
     let Some(comment) = review.get(id) else {
-        return Vec::new();
+        return vec![Effect::Warn(
+            "Not posted: that comment is gone (deleted, or the diff moved on)".into(),
+        )];
     };
     let written = comment.lines.as_deref();
     let to = match destination(loaded, venue, &comment.target, written, comment.posted()) {
@@ -454,6 +456,22 @@ mod tests {
         let mut effects = record(state, &key, id, &result);
         effects.extend(screen.done(&Done::Diff(DiffDone::Posted { key, id, result })));
         effects
+    }
+
+    #[test]
+    fn posting_a_comment_thats_gone_says_so() {
+        let gone = Review::default().add(Target::Change, None, "x".into(), jiff::Timestamp::now());
+        let effects = start(
+            None,
+            Venue::Nowhere("no PR"),
+            &Review::default(),
+            gone,
+            None,
+        );
+        assert!(
+            matches!(&effects[..], [Effect::Warn(w)] if w == "Not posted: that comment is gone (deleted, or the diff moved on)"),
+            "{effects:?}"
+        );
     }
 
     #[test]
