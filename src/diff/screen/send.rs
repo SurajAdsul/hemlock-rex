@@ -77,7 +77,7 @@ impl DiffScreen {
                         place: Place::Lines {
                             start: *start,
                             end: *end,
-                            code: self.code_of(file, *start, *end),
+                            code: self.comment_code(comment),
                         },
                         body: comment.body.clone(),
                     },

@@ -3,7 +3,7 @@
 //! follows the pane's height, not the diff's length.
 
 use super::comments::{CommentId, Review, Side, State, Target};
-use super::layout::{Cell, Code, Layout, Mode, Row};
+use super::layout::{Cell, Code, Layout, Mode, Placed, Row};
 use super::patch::{Diff, FileDiff, Kind, Status};
 use super::syntax::{Scope, Span as Token, Syntax};
 use super::theme::Theme;
@@ -124,7 +124,7 @@ impl Look<'_> {
                 Mode::Split => self.split(code, mark),
                 Mode::Inline => self.inline(code, mark),
             },
-            Row::Comment { id, stale } => self.comment(*id, *stale),
+            Row::Comment { id, placed } => self.comment(*id, *placed),
         }
     }
 
@@ -277,12 +277,13 @@ impl Look<'_> {
         self.marked(Line::from(spans), mark)
     }
 
-    fn comment(&self, id: CommentId, stale: bool) -> Vec<Line<'static>> {
+    fn comment(&self, id: CommentId, placed: Placed) -> Vec<Line<'static>> {
         let Some(comment) = self.review.get(id) else {
             return vec![Line::default()];
         };
-        let lead = match (&comment.target, stale) {
-            (_, true) => format!("{} · not in the diff now · ", comment.place()),
+        let lead = match (&comment.target, placed) {
+            (_, Placed::Gone) => format!("{} · not in the diff now · ", comment.place()),
+            (_, Placed::Moved) => format!("{} · its code changed · ", comment.place()),
             (Target::File { .. }, _) => "note on this file · ".to_owned(),
             (Target::Change, _) => "note on the whole change · ".to_owned(),
             (Target::Line { .. }, _) => String::new(),

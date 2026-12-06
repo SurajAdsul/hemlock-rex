@@ -1,15 +1,17 @@
 //! Posting a diff's saved comments to the forge: a line or selection as
 //! a review comment at the head commit, a file note as a file comment,
 //! and a whole-change note on the conversation. A PR's diff posts to that
-//! PR; a local diff posts to the open PR of its branch, as leaf does, but
-//! a line comment goes only once its lines are the same in that PR's diff
-//! at its head, so it never lands on other code. The viewer posts each
-//! comment at most once at a time and records the answer in its review's
-//! file, so it's kept whether or not the screen that posted it is open.
+//! PR; a local diff posts to the open PR of its branch, as leaf does. A
+//! line comment goes only while the diff shows the code it was written on
+//! at its lines, and from a local diff only once those lines are the same
+//! in that PR's diff at its head, so it never lands on other code. The
+//! viewer posts each comment at most once at a time and records the answer
+//! in its review's file, so it's kept whether or not the screen that
+//! posted it is open.
 
-use super::ask::{hunk_of, index_in};
-use super::comments::{CommentId, LineNo, Review, Side, State, Target};
-use super::patch::{self, FileDiff};
+use super::ask::quoted;
+use super::comments::{CommentId, Quoted, Review, Side, State, Target};
+use super::patch;
 use super::screen::Standing;
 use super::{Job as DiffJob, Loaded};
 use crate::forge::{Anchor, DiffSide, Forge, ItemRef, RepoId};
@@ -40,7 +42,7 @@ pub enum PostTo {
         repo: RepoId,
         branch: String,
         target: Target,
-        shown: Vec<Shown>,
+        shown: Vec<Quoted>,
     },
 }
 
@@ -54,56 +56,12 @@ impl PostTo {
     }
 }
 
-/// A line a comment is on, numbered on one side, as a diff shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Shown {
-    pub side: Side,
-    pub no: u32,
-    pub text: String,
-}
-
-/// The lines from `start` to `end` of `file` a comment on them is on, as
-/// the diff shows them: each line numbered on `start`'s or `end`'s side,
-/// with its number there. `None` when they aren't in one hunk.
-fn shown(file: &FileDiff, start: LineNo, end: LineNo) -> Option<Vec<Shown>> {
-    let k = hunk_of(file, start.side, start.no)?;
-    if hunk_of(file, end.side, end.no) != Some(k) {
-        return None;
-    }
-    let hunk = &file.hunks()[k];
-    let (first, last) = (
-        index_in(hunk, start.side, start.no)?,
-        index_in(hunk, end.side, end.no)?,
-    );
-    let mut sides = vec![start.side];
-    if end.side != start.side {
-        sides.push(end.side);
-    }
-    let lines = &hunk.lines[first.min(last)..=first.max(last)];
-    Some(
-        lines
-            .iter()
-            .flat_map(|line| {
-                sides.iter().filter_map(move |&side| {
-                    let no = match side {
-                        Side::Old => line.old_no,
-                        Side::New => line.new_no,
-                    }?;
-                    Some(Shown {
-                        side,
-                        no,
-                        text: line.text.clone(),
-                    })
-                })
-            })
-            .collect(),
-    )
-}
-
-/// Where a comment on `target` posts from the diff `loaded`, or the
-/// effects that say why it can't now. A PR diff that isn't known to be
-/// GitHub's current one would put it on the wrong lines, and GitHub takes
-/// line comments only on lines in one of the PR's hunks. A local diff
+/// Where a comment on `target`, written on `written` (its lines as the
+/// diff showed them then), posts from the diff `loaded`, or the effects
+/// that say why it can't now. A PR diff that isn't known to be GitHub's
+/// current one would put it on the wrong lines, and GitHub takes line
+/// comments only on lines in one of the PR's hunks. A comment whose code
+/// has moved since it was written would land on other code. A local diff
 /// needs its branch and the repo on GitHub; whether that branch has an
 /// open PR, and the lines are the same there, is known only once the post
 /// asks GitHub.
@@ -111,6 +69,7 @@ pub fn destination(
     loaded: Option<&Loaded>,
     venue: Venue,
     target: &Target,
+    written: Option<&[Quoted]>,
     posted: Option<&str>,
 ) -> Result<PostTo, Vec<Effect>> {
     let Some(loaded) = loaded else {
@@ -119,18 +78,33 @@ pub fn destination(
     if let Some(url) = posted {
         return Err(vec![Effect::Say(format!("Already posted: {url}"))]);
     }
+    let local = matches!(venue, Venue::Local(_));
     let lines = |hunks: &str| match target {
         Target::Line { file, start, end } => {
+            let warn = |why: String| vec![Effect::Warn(format!("Not posted: {why}"))];
             let file_diff = loaded.patch.diff.files.iter().find(|f| f.path() == file);
-            file_diff
-                .and_then(|d| shown(d, *start, *end))
+            let now = file_diff
+                .and_then(|d| quoted(d, *start, *end))
                 .ok_or_else(|| {
-                    vec![Effect::Warn(format!(
-                        "Not posted: GitHub takes a comment only on lines in one hunk {hunks}, \
-                     and {} isn't; m lists it, a sends it to the agent",
+                    warn(format!(
+                        "GitHub takes a comment only on lines in one hunk {hunks}, \
+                         and {} isn't; m lists it, a sends it to the agent",
                         target.place()
-                    ))]
-                })
+                    ))
+                })?;
+            match written {
+                Some(written) if written != now => Err(warn(format!(
+                    "the code under the comment on {} changed since it was written; \
+                     m lists it, a sends it to the agent",
+                    target.place()
+                ))),
+                None if local => Err(warn(format!(
+                    "the comment on {} was saved before HemLock kept the code it's on, \
+                     so it can't tell that code is unchanged; y copies it",
+                    target.place()
+                ))),
+                _ => Ok(now),
+            }
         }
         Target::File { .. } | Target::Change => Ok(Vec::new()),
     };
@@ -195,7 +169,8 @@ pub fn start(loaded: Option<&Loaded>, venue: Venue, review: &Review, id: Comment
     let Some(comment) = review.get(id) else {
         return Vec::new();
     };
-    let to = match destination(loaded, venue, &comment.target, comment.posted()) {
+    let written = comment.lines.as_deref();
+    let to = match destination(loaded, venue, &comment.target, written, comment.posted()) {
         Ok(to) => to,
         Err(refusal) => return refusal,
     };
@@ -237,7 +212,7 @@ pub fn send(forge: &dyn Forge, to: &PostTo, body: &str) -> Result<String, String
         }
         let diff = patch::parse(&diff).map_err(|err| format!("reading {item}'s patch: {err:#}"))?;
         let there = diff.files.iter().find(|f| f.path() == file);
-        if there.and_then(|f| shown(f, *start, *end)).as_ref() != Some(lines) {
+        if there.and_then(|f| quoted(f, *start, *end)).as_ref() != Some(lines) {
             return Err(format!(
                 "those lines aren't the same in {item} on GitHub; push first, \
                  or open its diff (hl diff {item}) to post there"

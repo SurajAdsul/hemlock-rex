@@ -3,7 +3,7 @@
 //! question. One text for all three, so the agent always sees the diff as
 //! the reviewer did.
 
-use super::comments::{CommentId, LineNo, Review, Side, State, Target};
+use super::comments::{Comment, CommentId, LineNo, Quoted, Review, Side, State, Target};
 use super::patch::{FileDiff, Hunk, Kind, Status};
 use crate::agent::deliver::Outcome;
 use crate::view::app::Effect;
@@ -28,6 +28,56 @@ pub(super) fn index_in(hunk: &Hunk, side: Side, no: u32) -> Option<usize> {
         };
         at == Some(no)
     })
+}
+
+/// The lines from `start` to `end` of `file` a comment on them is on, as
+/// the diff shows them: each line numbered on `start`'s or `end`'s side,
+/// with its number there. `None` when they aren't in one hunk.
+pub fn quoted(file: &FileDiff, start: LineNo, end: LineNo) -> Option<Vec<Quoted>> {
+    let k = hunk_of(file, start.side, start.no)?;
+    if hunk_of(file, end.side, end.no) != Some(k) {
+        return None;
+    }
+    let hunk = &file.hunks()[k];
+    let (first, last) = (
+        index_in(hunk, start.side, start.no)?,
+        index_in(hunk, end.side, end.no)?,
+    );
+    let mut sides = vec![start.side];
+    if end.side != start.side {
+        sides.push(end.side);
+    }
+    let lines = &hunk.lines[first.min(last)..=first.max(last)];
+    Some(
+        lines
+            .iter()
+            .flat_map(|line| {
+                sides.iter().filter_map(move |&side| {
+                    let no = match side {
+                        Side::Old => line.old_no,
+                        Side::New => line.new_no,
+                    }?;
+                    Some(Quoted {
+                        side,
+                        no,
+                        text: line.text.clone(),
+                    })
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Whether the code `comment` was written on has moved or changed in
+/// `file` since: its line numbers there now show other lines. A comment
+/// that kept no lines can't tell, so it hasn't.
+pub fn moved(file: &FileDiff, comment: &Comment) -> bool {
+    match (&comment.target, &comment.lines) {
+        (Target::Line { start, end, .. }, Some(lines)) => {
+            quoted(file, *start, *end).as_ref() != Some(lines)
+        }
+        _ => false,
+    }
 }
 
 /// The hunk header and up to [`AROUND`] lines either side of `start..=end`,

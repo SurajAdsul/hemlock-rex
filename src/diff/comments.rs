@@ -244,6 +244,14 @@ impl From<State> for StateJson {
     }
 }
 
+/// A line a comment is on, numbered on one side, as the diff showed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quoted {
+    pub side: Side,
+    pub no: u32,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
     pub id: CommentId,
@@ -253,6 +261,12 @@ pub struct Comment {
     pub created: jiff::Timestamp,
     #[serde(flatten)]
     pub state: State,
+    /// A line comment's lines as the diff showed them when it was written,
+    /// so a comment whose code has since moved or changed is told apart
+    /// from one still on it. `None` for notes, for lines outside every
+    /// hunk, and for comments saved before lines were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<Vec<Quoted>>,
 }
 
 /// One diff's comments and viewed marks.
@@ -407,8 +421,15 @@ impl Review {
         Ok(())
     }
 
-    /// Adds a comment and returns its id.
-    pub fn add(&mut self, target: Target, body: String, now: jiff::Timestamp) -> CommentId {
+    /// Adds a comment on `lines`, as the diff shows them now, and returns
+    /// its id.
+    pub fn add(
+        &mut self,
+        target: Target,
+        lines: Option<Vec<Quoted>>,
+        body: String,
+        now: jiff::Timestamp,
+    ) -> CommentId {
         let id = CommentId::random();
         self.comments.push(Comment {
             id,
@@ -416,6 +437,7 @@ impl Review {
             body,
             created: now,
             state: State::Draft,
+            lines,
         });
         id
     }
@@ -508,9 +530,10 @@ mod tests {
                 no: 14,
             },
         };
-        let id = review.add(line, "why 5?".into(), at("2026-12-06T10:00:00Z"));
+        let id = review.add(line, None, "why 5?".into(), at("2026-12-06T10:00:00Z"));
         let change = review.add(
             Target::Change,
+            None,
             "looks good".into(),
             at("2026-12-06T10:01:00Z"),
         );
@@ -573,10 +596,20 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let mut a = Review::load(state.path(), "k").unwrap();
         let mut b = Review::load(state.path(), "k").unwrap();
-        let mine = a.add(Target::Change, "from a".into(), at("2026-12-06T10:00:00Z"));
+        let mine = a.add(
+            Target::Change,
+            None,
+            "from a".into(),
+            at("2026-12-06T10:00:00Z"),
+        );
         a.toggle_viewed("a.rs", 1);
         a.save(state.path()).unwrap();
-        let theirs = b.add(Target::Change, "from b".into(), at("2026-12-06T10:00:01Z"));
+        let theirs = b.add(
+            Target::Change,
+            None,
+            "from b".into(),
+            at("2026-12-06T10:00:01Z"),
+        );
         b.save(state.path()).unwrap();
         assert_ne!(mine, theirs);
 
@@ -603,9 +636,9 @@ mod tests {
         let mut a = Review::load(state.path(), "k").unwrap();
         let mut b = Review::load(state.path(), "k").unwrap();
         let now = at("2026-12-06T10:00:00Z");
-        a.add(Target::Change, "from a".into(), now);
+        a.add(Target::Change, None, "from a".into(), now);
         a.save(state.path()).unwrap();
-        b.add(Target::Change, "from b".into(), now);
+        b.add(Target::Change, None, "from b".into(), now);
         b.save(state.path()).unwrap();
 
         let mut bodies: Vec<String> = Review::load(state.path(), "k")
@@ -629,7 +662,7 @@ mod tests {
             }
             r.save(state.path()).unwrap();
             for body in ["first", "second", "third"] {
-                r.add(Target::Change, body.into(), now);
+                r.add(Target::Change, None, body.into(), now);
             }
             r.save(state.path()).unwrap();
             let bodies: Vec<String> = Review::load(state.path(), "k")
@@ -738,7 +771,7 @@ mod tests {
     fn a_comment_whose_save_failed_is_kept_by_the_next_save() {
         let state = tempfile::tempdir().unwrap();
         let mut review = Review::load(state.path(), "k").unwrap();
-        let id = review.add(Target::Change, "x".into(), at("2026-12-06T10:00:00Z"));
+        let id = review.add(Target::Change, None, "x".into(), at("2026-12-06T10:00:00Z"));
         {
             let _guard = unwritable(state.path());
             assert!(review.save(state.path()).is_err());
@@ -751,7 +784,7 @@ mod tests {
     fn a_delete_whose_save_failed_stays_deleted_after_the_next_save() {
         let state = tempfile::tempdir().unwrap();
         let mut review = Review::load(state.path(), "k").unwrap();
-        let id = review.add(Target::Change, "x".into(), at("2026-12-06T10:00:00Z"));
+        let id = review.add(Target::Change, None, "x".into(), at("2026-12-06T10:00:00Z"));
         review.save(state.path()).unwrap();
         review.delete(id);
         {
@@ -766,7 +799,7 @@ mod tests {
     fn an_emptied_review_removes_its_file() {
         let state = tempfile::tempdir().unwrap();
         let mut review = Review::load(state.path(), "k").unwrap();
-        let id = review.add(Target::Change, "x".into(), at("2026-12-06T10:00:00Z"));
+        let id = review.add(Target::Change, None, "x".into(), at("2026-12-06T10:00:00Z"));
         review.save(state.path()).unwrap();
         assert_eq!(std::fs::read_dir(dir(state.path())).unwrap().count(), 1);
         review.delete(id);

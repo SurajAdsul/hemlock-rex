@@ -10,6 +10,7 @@ use super::super::theme::Theme;
 use super::super::{answer, load};
 use super::tests::{PATCH, answer_post, press};
 use super::*;
+use crate::diff::comments::LineNo;
 use crate::forge::fake::Fake;
 use crate::view::app::Screen;
 use ratatui::Terminal;
@@ -368,5 +369,106 @@ fn lines_outside_the_local_diffs_hunks_are_refused() {
         matches!(warned(&effects).as_slice(), [w] if w.starts_with("Not posted: GitHub takes a comment only on lines in one hunk of this diff")
             && w.ends_with("isn't; m lists it, a sends it to the agent")),
         "{effects:?}"
+    );
+}
+
+/// `screen` loaded again from `repo`'s files as they are now, as the
+/// watcher does when they change.
+fn reload(screen: &mut DiffScreen, repo: &TempRepo) {
+    let effects = press(screen, "r");
+    let spec = Spec {
+        source: Source::Uncommitted,
+        paths: Vec::new(),
+    };
+    let loaded = load(&spec, &repo.path()).unwrap();
+    screen.done(&answer(&effects, Ok(loaded)));
+}
+
+#[test]
+fn a_comment_whose_code_moved_says_so_and_isnt_posted() {
+    let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let (on_line_b, comment_and_save) = ("jj", "cthis B is wrong\r");
+    press(&mut screen, &[on_line_b, comment_and_save].concat());
+    repo.write("app.rs", "a\nINSERTED\nB\nc\n");
+    reload(&mut screen, &repo);
+    let pushed = "diff --git a/app.rs b/app.rs\nindex 1111111..2222222 100644\n\
+        --- a/app.rs\n+++ b/app.rs\n@@ -1,3 +1,4 @@\n a\n-b\n+INSERTED\n+B\n c\n";
+    let github = github(pushed);
+
+    let effects = press(&mut screen, "mp");
+    assert!(post_of(&effects).is_none(), "{effects:?}");
+    assert_eq!(
+        warned(&effects),
+        [
+            "Not posted: the code under the comment on app.rs:2 changed since it was written; \
+             m lists it, a sends it to the agent"
+        ]
+    );
+    assert!(!shown(&screen).contains("Post this comment"));
+    assert!(
+        shown(&screen).contains("app.rs:2  this B is wrong  draft · code changed"),
+        "{}",
+        shown(&screen)
+    );
+    press(&mut screen, "\x1b");
+    assert!(
+        shown(&screen).contains("app.rs:2 · its code changed · this B is wrong"),
+        "{}",
+        shown(&screen)
+    );
+    assert!(github.calls.lock().unwrap().is_empty());
+
+    let copied = press(&mut screen, "my");
+    let text = copied
+        .iter()
+        .find_map(|e| match e {
+            Effect::Copy { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("a copy");
+    assert!(
+        text.starts_with("app.rs:2 as it read when commented on (it has changed since)")
+            && text.contains("```diff\n B\n```\n\nthis B is wrong")
+            && !text.contains("INSERTED"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_local_comment_saved_before_lines_were_kept_isnt_posted() {
+    let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
+    let key = load(
+        &Spec {
+            source: Source::Uncommitted,
+            paths: Vec::new(),
+        },
+        &repo.path(),
+    )
+    .unwrap()
+    .patch
+    .key
+    .clone();
+    let mut review = Review::load(state.path(), &key).unwrap();
+    let new_2 = LineNo {
+        side: Side::New,
+        no: 2,
+    };
+    let target = Target::Line {
+        file: "app.rs".into(),
+        start: new_2,
+        end: new_2,
+    };
+    review.add(target, None, "old note".into(), jiff::Timestamp::now());
+    review.save(state.path()).unwrap();
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let effects = press(&mut screen, "mp");
+    assert!(post_of(&effects).is_none(), "{effects:?}");
+    assert_eq!(
+        warned(&effects),
+        [
+            "Not posted: the comment on app.rs:2 was saved before HemLock kept the code it's on, \
+             so it can't tell that code is unchanged; y copies it"
+        ]
     );
 }

@@ -673,7 +673,7 @@ mod tests {
         let target = comments::Target::File {
             file: "evil\x1b[2J.rs".into(),
         };
-        review.add(target, "first\x1b[31m\tred\nsecond\r".into(), at);
+        review.add(target, None, "first\x1b[31m\tred\nsecond\r".into(), at);
         assert_eq!(
             listing(&[review]),
             "/r/.git range a\\u{1b}]0;title\\u{7}..b\n\

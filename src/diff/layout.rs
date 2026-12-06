@@ -65,9 +65,19 @@ pub enum Row {
     Code(Code),
     Comment {
         id: CommentId,
-        /// The lines it's on aren't in the diff now.
-        stale: bool,
+        placed: Placed,
     },
+}
+
+/// Where a comment row stands against the code it's on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    /// Under its lines, or a note.
+    On,
+    /// Its lines aren't in the diff now.
+    Gone,
+    /// Its lines show other code now than it was written on.
+    Moved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,7 +171,7 @@ impl Layout {
             if comment.target == Target::Change {
                 out.push(Row::Comment {
                     id: comment.id,
-                    stale: false,
+                    placed: Placed::On,
                 });
             }
         }
@@ -259,14 +269,16 @@ impl Builder {
         });
         self.layout.headers.push(header);
         self.pending.clear();
+        let mut moved = Vec::new();
         for comment in review.comments.iter().filter(|c| c.file() == Some(path)) {
             match comment.target {
                 Target::File { .. } => {
                     self.push(Row::Comment {
                         id: comment.id,
-                        stale: false,
+                        placed: Placed::On,
                     });
                 }
+                Target::Line { .. } if super::ask::moved(file, comment) => moved.push(comment.id),
                 Target::Line { start, end, .. } => {
                     for line in [start, end] {
                         self.layout
@@ -307,10 +319,14 @@ impl Builder {
             }
             Body::Text(hunks) => self.hunks(index, file, hunks, contents, folds),
         }
-        let mut stale: Vec<CommentId> = self.pending.drain().flat_map(|(_, ids)| ids).collect();
-        stale.sort_unstable_by_key(|id| (review.get(*id).map(|c| c.created), *id));
-        for id in stale {
-            self.push(Row::Comment { id, stale: true });
+        let gone = self.pending.drain().flat_map(|(_, ids)| ids);
+        let mut away: Vec<(CommentId, Placed)> = gone
+            .map(|id| (id, Placed::Gone))
+            .chain(moved.into_iter().map(|id| (id, Placed::Moved)))
+            .collect();
+        away.sort_unstable_by_key(|(id, _)| (review.get(*id).map(|c| c.created), *id));
+        for (id, placed) in away {
+            self.push(Row::Comment { id, placed });
         }
     }
 
@@ -324,7 +340,10 @@ impl Builder {
         for key in keys.into_iter().flatten() {
             if let Some(ids) = self.pending.remove(&key) {
                 for id in ids {
-                    self.push(Row::Comment { id, stale: false });
+                    self.push(Row::Comment {
+                        id,
+                        placed: Placed::On,
+                    });
                 }
             }
         }
@@ -649,10 +668,14 @@ mod tests {
                     }
                     _ => format!("{} | {}", cell(&code.old), cell(&code.new)),
                 },
-                Row::Comment { id, stale } => format!(
+                Row::Comment { id, placed } => format!(
                     "C {}{}",
                     review.get(*id).unwrap().body,
-                    if *stale { " (stale)" } else { "" }
+                    match placed {
+                        Placed::On => "",
+                        Placed::Gone => " (gone)",
+                        Placed::Moved => " (moved)",
+                    }
                 ),
             })
             .collect()
@@ -767,23 +790,24 @@ mod tests {
                 end,
             }
         };
-        review.add(line(Side::New, 4), "on the edit".into(), at);
-        review.add(line(Side::Old, 4), "on the old line".into(), at);
-        review.add(line(Side::New, 99), "gone".into(), at);
+        review.add(line(Side::New, 4), None, "on the edit".into(), at);
+        review.add(line(Side::Old, 4), None, "on the old line".into(), at);
+        review.add(line(Side::New, 99), None, "gone".into(), at);
         review.add(
             Target::File {
                 file: "a.rs".into(),
             },
+            None,
             "file note".into(),
             at,
         );
-        review.add(Target::Change, "whole".into(), at);
+        review.add(Target::Change, None, "whole".into(), at);
         let (_, rows) = build(&contents(), &review, &Folds::default(), Mode::Split);
         assert_eq!(&rows[..3], ["C whole", "", "H0"]);
         assert_eq!(rows[3], "C file note");
         assert_eq!(rows[6], "-4 let retries = 3; | +4 let retries = 5;");
         assert_eq!(&rows[7..9], ["C on the old line", "C on the edit"]);
-        assert_eq!(rows.last().unwrap(), "C gone (stale)");
+        assert_eq!(rows.last().unwrap(), "C gone (gone)");
     }
 
     #[test]

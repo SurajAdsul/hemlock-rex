@@ -3,7 +3,7 @@
 //! comments, and asking an agent about the lines selected.
 
 use super::ask;
-use super::comments::{CommentId, LineNo, Review, Side, State, Target};
+use super::comments::{Comment, CommentId, LineNo, Quoted, Review, Side, State, Target};
 use super::composer::{Edit, Editor};
 use super::layout::{Code, Folds, Layout, Mode, Row};
 use super::patch::{Body, Kind, Status};
@@ -819,6 +819,22 @@ impl DiffScreen {
         files.iter().enumerate().find(|(_, f)| f.path() == path)
     }
 
+    /// A line target's lines as the diff shows them now, which a comment
+    /// on them keeps.
+    fn quoted(&self, target: &Target) -> Option<Vec<Quoted>> {
+        let Target::Line { file, start, end } = target else {
+            return None;
+        };
+        ask::quoted(self.file_of(file)?.1, *start, *end)
+    }
+
+    /// Whether the code `comment` was written on has moved or changed in
+    /// the diff shown.
+    pub(super) fn code_moved(&self, comment: &Comment) -> bool {
+        let file = comment.file().and_then(|path| self.file_of(path));
+        file.is_some_and(|(_, diff)| ask::moved(diff, comment))
+    }
+
     /// Lines `start..=end` of one side, unchanged, as patch text: the code
     /// an ask quotes for lines outside every hunk.
     fn plain_lines(&self, file: usize, start: LineNo, end: LineNo) -> Option<String> {
@@ -862,6 +878,55 @@ impl DiffScreen {
         };
         let heading = crate::agent::heading(&format!("{title} · {label}"), &origin);
         ask::payload(&heading, scope.as_deref(), code.as_deref(), body)
+    }
+
+    /// The text a saved comment carries to an agent or a copy, as
+    /// [`Self::payload`] has it; but one whose code has moved since quotes
+    /// the lines it was written on, so it isn't read as about the code at
+    /// those line numbers now.
+    fn comment_payload(&self, comment: &Comment) -> String {
+        let Some(code) = self.written_code(comment) else {
+            return self.payload(&comment.target, &comment.body);
+        };
+        let title = format!(
+            "{} as it read when commented on (it has changed since) · {}",
+            comment.place(),
+            self.label()
+        );
+        let heading = crate::agent::heading(&title, &self.ask_origin());
+        ask::payload(&heading, None, Some(&code), &comment.body)
+    }
+
+    /// The code a saved comment quotes: the lines it was written on when
+    /// that code has moved since, else as [`Self::code_of`] has it.
+    pub(super) fn comment_code(&self, comment: &Comment) -> Option<String> {
+        if let Some(code) = self.written_code(comment) {
+            return Some(code);
+        }
+        let Target::Line { file, start, end } = &comment.target else {
+            return None;
+        };
+        self.code_of(file, *start, *end)
+    }
+
+    /// The lines a comment whose code has moved was written on, each once:
+    /// an unchanged line kept on both sides shows once.
+    fn written_code(&self, comment: &Comment) -> Option<String> {
+        let lines = comment
+            .lines
+            .as_ref()
+            .filter(|_| self.code_moved(comment))?;
+        let mut out: Vec<String> = Vec::new();
+        for (n, line) in lines.iter().enumerate() {
+            let twin = n > 0
+                && lines[n - 1].side == Side::Old
+                && line.side == Side::New
+                && lines[n - 1].text == line.text;
+            if !twin {
+                out.push(format!(" {}", line.text));
+            }
+        }
+        Some(out.join("\n"))
     }
 
     /// The code an ask about `start..=end` of `file` quotes: the hunk
@@ -920,7 +985,7 @@ impl DiffScreen {
         vec![
             Effect::ToAgent(ToAgent::Comment {
                 origin: Box::new(self.ask_origin()),
-                text: self.payload(&comment.target, &comment.body),
+                text: self.comment_payload(comment),
                 key: self.review.key.clone(),
                 ids: vec![id],
                 what: String::new(),
@@ -1264,7 +1329,7 @@ impl DiffScreen {
                     .review
                     .comments
                     .iter()
-                    .map(|c| self.payload(&c.target, &c.body))
+                    .map(|c| self.comment_payload(c))
                     .collect();
                 return vec![Effect::Copy {
                     text: text.join("\n"),
@@ -1395,7 +1460,7 @@ impl DiffScreen {
                     KeyCode::Char('y') => {
                         if let Some(comment) = id.and_then(|id| self.review.get(id)) {
                             return vec![Effect::Copy {
-                                text: self.payload(&comment.target, &comment.body),
+                                text: self.comment_payload(comment),
                                 what: format!("the comment on {}", comment.place()),
                             }];
                         }
@@ -1537,7 +1602,8 @@ impl DiffScreen {
     fn save_box(&mut self, purpose: Purpose, body: String) -> CommentId {
         let id = match purpose {
             Purpose::Comment(target) | Purpose::Ask(target) => {
-                self.review.add(target, body, jiff::Timestamp::now())
+                let lines = self.quoted(&target);
+                self.review.add(target, lines, body, jiff::Timestamp::now())
             }
             Purpose::Edit(id) => {
                 self.review.edit(id, body);
@@ -1554,31 +1620,33 @@ impl DiffScreen {
     /// GitHub takes comments on, and of a local diff only on a branch of
     /// a repo on GitHub.
     fn confirm_post(&mut self, back: Back) -> Vec<Effect> {
-        let (target, posted, body) = match &back {
+        let saved = |c: &Comment, body: String| {
+            let posted = c.posted().map(str::to_owned);
+            (c.target.clone(), c.lines.clone(), posted, body)
+        };
+        let (target, written, posted, body) = match &back {
             Back::Box { purpose, editor } => match purpose {
                 Purpose::Comment(target) | Purpose::Ask(target) => {
-                    (target.clone(), None, editor.body())
+                    (target.clone(), self.quoted(target), None, editor.body())
                 }
                 Purpose::Edit(id) => match self.review.get(*id) {
-                    Some(c) => (
-                        c.target.clone(),
-                        c.posted().map(str::to_owned),
-                        editor.body(),
-                    ),
+                    Some(c) => saved(c, editor.body()),
                     None => return Vec::new(),
                 },
             },
             Back::List { id, .. } => match self.review.get(*id) {
-                Some(c) => (
-                    c.target.clone(),
-                    c.posted().map(str::to_owned),
-                    c.body.clone(),
-                ),
+                Some(c) => saved(c, c.body.clone()),
                 None => return Vec::new(),
             },
         };
         let loaded = self.loaded.as_deref();
-        let to = match super::post::destination(loaded, self.venue(), &target, posted.as_deref()) {
+        let to = match super::post::destination(
+            loaded,
+            self.venue(),
+            &target,
+            written.as_deref(),
+            posted.as_deref(),
+        ) {
             Ok(to) => to.label(),
             Err(refusal) => {
                 self.overlay = match back {
@@ -2075,6 +2143,14 @@ impl DiffScreen {
                     Span::styled(format!("{}  ", c.place()), Style::new().fg(Color::Blue)),
                     Span::styled(first, Style::new().fg(Color::Yellow)),
                     Span::styled(format!("  {}", c.state.label()), Style::new().fg(colour)),
+                    Span::styled(
+                        if self.code_moved(c) {
+                            " · code changed"
+                        } else {
+                            ""
+                        },
+                        Style::new().fg(Color::Red),
+                    ),
                 ]);
                 if n == selected {
                     line.add_modifier(Modifier::BOLD)
