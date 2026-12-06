@@ -54,10 +54,11 @@ pub trait Screen {
         Vec::new()
     }
     /// A control request to ask an agent about what's selected (⇧⌘A),
-    /// with the question when Rex's palette carried one; why not, for Rex
-    /// to show, when this screen can't ask about anything now.
-    fn ask(&mut self, _question: Option<&str>) -> Result<Vec<Effect>, String> {
-        Err(NOTHING_TO_ASK.to_owned())
+    /// with the question when Rex's palette carried one: what it did,
+    /// which holds even when it refuses, and why not, for Rex to show,
+    /// when this screen can't ask about anything now.
+    fn ask(&mut self, _question: Option<&str>) -> (Vec<Effect>, Result<(), String>) {
+        (Vec::new(), Err(NOTHING_TO_ASK.to_owned()))
     }
     /// The time this screen asked for with `Effect::WakeIn` has come.
     fn wake(&mut self) -> Vec<Effect> {
@@ -917,23 +918,18 @@ impl App {
                 vec![Effect::Push(Box::new(picker))]
             }
             Msg::Control(Incoming { request, reply }) => {
-                let answer = match request {
-                    Request::Open(args) => (self.env.open)(&args).map_err(|err| format!("{err:#}")),
+                let (effects, answer) = match request {
+                    Request::Open(args) => match (self.env.open)(&args) {
+                        Ok(effects) => (effects, Ok(())),
+                        Err(err) => (Vec::new(), Err(format!("{err:#}"))),
+                    },
                     Request::Ask(question) => match self.stack.last_mut() {
                         Some(top) => top.screen.ask(question.as_deref()),
-                        None => Err(NOTHING_TO_ASK.to_owned()),
+                        None => (Vec::new(), Err(NOTHING_TO_ASK.to_owned())),
                     },
                 };
-                match answer {
-                    Ok(effects) => {
-                        let _ = reply.send(Ok(()));
-                        effects
-                    }
-                    Err(err) => {
-                        let _ = reply.send(Err(err));
-                        Vec::new()
-                    }
-                }
+                let _ = reply.send(answer);
+                effects
             }
         }
     }

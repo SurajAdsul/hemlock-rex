@@ -137,7 +137,8 @@ fn at_opens_a_small_box_over_the_diff_and_no_window_of_code() {
     assert_eq!(shown_code, 1, "{lines:#?}");
 
     press(&mut screen, KeyCode::Esc);
-    let effects = Screen::ask(&mut screen, None).expect("a diff has something to ask about");
+    let (effects, answer) = Screen::ask(&mut screen, None);
+    answer.expect("a diff has something to ask about");
     assert!(effects.is_empty(), "{effects:?}");
     assert!(matches!(
         &screen.overlay,
@@ -518,12 +519,13 @@ fn y_copying_every_comment_finds_the_repo_once() {
 fn a_question_from_the_rex_palette_is_asked_at_once_about_the_line() {
     let (_repo, mut screen) = rust_screen();
     to_text(&mut screen, "retries = 5");
-    let effects = Screen::ask(&mut screen, Some("why 5?")).unwrap();
+    let (effects, answer) = Screen::ask(&mut screen, Some("why 5?"));
+    answer.unwrap();
     let (text, _) = sent(&effects).expect("sent without a box");
     assert!(text.contains("src/lib.rs line 39 (new side)"), "{text}");
     assert!(text.ends_with("```\n\nwhy 5?\n"), "{text}");
     assert!(matches!(screen.overlay, Overlay::None));
-    Screen::ask(&mut screen, None).unwrap();
+    Screen::ask(&mut screen, None).1.unwrap();
     assert!(matches!(
         &screen.overlay,
         Overlay::Input {

@@ -380,8 +380,8 @@ impl Screen for SendBox {
     }
 
     /// ⇧⌘A with the box already open keeps it as it is.
-    fn ask(&mut self, _: Option<&str>) -> Result<Vec<Effect>, String> {
-        Ok(Vec::new())
+    fn ask(&mut self, _: Option<&str>) -> (Vec<Effect>, Result<(), String>) {
+        (Vec::new(), Ok(()))
     }
 
     fn poll(&mut self) -> Vec<Effect> {

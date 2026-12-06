@@ -2493,17 +2493,21 @@ impl Screen for DiffScreen {
 
     /// ⇧⌘A from Rex: the same small ask box as `@`, over the diff; a
     /// question Rex's palette carried is asked at once, as leaf does.
-    fn ask(&mut self, question: Option<&str>) -> Result<Vec<Effect>, String> {
+    /// A new head held for a box this closes is shown either way.
+    fn ask(&mut self, question: Option<&str>) -> (Vec<Effect>, Result<(), String>) {
         self.overlay = Overlay::None;
         self.overview = None;
         self.outline.focused = false;
         let mut effects = self.release_held();
-        effects.extend(self.try_open_box(true)?);
+        match self.try_open_box(true) {
+            Ok(opened) => effects.extend(opened),
+            Err(why) => return (effects, Err(why.to_owned())),
+        }
         if let (Some(question), Overlay::Input { editor, .. }) = (question, &mut self.overlay) {
             editor.insert(question);
             effects.extend(self.finish_input(Edit::Enter));
         }
-        Ok(effects)
+        (effects, Ok(()))
     }
 
     fn done(&mut self, done: &Done) -> Vec<Effect> {
@@ -3256,6 +3260,29 @@ mod tests {
                   your 1 comment stays with head aaaaaaa: hl comments lists it"
                     .to_owned()
             ),
+            "{:?}",
+            said(&effects)
+        );
+    }
+
+    #[test]
+    fn a_new_head_held_for_a_box_is_said_when_a_palette_ask_closes_it_and_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut screen, stages) = pr_screen(dir.path(), "aaaaaaa111");
+        deliver(&mut screen, &stages[1]);
+        let newer =
+            super::super::pr::tests::staged(&pr_item(), &pr_forge("bbbbbbb222"), dir.path());
+        let (to_the_file_header, note_box) = ('g', 'c');
+        key(&mut screen, to_the_file_header);
+        key(&mut screen, note_box);
+        assert!(deliver(&mut screen, &Arc::new(newer[0].clone())).is_empty());
+        let (effects, answer) = screen.ask(None);
+        assert_eq!(answer, Err("Move to a line to ask about it".to_owned()));
+        assert_eq!(screen.review.key, "pr o/r#7 bbbbbbb222");
+        assert!(
+            said(&effects)
+                .iter()
+                .any(|s| s.starts_with("o/r#7 has new commits; showing them")),
             "{:?}",
             said(&effects)
         );
