@@ -7,7 +7,7 @@ use super::patch::fnv1a;
 use crate::paths::write_atomic;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -123,8 +123,23 @@ pub struct CommentId(u128);
 impl CommentId {
     fn random() -> CommentId {
         let mut bytes = [0; 16];
-        getrandom::fill(&mut bytes).expect("the system's random source");
-        CommentId(u128::from_le_bytes(bytes))
+        match getrandom::fill(&mut bytes) {
+            Ok(()) => CommentId(u128::from_le_bytes(bytes)),
+            // No random source (an odd sandbox): the time, this process
+            // and a count still keep viewers' ids apart.
+            Err(_) => {
+                static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos() as u64);
+                let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                CommentId(
+                    u128::from(nanos)
+                        | u128::from(std::process::id()) << 64
+                        | u128::from(count) << 96,
+                )
+            }
+        }
     }
 }
 
@@ -290,10 +305,16 @@ impl Review {
         let saved = Review::load(state, &self.key)?;
         let base = std::mem::replace(&mut self.synced, saved.synced);
         let comments = std::mem::take(&mut self.comments);
+        // Comments made at one instant keep the order they were listed in.
+        let mut listed = HashMap::new();
+        for (at, c) in comments.iter().chain(&saved.comments).enumerate() {
+            listed.entry(c.id).or_insert(at);
+        }
         self.comments = merge(&base.comments, by_id(comments), by_id(saved.comments))
             .into_values()
             .collect();
-        self.comments.sort_by_key(|c| (c.created, c.id));
+        self.comments
+            .sort_by_key(|c| (c.created, listed.get(&c.id).copied().unwrap_or(usize::MAX)));
         self.viewed = merge(&base.viewed, std::mem::take(&mut self.viewed), saved.viewed);
         let file = path(state, &self.key);
         if self.comments.is_empty() && self.viewed.is_empty() {
@@ -520,6 +541,30 @@ mod tests {
             .collect();
         bodies.sort();
         assert_eq!(bodies, ["from a", "from b"]);
+    }
+
+    #[test]
+    fn comments_made_at_one_instant_keep_their_order_through_saves() {
+        let state = tempfile::tempdir().unwrap();
+        let now = at("2026-12-06T10:00:00Z");
+        for _ in 0..20 {
+            let mut r = Review::load(state.path(), "k").unwrap();
+            for c in r.comments.clone() {
+                r.delete(c.id);
+            }
+            r.save(state.path()).unwrap();
+            for body in ["first", "second", "third"] {
+                r.add(Target::Change, body.into(), now);
+            }
+            r.save(state.path()).unwrap();
+            let bodies: Vec<String> = Review::load(state.path(), "k")
+                .unwrap()
+                .comments
+                .into_iter()
+                .map(|c| c.body)
+                .collect();
+            assert_eq!(bodies, ["first", "second", "third"]);
+        }
     }
 
     #[test]
