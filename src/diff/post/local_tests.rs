@@ -190,7 +190,6 @@ fn lines_that_differ_at_the_prs_head_are_refused_and_the_comment_kept() {
 
 #[test]
 fn a_selection_from_a_removed_to_an_added_line_needs_both_the_same() {
-    // Inline rows: the header, a, -b, +B, c.
     let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
     let mut screen = screen(&repo, state.path(), Mode::Split);
     let github = github(&PATCH.replace("+B", "+X"));
@@ -346,8 +345,6 @@ fn lines_outside_the_local_diffs_hunks_are_refused() {
     });
     let state = tempfile::tempdir().unwrap();
     let mut screen = screen(&repo, state.path(), Mode::Split);
-    // Rows: the header, lines 1-5, the fold, lines 16-20. Enter opens the
-    // fold, whose lines are in no hunk.
     let effects = press(&mut screen, "jjjjjj\rjcx\x07");
     assert!(post_of(&effects).is_none(), "{effects:?}");
     assert!(

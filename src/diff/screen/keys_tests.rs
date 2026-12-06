@@ -1,6 +1,5 @@
 //! leaf's diff keys that aren't about asking or commenting: `C`, `o`, `0`,
-//! esc, the PR's tab keys, `g` in the `m` list and `w`'s count. Rows of
-//! `.audit/diff-ask-parity.md` name what each test pins.
+//! esc, the PR's tab keys, `g` in the `m` list and `w`'s count.
 
 use super::tests::{key, pr_screen, press, repo_screen, rust_screen};
 use super::*;
@@ -123,7 +122,6 @@ fn from_a_prs_code_tab_the_tab_keys_go_to_the_prs_other_tabs() {
         Some(KeyCode::Right)
     );
 
-    // Anywhere else, ← and → scroll sideways.
     let (_repo, mut local) = rust_screen();
     press(&mut local, KeyCode::Right);
     assert!(local.hscroll > 0);

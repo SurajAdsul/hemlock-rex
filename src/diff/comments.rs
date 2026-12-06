@@ -692,7 +692,6 @@ mod tests {
         );
         let (draft, posted) = (review.comments[0].id, review.comments[1].id);
         review.set_state(draft, State::Agent);
-        // Sending a posted comment to an agent leaves it posted.
         review.set_state(posted, State::Agent);
         review.save(state.path()).unwrap();
 

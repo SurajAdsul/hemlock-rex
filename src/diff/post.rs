@@ -119,7 +119,6 @@ pub fn destination(
     if let Some(url) = posted {
         return Err(vec![Effect::Say(format!("Already posted: {url}"))]);
     }
-    // The lines a line comment is on, unless they aren't in one hunk.
     let lines = |hunks: &str| match target {
         Target::Line { file, start, end } => {
             let file_diff = loaded.patch.diff.files.iter().find(|f| f.path() == file);

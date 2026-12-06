@@ -72,7 +72,6 @@ fn approving_sends_every_draft_and_note_as_one_review_in_diff_order() {
     assert_eq!(what, "Review (approved with notes)");
     assert_eq!(ids.len(), 3);
 
-    // Delivered, all three are sent to the agent, and S has nothing more.
     let key_ = screen.review.key.clone();
     let result = Ok(Outcome::Sent(agent()));
     let effects = crate::diff::ask::record(&screen.state, &key_, &ids, &what, &text, &result);

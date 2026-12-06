@@ -1,6 +1,6 @@
 //! Asking about lines and commenting on them: the small box over the diff,
 //! what the agent gets, the dots, the `m` list and the question before
-//! posting. Rows of `.audit/diff-ask-parity.md` name what each test pins.
+//! posting.
 
 use super::tests::{
     cross_side_selection, deliver_current, key, pr_screen, press, repo_screen, rust_screen, shown,
@@ -130,11 +130,9 @@ fn at_opens_a_small_box_over_the_diff_and_no_window_of_code() {
         "",
         "only the box's empty text line under its rule"
     );
-    // The changed line shows once, in the diff itself: no panel repeats it.
     let shown_code = lines.iter().filter(|l| l.contains("retries = 5")).count();
     assert_eq!(shown_code, 1, "{lines:#?}");
 
-    // ⇧⌘A from Rex opens the same box.
     press(&mut screen, KeyCode::Esc);
     let effects = Screen::ask(&mut screen, None).expect("a diff has something to ask about");
     assert!(effects.is_empty(), "{effects:?}");
@@ -198,7 +196,6 @@ fn a_failed_delivery_keeps_a_draft_and_copies_the_text() {
         "{effects:?}"
     );
     assert_eq!(screen.review.get(id).unwrap().state, State::Draft);
-    // An agent waiting on you gets nothing typed: also kept and copied.
     let effects = answer(
         &mut screen,
         id,
@@ -234,7 +231,6 @@ fn enter_saves_a_comment_and_ctrl_enter_sends_it_to_the_agent() {
         [&State::Draft, &State::Draft],
         "sent ones turn once the agent has them"
     );
-    // ctrl+enter outside a box opens the ask box, as @ does.
     ctrl(&mut screen, KeyCode::Enter);
     assert!(matches!(
         &screen.overlay,
@@ -327,7 +323,6 @@ fn split_and_inline_ask_about_the_same_lines_the_same_way() {
         typed(&mut screen, "@q");
         let (text, _) = sent(&press(&mut screen, KeyCode::Enter)).unwrap();
         let place = screen.review.comments[0].place();
-        // The repo's path differs; the rest must not.
         (
             place,
             text.split_once("on branch main)").unwrap().1.to_owned(),
@@ -470,7 +465,6 @@ fn a_question_from_the_rex_palette_is_asked_at_once_about_the_line() {
     assert!(text.contains("src/lib.rs line 39 (new side)"), "{text}");
     assert!(text.ends_with("```\n\nwhy 5?\n"), "{text}");
     assert!(matches!(screen.overlay, Overlay::None));
-    // Without one, the box opens to type it.
     Screen::ask(&mut screen, None).unwrap();
     assert!(matches!(
         &screen.overlay,

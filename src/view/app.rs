@@ -1828,7 +1828,6 @@ mod tests {
         for _ in 0..6 {
             press_event(&mut diff, KeyEvent::from(KeyCode::Char('j')));
         }
-        // The ask box opens over the diff; what it sends is refused.
         press_event(&mut diff, KeyEvent::from(KeyCode::Char('@')));
         for c in "why?".chars() {
             press_event(&mut diff, KeyEvent::from(KeyCode::Char(c)));

@@ -774,8 +774,6 @@ impl DiffScreen {
             _ => None,
         };
         let group = |code: &Code| code.anchor().map(|(side, no)| ask::hunk_of(diff, side, no));
-        // The code row nearest the cursor, then the run around it in one
-        // group; comment rows between code rows don't break the run.
         let pivot = (from..=cursor)
             .rev()
             .chain(cursor + 1..=to)
@@ -1516,7 +1514,6 @@ impl DiffScreen {
         let mut effects = self.save();
         if ask {
             effects.extend(self.deliver(id));
-            // As leaf does, the cursor goes to the first line asked about.
             if let Some(first) = first {
                 self.cursor = first;
             }
@@ -1582,7 +1579,6 @@ impl DiffScreen {
         let to = match super::post::destination(loaded, self.venue(), &target, posted.as_deref()) {
             Ok(to) => to.label(),
             Err(refusal) => {
-                // Back where it was asked from, so nothing written is lost.
                 self.overlay = match back {
                     Back::Box { purpose, editor } => Overlay::Input { purpose, editor },
                     Back::List { selected, .. } => Overlay::Comments { selected },
@@ -1643,8 +1639,6 @@ impl DiffScreen {
         if let Some((path, start, end)) = lines
             && let (Some(first), Some(last)) = (row_of(&path, start), row_of(&path, end))
         {
-            // The whole range shown selected until the cursor moves, as
-            // leaf does, so `c` or `@` here is about the same lines.
             let (first, last) = (first.min(last), first.max(last));
             self.select_from = (first != last).then_some(last);
             self.jumped = true;
@@ -2234,7 +2228,6 @@ impl Screen for DiffScreen {
         } else {
             self.normal_key(key)
         };
-        // `q` quits on the second press; any other key between starts over.
         if key.code != KeyCode::Char('q') {
             self.quit_armed = false;
         }

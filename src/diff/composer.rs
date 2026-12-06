@@ -187,7 +187,6 @@ impl Editor {
                     }
                 }
                 spans.push(Span::raw(plain));
-                // The cursor after the line's last character.
                 if n == at && self.cursor == end {
                     spans.push(Span::styled(" ", cursor));
                 }
@@ -262,7 +261,6 @@ mod tests {
         assert_eq!(box_.text(), ">one t");
         box_.insert("wo\r\nthree");
         assert_eq!(box_.text(), ">one two\nthree");
-        // ctrl+u deletes back to the start of its own line only.
         box_.edit(with(KeyCode::Char('u'), KeyModifiers::CONTROL));
         assert_eq!(box_.text(), ">one two\n");
         typed(&mut box_, "a b  ");

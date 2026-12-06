@@ -138,8 +138,6 @@ impl Review {
                                     "\n### {number}. {range}\n\n{fence}diff\n{code}\n{fence}\n\n{body}"
                                 );
                             }
-                            // The lines left the diff, so there's nothing to
-                            // quote; the note still goes.
                             None => {
                                 let _ = writeln!(out, "\n### {number}. {range}\n\n{body}");
                             }
@@ -231,7 +229,6 @@ mod tests {
         );
     }
 
-    /// leaf's `code_notes_are_grouped_by_file_with_file_notes_first`.
     #[test]
     fn code_notes_are_grouped_by_file_with_file_notes_first() {
         let notes = vec![
@@ -278,7 +275,6 @@ Address every numbered item, then ask for a review again.
         );
     }
 
-    /// leaf's `a_note_whose_lines_left_the_diff_goes_without_a_quote`.
     #[test]
     fn a_note_whose_lines_left_the_diff_goes_without_a_quote() {
         let notes = vec![Note {

@@ -101,7 +101,6 @@ fn a_file_note_is_one_per_file_written_again_to_edit_and_cleared_when_emptied() 
     let b = row(&lines, "src/b.rs");
     assert!(b.contains("●") && b.contains("1 note"), "{b}");
 
-    // F in the diff opens the same note, not a second one.
     press(&mut screen, KeyCode::Esc);
     screen.cursor = screen.layout.headers[1];
     key(&mut screen, 'F');

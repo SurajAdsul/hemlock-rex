@@ -195,7 +195,6 @@ pub fn record(
             }
             effects
         }
-        // The router copied it already.
         Outcome::Copied(_) => vec![Effect::Warn(format!("{}; {kept}", outcome.line()))],
         Outcome::Waiting(..) | Outcome::Gone(_) | Outcome::Unsent(..) => copied(outcome.line()),
     }
@@ -206,8 +205,6 @@ mod tests {
     use super::*;
     use crate::diff::patch;
 
-    /// leaf's own test patch (diffview.rs `PATCH`), whose payload test this
-    /// ports.
     const PATCH: &str = "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -10,3 +10,4 @@ fn main() {\n let a = 1;\n-let b = 2;\n+let b = 3;\n+let c = 4;\n }\n";
 
     fn new(no: u32) -> LineNo {
