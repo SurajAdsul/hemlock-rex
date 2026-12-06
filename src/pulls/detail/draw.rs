@@ -14,7 +14,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Block, Paragraph};
 use std::cell::Cell;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -1136,33 +1136,7 @@ const HELP: &[(&str, &str)] = &[
 ];
 
 fn draw_help(_d: &Detail, frame: &mut Frame, area: Rect) {
-    let width = HELP
-        .iter()
-        .map(|(k, v)| k.width() + v.width() + 4)
-        .max()
-        .unwrap_or(40)
-        .min(usize::from(area.width.saturating_sub(4))) as u16;
-    let height = (HELP.len() as u16 + 2).min(area.height);
-    let box_area = Rect {
-        x: area.x + (area.width.saturating_sub(width + 2)) / 2,
-        y: area.y + (area.height.saturating_sub(height)) / 2,
-        width: width + 2,
-        height,
-    };
-    let lines: Vec<Line> = HELP
-        .iter()
-        .map(|(k, v)| {
-            Line::from(vec![
-                Span::raw(format!(" {k:<22}")).fg(Color::Cyan),
-                Span::raw(v.to_string()),
-            ])
-        })
-        .collect();
-    frame.render_widget(Clear, box_area);
-    frame.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" Keys · any key closes ")),
-        box_area,
-    );
+    crate::view::help::draw(frame, area, HELP);
 }
 
 pub fn status(d: &Detail, now: jiff::Timestamp) -> Line<'static> {
@@ -1217,6 +1191,8 @@ pub fn status(d: &Detail, now: jiff::Timestamp) -> Line<'static> {
     }
 }
 
+/// The hints for what's on screen, most important first: a narrow key
+/// line keeps the first that fit, then `? keys`.
 pub fn keys(d: &Detail) -> Line<'static> {
     let keys: Vec<&str> = match (&d.mode, d.tab, d.log.is_some(), d.is_pr()) {
         (Mode::Help, ..) => vec!["any key closes"],
@@ -1228,20 +1204,20 @@ pub fn keys(d: &Detail) -> Line<'static> {
                 "] [ pick",
                 "enter reply",
                 "c comment",
-                "o open",
                 "←→ tabs",
-                "? keys",
                 "q back",
+                "o open",
+                "? keys",
             ]
         }
         (_, Tab::Checks, false, _) => vec![
             "↑↓ pick",
             "enter steps and log",
             "r re-run failed",
-            "o open",
             "←→ tabs",
-            "? keys",
             "q back",
+            "o open",
+            "? keys",
         ],
         (_, Tab::Checks, true, _) => {
             vec![
@@ -1255,34 +1231,34 @@ pub fn keys(d: &Detail) -> Line<'static> {
         (_, Tab::Code, ..) => vec![
             "↑↓ pick",
             "enter review",
+            "←→ tabs",
+            "q back",
             "o open on GitHub",
             "y copy checkout",
-            "←→ tabs",
             "? keys",
-            "q back",
         ],
         (_, _, _, Some(false)) => vec![
             "←→ tabs",
-            "x close/reopen",
             "c comment",
+            "x close/reopen",
+            "q back",
             "o browser",
             "y copy link",
             "R reload",
             "? keys",
-            "q back",
         ],
         _ => vec![
             "←→ tabs",
             "s send to agent",
-            "m merge",
-            "x close",
-            "r ready/draft",
-            "a approve",
             "c comment",
+            "a approve",
+            "m merge",
+            "q back",
             "o browser",
+            "r ready/draft",
+            "x close",
             "y copy",
             "? keys",
-            "q back",
         ],
     };
     Line::from(format!("{INDENT}{}", keys.join(" · "))).fg(Color::DarkGray)

@@ -46,6 +46,8 @@ pub struct List {
     offset: Cell<usize>,
     /// The row the cursor came to rest on, read ahead after `REST`.
     rest: Option<ItemRef>,
+    /// The keys overlay is open.
+    help: bool,
 }
 
 /// How long the cursor stays on a row before its page is read ahead: long
@@ -97,6 +99,7 @@ impl List {
             page: Cell::new(10),
             offset: Cell::new(0),
             rest: None,
+            help: false,
         };
         let fetch = list.fetch();
         (list, fetch)
@@ -335,6 +338,10 @@ impl List {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let page = self.page.get().max(1) as isize;
+        if self.help {
+            self.help = false;
+            return vec![];
+        }
         match key.code {
             KeyCode::Char('c') if ctrl => return vec![Effect::Quit],
             KeyCode::Char('t') if ctrl => return self.toggle_view(),
@@ -375,6 +382,8 @@ impl List {
             KeyCode::Char('u') if ctrl => self.filter.clear(),
             KeyCode::Char('w') if ctrl => self.delete_word(),
             KeyCode::Backspace if ctrl || alt => self.delete_word(),
+            // A filter can't start with `?`, so it opens the keys instead.
+            KeyCode::Char('?') if !ctrl && !alt && self.filter.is_empty() => self.help = true,
             KeyCode::Char(c) if !ctrl && !alt => self.filter.push(c),
             KeyCode::Backspace => {
                 self.filter.pop();
@@ -526,6 +535,7 @@ impl Screen for List {
                     .wrap(Wrap { trim: true }),
                 body.inner(ratatui::layout::Margin::new(2, 1)),
             );
+            self.draw_help(frame, area);
             return;
         }
         let queue = self.scope() == Scope::Queue;
@@ -551,6 +561,7 @@ impl Screen for List {
             .with_selected(selected);
         frame.render_stateful_widget(ListWidget::new(items), body, &mut state);
         self.offset.set(state.offset());
+        self.draw_help(frame, area);
     }
 
     fn status(&self, now: jiff::Timestamp) -> Line<'static> {
@@ -583,7 +594,12 @@ impl Screen for List {
         }
     }
 
+    /// The hints, most important first: a narrow key line keeps the
+    /// first that fit, then `? keys`.
     fn keys(&self) -> Line<'static> {
+        if self.help {
+            return Line::from(format!("{GUTTER}any key closes")).fg(Color::DarkGray);
+        }
         let other = match (self.view, &self.repo) {
             (View::Repo, _) => "queue",
             (View::Queue, Some(_)) => "repo",
@@ -597,20 +613,25 @@ impl Screen for List {
             Kind::Prs => "issues",
             Kind::Issues => "PRs",
         };
-        let mut keys = vec![
-            "⏎ open".to_owned(),
-            "^o browser".to_owned(),
-            "↑↓ move".to_owned(),
-            format!("←→ {tab}"),
-            format!("tab {state}"),
-        ];
-        if !other.is_empty() {
-            keys.push(format!("^t {other}"));
-        }
+        let mut keys = vec!["⏎ open".to_owned(), "↑↓ move".to_owned()];
         if self.tab == Kind::Prs {
             keys.push("^s send to agent".to_owned());
         }
-        keys.extend(["^y copy link", "^n copy number", "^r refresh", "esc quit"].map(String::from));
+        keys.push("^r refresh".to_owned());
+        keys.push(
+            if self.filter.is_empty() {
+                "esc quit"
+            } else {
+                "esc clear"
+            }
+            .to_owned(),
+        );
+        keys.push(format!("tab {state}"));
+        keys.push(format!("←→ {tab}"));
+        if !other.is_empty() {
+            keys.push(format!("^t {other}"));
+        }
+        keys.extend(["^o browser", "^y copy link", "^n copy number", "? keys"].map(String::from));
         Line::from(format!("{GUTTER}{}", keys.join(" · "))).fg(Color::DarkGray)
     }
 
@@ -620,6 +641,12 @@ impl Screen for List {
 }
 
 impl List {
+    fn draw_help(&self, frame: &mut Frame, area: Rect) {
+        if self.help {
+            crate::view::help::draw(frame, area, HELP);
+        }
+    }
+
     /// Where, the PR and issue tabs with their counts, and the open or
     /// closed switch at the right.
     fn header(&self, width: usize) -> Line<'static> {
@@ -705,6 +732,23 @@ pub fn ago(then: jiff::Timestamp, now: jiff::Timestamp) -> String {
             .to_string(),
     }
 }
+
+/// Every key the list takes, for its keys overlay.
+const HELP: &[(&str, &str)] = &[
+    ("⏎", "open the PR or issue"),
+    ("↑↓ PgUp PgDn Home End", "move"),
+    ("type", "filter by title, number, author or branch"),
+    ("^u, ^w", "clear the filter, delete a word of it"),
+    ("esc", "clear the filter, or quit"),
+    ("←→", "PRs or issues"),
+    ("tab", "open or closed"),
+    ("^t", "this repo or your queue"),
+    ("^s", "send the PR to an agent"),
+    ("^o", "open on GitHub"),
+    ("^y, ^n", "copy the link, the number"),
+    ("^r", "refresh"),
+    ("?", "these keys, while the filter is empty"),
+];
 
 const GAP: &str = " · ";
 /// The columns left of the header, the filter and each row's icon; the
@@ -1235,16 +1279,16 @@ mod tests {
         let narrow = draw(80);
         let wide = draw(200);
         let margin = " ".repeat(50);
-        let keys = wide.lines().count() - 1;
         for (i, (n, w)) in narrow.lines().zip(wide.lines()).enumerate() {
             if n.is_empty() {
                 assert!(w.is_empty(), "{wide}");
                 continue;
             }
             assert!(w.starts_with(&margin), "{w:?} isn't centred in\n{wide}");
-            if i < keys {
-                assert!(w.width() <= 50 + 100, "{w:?} is wider than the column");
-            }
+            assert!(
+                w.width() <= 50 + 100,
+                "line {i} is wider than the column: {w:?}"
+            );
         }
         let line = |shown: &str, text: &str| -> String {
             shown.lines().find(|l| l.contains(text)).unwrap().to_owned()
@@ -1257,8 +1301,8 @@ mod tests {
         assert!(line(&wide, "⏎ open").starts_with(&format!("{margin}   ⏎ open")));
         assert!(line(&narrow, "⏎ open").starts_with("   ⏎ open"));
         assert!(
-            line(&wide, "⏎ open").ends_with("esc quit"),
-            "the key line runs on past the column rather than cut a hint"
+            line(&wide, "⏎ open").ends_with("? keys"),
+            "the key line drops hints to stay in the column"
         );
     }
 
@@ -1295,35 +1339,100 @@ mod tests {
         text_of(&terminal, width, height)
     }
 
+    /// The key line's cells at `width`: where it starts and ends, and its
+    /// hints.
+    fn key_line_at(list: &List, width: u16) -> (usize, usize, Vec<String>) {
+        let shown = drawn(list, None, width, 12);
+        let keys = shown.lines().last().unwrap();
+        let start = keys.width() - keys.trim_start().width();
+        let hints = keys.trim().split(" · ").map(str::to_owned).collect();
+        (start, keys.width(), hints)
+    }
+
     #[test]
-    fn the_key_line_keeps_every_hint_a_full_width_line_would_and_cuts_none() {
+    fn the_key_line_stays_in_the_column_keeping_its_most_important_hints_whole() {
         let list = loaded(vec![row(3)]);
-        let full = list.keys().to_string();
-        let hints: Vec<&str> = full.trim().split(" · ").collect();
-        for width in 30..=220 {
-            let shown = drawn(&list, None, width, 12);
-            let keys = shown.lines().last().unwrap();
-            assert!(keys.width() <= usize::from(width), "{keys:?}");
-            let parts: Vec<&str> = keys.trim().split(" · ").collect();
-            assert_eq!(
-                parts,
-                hints[..parts.len()],
-                "whole hints at {width}: {keys:?}"
+        let priority = [
+            "⏎ open",
+            "↑↓ move",
+            "^s send to agent",
+            "^r refresh",
+            "esc quit",
+            "tab closed",
+            "←→ issues",
+            "^t queue",
+            "^o browser",
+            "^y copy link",
+            "^n copy number",
+        ];
+        for width in (24..=240).chain([235]) {
+            let column = width.min(100);
+            let left = usize::from((width - column) / 2);
+            let right = left + usize::from(column);
+            let (start, end, hints) = key_line_at(&list, width);
+            assert!(
+                start > left,
+                "{width}: starts in the column, after its edge"
             );
-            // As many as a line one column in from the pane's edge holds.
-            let room = usize::from(width) - 1;
-            let whole = (1..=hints.len())
-                .take_while(|&n| hints[..n].join(" · ").width() <= room)
-                .count();
-            assert!(parts.len() >= whole, "{width}: {keys:?}");
+            assert!(
+                end <= right,
+                "{width}: nothing right of the column: {hints:?}"
+            );
+            let (help, kept) = hints.split_last().unwrap();
+            assert_eq!(help, "? keys", "{width}: ends with ? keys: {hints:?}");
+            assert_eq!(
+                kept,
+                &priority[..kept.len()],
+                "{width}: whole hints, in order"
+            );
+            // As many as fit one column in from the column's edge.
+            let room = right - left - 1;
+            let fits = |n: usize| {
+                let mut line = priority[..n].to_vec();
+                line.push("? keys");
+                line.join(" · ").width() <= room
+            };
+            let most = (0..=priority.len()).rev().find(|&n| fits(n)).unwrap_or(0);
+            assert_eq!(kept.len(), most, "{width}: {hints:?}");
         }
-        let keys = drawn(&list, None, 150, 12)
-            .lines()
-            .last()
-            .unwrap()
-            .to_owned();
-        assert!(keys.ends_with("esc quit"), "{keys:?}");
-        assert_eq!(keys.width(), 150, "as near the column as fits: {keys:?}");
+        let (_, _, hints) = key_line_at(&list, 235);
+        assert_eq!(
+            hints,
+            [
+                "⏎ open",
+                "↑↓ move",
+                "^s send to agent",
+                "^r refresh",
+                "esc quit",
+                "tab closed",
+                "←→ issues",
+                "? keys"
+            ],
+            "a 235-wide pane"
+        );
+    }
+
+    #[test]
+    fn question_mark_opens_the_lists_keys_unless_it_is_filtering() {
+        let mut list = loaded(vec![row(3)]);
+        list.key(key(KeyCode::Char('?')));
+        let shown = drawn(&list, None, 100, 24);
+        assert!(shown.contains("Keys · any key closes"), "{shown}");
+        assert!(shown.contains("send the PR to an agent"), "{shown}");
+        assert!(shown.lines().last().unwrap().contains("any key closes"));
+        list.key(key(KeyCode::Down));
+        let shown = drawn(&list, None, 100, 24);
+        assert!(!shown.contains("Keys · any key closes"), "{shown}");
+        list.key(key(KeyCode::Char('x')));
+        list.key(key(KeyCode::Char('?')));
+        assert_eq!(list.filter, "x?");
+        assert!(
+            drawn(&list, None, 100, 24)
+                .lines()
+                .last()
+                .unwrap()
+                .contains("esc clear")
+        );
     }
 
     #[test]

@@ -2022,6 +2022,8 @@ impl Screen for DiffScreen {
         ])
     }
 
+    /// The hints, most important first: a narrow key line keeps the
+    /// first that fit, then `? keys`.
     fn keys(&self) -> Line<'static> {
         let text = match (&self.overlay, self.select_from.is_some()) {
             (Overlay::Input { .. }, _) => {
@@ -2038,7 +2040,7 @@ impl Screen for DiffScreen {
             }
             (Overlay::None, true) => " selecting · @ ask · c comment · y copy · esc clear",
             (Overlay::None, false) => {
-                " j/k move · ]/[ file · f files · t outline · h/l fold · i inline · w viewed · c comment · @ ask · ? keys · q quit"
+                " j/k move · ]/[ file · c comment · @ ask · q quit · f files · h/l fold · i inline · t outline · w viewed · ? keys"
             }
         };
         Line::from(text).fg(Color::DarkGray)

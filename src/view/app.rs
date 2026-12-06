@@ -1119,11 +1119,12 @@ impl App {
 }
 
 /// `top` above its status line (a message, `(text, warn)`, when there is
-/// one) and its key line. A page screen draws in the centred page column.
-/// The status and key lines start at the column's edge when they fit from
-/// there, else further left, down to one column in from the pane's edge.
-/// A status line that fits nowhere wraps from the column's edge, every
-/// line indented; a key line drops whole hints from its end to fit.
+/// one) and its key line. A page screen draws in the centred page column,
+/// and so do its status and key lines: nothing draws right of it. They
+/// start at the screen's indent when they fit from there, else further
+/// left, down to one column in from the column's edge. A status line that
+/// fits nowhere wraps from the indent, every line indented; a key line
+/// keeps its most important hints, whole, and `? keys` last.
 pub fn draw_screen(
     frame: &mut Frame,
     top: &dyn Screen,
@@ -1142,8 +1143,8 @@ pub fn draw_screen(
         None => line::unindent(top.status(now)),
     };
     let (keys_indent, keys) = line::unindent(top.keys());
-    let right = pane.right();
-    let edge = (pane.x + 1).min(right);
+    let right = column.right();
+    let edge = (column.x + 1).min(right);
     // Where a line `width` wide that's indented `indent` starts.
     let natural = |indent: usize| column.x.saturating_add(indent as u16).min(right);
     let start = |indent: usize, width: usize| {

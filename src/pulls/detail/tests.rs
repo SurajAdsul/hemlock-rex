@@ -856,9 +856,9 @@ fn a_wide_pane_centres_the_page_and_its_key_line() {
 }
 
 #[test]
-fn a_narrow_key_line_drops_whole_hints_and_keeps_the_help_key() {
+fn the_key_line_stays_in_the_column_dropping_whole_hints_and_keeping_the_help_key() {
     let d = pr();
-    for width in [40, 60, 80] {
+    for width in [30, 40, 60, 80, 100, 160, 235] {
         let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
         terminal
             .draw(|f| crate::view::app::draw_screen(f, &d, None, now()))
@@ -873,6 +873,13 @@ fn a_narrow_key_line_drops_whole_hints_and_keeps_the_help_key() {
         let (shown, help) = parts.split_at(parts.len() - 1);
         assert_eq!(shown, &hints[..shown.len()], "{keys:?}");
         assert_eq!(help, ["? keys"]);
+        let right = (width - width.min(100)) / 2 + width.min(100);
+        for y in 0..20 {
+            assert!(
+                (right..width).all(|x| buffer[(x, y)].symbol() == " "),
+                "nothing right of the column at {width}, row {y}"
+            );
+        }
     }
 }
 

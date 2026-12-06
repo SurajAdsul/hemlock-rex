@@ -147,6 +147,7 @@ The list shows the last listing it saved at once, then refreshes it from GitHub.
 | Ctrl+S | Send the selected PR to an agent |
 | Ctrl+R | Refresh |
 | Esc | Clear the filter, or quit when the filter is empty |
+| ? | Show these keys, when the filter is empty |
 | Ctrl+C | Quit |
 
 ### A PR or an issue

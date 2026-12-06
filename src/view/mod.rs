@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod control;
+pub mod help;
 pub mod input;
 pub mod line;
 pub mod markdown;
