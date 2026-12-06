@@ -638,7 +638,8 @@ fn a_local_comment_saved_before_lines_were_kept_isnt_posted() {
     assert_eq!(
         warned(&effects),
         [
-            "Not posted: the comment on app.rs:2 was saved before HemLock kept the code it's on, \
+            "Not posted: HemLock didn't keep the code the comment on app.rs:2 was written on \
+             (an older HemLock saved it, or its lines were outside the diff and not loaded), \
              so it can't tell that code is unchanged; y copies it"
         ]
     );
@@ -751,5 +752,71 @@ fn lines_that_left_the_diff_are_called_gone_not_changed() {
     assert!(
         list.contains("app.rs:2  note  draft · not in the diff now"),
         "{list}"
+    );
+}
+
+#[test]
+fn a_comment_on_lines_outside_the_hunks_keeps_them_and_knows_when_they_change() {
+    let lines: Vec<String> = (1..=20).map(|n| format!("line {n}")).collect();
+    let old = lines.join("\n") + "\n";
+    let changed = old
+        .replace("line 2\n", "line two\n")
+        .replace("line 19\n", "line nineteen\n");
+    let repo = repo(|repo| {
+        repo.write("app.rs", &old);
+        repo.commit("twenty lines");
+        repo.write("app.rs", &changed);
+    });
+    let state = tempfile::tempdir().unwrap();
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let (to_the_fold, open_it, onto_a_folded_line) = ("jjjjjj", "\r", "j");
+    press(
+        &mut screen,
+        &[to_the_fold, open_it, onto_a_folded_line, "cabout seven\r"].concat(),
+    );
+    let comment = saved(state.path(), &key_of(&repo));
+    assert_eq!(comment.place(), "app.rs:7");
+    assert_eq!(
+        comment
+            .lines
+            .as_ref()
+            .map(|l| l.iter().map(|q| q.text.as_str()).collect::<Vec<_>>()),
+        Some(vec!["line 7"]),
+        "kept from the file's contents"
+    );
+    assert!(
+        !shown(&screen).contains("its code changed"),
+        "{}",
+        shown(&screen)
+    );
+
+    repo.write("app.rs", &changed.replace("line 7\n", "line seven\n"));
+    reload(&mut screen, &repo);
+    assert!(
+        shown(&screen).contains("app.rs:7 · its code changed · about seven"),
+        "{}",
+        shown(&screen)
+    );
+    let effects = press(&mut screen, "mp");
+    assert!(post_of(&effects).is_none(), "{effects:?}");
+    assert_eq!(
+        warned(&effects),
+        [
+            "Not posted: the code under the comment on app.rs:7 changed since it was written; \
+             m lists it, a sends it to the agent"
+        ]
+    );
+    press(&mut screen, "\x1b");
+    let copied = press(&mut screen, "my");
+    let text = copied
+        .iter()
+        .find_map(|e| match e {
+            Effect::Copy { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("a copy");
+    assert!(
+        text.contains("line 7") && !text.contains("line seven"),
+        "quotes what it was written on: {text}"
     );
 }

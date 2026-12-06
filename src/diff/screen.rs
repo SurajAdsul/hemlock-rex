@@ -5,7 +5,7 @@
 use super::ask;
 use super::comments::{Comment, CommentId, LineNo, Quoted, Review, Side, State, Target};
 use super::composer::{Edit, Editor};
-use super::layout::{Code, Folds, Layout, Mode, Row};
+use super::layout::{Code, Folds, Layout, Mode, Placed, Row};
 use super::patch::{Body, Kind, Status};
 use super::post::Destination;
 use super::pr::Reuse;
@@ -38,9 +38,6 @@ const MAX_PINNED: usize = 3;
 const OUTLINE_WIDTH: u16 = 32;
 const OUTLINE_MIN: u16 = 16;
 const OUTLINE_MAX: u16 = 80;
-
-/// The most lines outside every hunk an ask or a comment quotes.
-const MAX_PLAIN_LINES: u32 = 200;
 
 pub struct DiffScreen {
     spec: Spec,
@@ -861,13 +858,33 @@ impl DiffScreen {
         files.iter().enumerate().find(|(_, f)| f.path() == path)
     }
 
+    /// The full contents of file `index`, or none while they load.
+    fn contents_of(&self, index: usize) -> &super::blobs::Contents {
+        static NONE: super::blobs::Contents = super::blobs::Contents {
+            old: None,
+            new: None,
+        };
+        let contents = self.loaded.as_ref().and_then(|l| l.contents.as_ref());
+        contents.and_then(|c| c.get(index)).unwrap_or(&NONE)
+    }
+
     /// A line target's lines as the diff shows them now, which a comment
-    /// on them keeps.
+    /// on them keeps: from their hunk, or outside every hunk, from the
+    /// file's full contents.
     fn quoted(&self, target: &Target) -> Option<Vec<Quoted>> {
         let Target::Line { file, start, end } = target else {
             return None;
         };
-        ask::quoted(self.file_of(file)?.1, *start, *end)
+        let (index, diff) = self.file_of(file)?;
+        ask::kept(diff, self.contents_of(index), *start, *end)
+    }
+
+    /// Where `comment` stands against the diff shown.
+    fn placed(&self, comment: &Comment) -> Placed {
+        match comment.file().and_then(|path| self.file_of(path)) {
+            Some((index, diff)) => ask::placed(diff, self.contents_of(index), comment),
+            None => Placed::On,
+        }
     }
 
     /// `target` with its lines as the diff shows them now, for a new
@@ -880,30 +897,29 @@ impl DiffScreen {
     /// Whether the code `comment` was written on has moved or changed in
     /// the diff shown.
     pub(super) fn code_moved(&self, comment: &Comment) -> bool {
-        let file = comment.file().and_then(|path| self.file_of(path));
-        file.is_some_and(|(_, diff)| ask::moved(diff, comment))
+        self.placed(comment) != Placed::On
     }
 
     /// What the comments list adds when `comment`'s code has moved: that
     /// its lines left the diff, or show other code now.
     fn drift(&self, comment: &Comment) -> &'static str {
-        if !self.code_moved(comment) {
-            ""
-        } else if self.quoted(&comment.target).is_none() {
-            " · not in the diff now"
-        } else {
-            " · code changed"
+        match self.placed(comment) {
+            Placed::On => "",
+            Placed::Gone => " · not in the diff now",
+            Placed::Moved => " · code changed",
         }
     }
 
     /// Lines `start..=end` of one side, unchanged, as patch text: the code
     /// an ask quotes for lines outside every hunk. Only the first
-    /// [`MAX_PLAIN_LINES`] are quoted, and a last line says where it was cut.
+    /// [`ask::MAX_PLAIN_LINES`] are quoted, and a last line says where it was cut.
     fn plain_lines(&self, file: usize, start: LineNo, end: LineNo) -> Option<String> {
         if start.side != end.side {
             return None;
         }
-        let last = end.no.min(start.no.saturating_add(MAX_PLAIN_LINES - 1));
+        let last = end
+            .no
+            .min(start.no.saturating_add(ask::MAX_PLAIN_LINES - 1));
         let mut lines: Vec<String> = (start.no..=last)
             .map(|no| {
                 self.syntax

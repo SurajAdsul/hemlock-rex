@@ -131,8 +131,9 @@ pub fn destination(
                     target.place()
                 ))),
                 None if local => Err(warn(format!(
-                    "the comment on {} was saved before HemLock kept the code it's on, \
-                     so it can't tell that code is unchanged; y copies it",
+                    "HemLock didn't keep the code the comment on {} was written on \
+                     (an older HemLock saved it, or its lines were outside the diff and \
+                     not loaded), so it can't tell that code is unchanged; y copies it",
                     target.place()
                 ))),
                 _ => Ok(now),

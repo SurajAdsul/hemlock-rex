@@ -3,7 +3,9 @@
 //! question. One text for all three, so the agent always sees the diff as
 //! the reviewer did.
 
+use super::blobs::Contents;
 use super::comments::{Comment, CommentId, LineNo, Quoted, Review, Side, State, Target};
+use super::layout::Placed;
 use super::patch::{FileDiff, Hunk, Kind, Status};
 use crate::agent::deliver::Outcome;
 use crate::view::app::Effect;
@@ -11,6 +13,10 @@ use std::path::Path;
 
 /// Lines of the hunk kept on each side of the asked ones, as leaf does.
 pub const AROUND: usize = 8;
+
+/// The most lines outside every hunk an ask or a comment quotes, or a
+/// comment keeps.
+pub const MAX_PLAIN_LINES: u32 = 200;
 
 /// The hunk of `file` that holds line `no` of `side`; `None` for a line
 /// outside every hunk, such as one of an opened fold.
@@ -68,15 +74,64 @@ pub fn quoted(file: &FileDiff, start: LineNo, end: LineNo) -> Option<Vec<Quoted>
     )
 }
 
-/// Whether the code `comment` was written on has moved or changed in
-/// `file` since: its line numbers there now show other lines. A comment
-/// that kept no lines can't tell, so it hasn't.
-pub fn moved(file: &FileDiff, comment: &Comment) -> bool {
-    match (&comment.target, &comment.lines) {
-        (Target::Line { start, end, .. }, Some(lines)) => {
-            quoted(file, *start, *end).as_ref() != Some(lines)
-        }
-        _ => false,
+/// The lines from `start` to `end` of one side outside every hunk, from
+/// `contents`, the file's full text: what a comment on lines of an opened
+/// fold keeps. `None` across sides, over [`MAX_PLAIN_LINES`], or when that
+/// side isn't loaded or is shorter.
+pub fn outside(contents: &Contents, start: LineNo, end: LineNo) -> Option<Vec<Quoted>> {
+    if start.side != end.side || end.no < start.no || end.no - start.no >= MAX_PLAIN_LINES {
+        return None;
+    }
+    let text = match start.side {
+        Side::Old => contents.old.as_ref(),
+        Side::New => contents.new.as_ref(),
+    }?;
+    (start.no..=end.no)
+        .map(|no| {
+            Some(Quoted {
+                side: start.side,
+                no,
+                text: text.get(no.checked_sub(1)? as usize)?.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The lines a new comment from `start` to `end` keeps: from their hunk,
+/// or for lines outside every hunk, from `contents`.
+pub fn kept(
+    file: &FileDiff,
+    contents: &Contents,
+    start: LineNo,
+    end: LineNo,
+) -> Option<Vec<Quoted>> {
+    quoted(file, start, end).or_else(|| outside(contents, start, end))
+}
+
+/// Where `comment` stands against `file` now, `contents` its full text:
+/// on the code it was written on, on other code (its lines are in one
+/// hunk, reading otherwise), or gone (they're outside every hunk and
+/// read otherwise, or aren't there). A comment that kept no lines, or
+/// whose lines outside the hunks aren't loaded, can't tell, so it's on.
+pub fn placed(file: &FileDiff, contents: &Contents, comment: &Comment) -> Placed {
+    let (Target::Line { start, end, .. }, Some(lines)) = (&comment.target, &comment.lines) else {
+        return Placed::On;
+    };
+    if let Some(now) = quoted(file, *start, *end) {
+        return if now == *lines {
+            Placed::On
+        } else {
+            Placed::Moved
+        };
+    }
+    let loaded = match start.side {
+        Side::Old => contents.old.is_some(),
+        Side::New => contents.new.is_some(),
+    };
+    match outside(contents, *start, *end) {
+        Some(now) if now == *lines => Placed::On,
+        None if !loaded => Placed::On,
+        _ => Placed::Gone,
     }
 }
 
@@ -330,6 +385,40 @@ mod tests {
         assert_eq!(code, "@@ -50,2 +50,2 @@ fn later() {\n-x\n+y\n z");
         assert_eq!(hunk_of(file, Side::New, 40), None);
         assert_eq!(neighborhood(file, new(40), new(40)), None);
+    }
+
+    #[test]
+    fn a_comment_outside_the_hunks_stands_on_its_lines_until_they_read_otherwise() {
+        let diff = patch::parse(PATCH).unwrap();
+        let file = &diff.files[0];
+        let contents = |line_3: &str| Contents {
+            old: None,
+            new: Some(vec!["one".into(), "two".into(), line_3.into()]),
+        };
+        let lines = kept(file, &contents("three"), new(3), new(3));
+        assert_eq!(
+            lines,
+            Some(vec![Quoted {
+                side: Side::New,
+                no: 3,
+                text: "three".into()
+            }])
+        );
+        let target = Target::Line {
+            file: "src/main.rs".into(),
+            start: new(3),
+            end: new(3),
+        };
+        let mut review = Review::default();
+        let id = review.add(target, lines, "b".into(), jiff::Timestamp::UNIX_EPOCH);
+        let comment = review.get(id).unwrap().clone();
+        assert_eq!(placed(file, &contents("three"), &comment), Placed::On);
+        assert_eq!(placed(file, &contents("THREE"), &comment), Placed::Gone);
+        assert_eq!(
+            placed(file, &Contents::default(), &comment),
+            Placed::On,
+            "contents still loading can't tell"
+        );
     }
 
     #[test]

@@ -278,14 +278,12 @@ impl Builder {
                         placed: Placed::On,
                     });
                 }
-                Target::Line { start, end, .. } if super::ask::moved(file, comment) => {
-                    let placed = match super::ask::quoted(file, start, end) {
-                        None => Placed::Gone,
-                        Some(_) => Placed::Moved,
-                    };
-                    moved.push((comment.id, placed));
-                }
                 Target::Line { start, end, .. } => {
+                    let placed = super::ask::placed(file, contents, comment);
+                    if placed != Placed::On {
+                        moved.push((comment.id, placed));
+                        continue;
+                    }
                     for line in [start, end] {
                         self.layout
                             .dots
