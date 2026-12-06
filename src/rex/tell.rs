@@ -1,8 +1,9 @@
 //! `hemlock rex tell <block> ask`: hands a request to the HemLock viewer
 //! in a pane, over its control socket (the client side of
 //! `view/control.rs`). ⇧⌘A runs it on the focused pane; when that pane
-//! runs no viewer, the other panes in its tab are tried, and the one that
-//! answers is focused.
+//! runs no viewer, the other panes in its tab are tried. The one that
+//! answers is focused when it opened its box for a question; one asked a
+//! question outright is left where it is, as leaf does.
 
 use super::client::Rex;
 use super::ids::{BlockId, SessionId};
@@ -49,6 +50,7 @@ pub fn run(
 ) -> Result<()> {
     let dir = control_dir()?;
     let request = what.request(question);
+    let typing = matches!(request, Request::Ask(None));
     if let Reached::Answered(answer) = reach(&control::socket_path(&dir, &block), &request) {
         return answer;
     }
@@ -68,7 +70,11 @@ pub fn run(
     {
         if let Reached::Answered(answer) = reach(&control::socket_path(&dir, &other.id), &request) {
             answer?;
-            return rex.focus_block(&session, &other.id);
+            return if typing {
+                rex.focus_block(&session, &other.id)
+            } else {
+                Ok(())
+            };
         }
     }
     bail!(

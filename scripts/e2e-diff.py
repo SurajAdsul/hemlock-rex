@@ -8,8 +8,8 @@ selection folded away (G v h c), an edit
 appearing while the viewer is open with no key pressed, and ⇧⌘D placement
 through `rex do` with a temp REX_CONFIG. On a Rust file: syntax colours,
 a fold labelled with the real enclosing function, sticky scope headers, the
-outline, `@` delivering a fenced excerpt to a fake agent, and ⇧⌘A through
-`rex do` opening the ask box. Then times opening a 20k-line diff. Creates
+outline, `@` delivering the hunk and question to a fake agent, ⇧⌘A through
+`rex do` opening the ask box and the palette's ask carrying a question. Then times opening a 20k-line diff. Creates
 its own session (labelled hemlock-e2e-diff) and destroys it. Uses a temp
 HEMLOCK_HOME under /tmp and a fake pbcopy first on PATH, so the clipboard
 and your config are never touched; the fake agent logs what it reads.
@@ -300,7 +300,8 @@ def reading(session, pane):
     while time.time() < deadline and not clip:
         clip = open(CLIPBOARD).read() if os.path.exists(CLIPBOARD) else ""
         time.sleep(0.05)
-    check("y copies the line with its place", clip.startswith("app.rs:") and "(uncommitted changes)" in clip, clip)
+    check("y copies what an ask would send: the place and the line (a fold line, so no hunk)",
+          clip.startswith("app.rs line 1 (new side) · uncommitted changes (in ") and "```diff\n use std::fmt;\n```" in clip, clip)
     quit_viewer(session, pane)
 
 
@@ -436,24 +437,23 @@ def structure_and_ask(session):
     send(session, pane, "jjjjV")
     wait_for(session, pane, lambda s: "selecting" in s, timeout=5)
     send(session, pane, "j@")
-    shown = wait_for(session, pane, lambda s: "→ claude" in s, timeout=10)
-    check("@ on a selection opens the ask box aimed at the agent beside it",
-          "→ claude" in shown and "src/lib.rs lines 38-39 (new side)" in shown, shown[-800:])
+    shown = wait_for(session, pane, lambda s: "ask the agent about src/lib.rs:38-39" in s, timeout=10)
+    check("@ on a selection opens the small ask box at the foot of the diff, with no window of code",
+          "ask the agent about src/lib.rs:38-39" in shown and "src/lib.rs lines 38-39" not in shown,
+          shown[-800:])
     send(session, pane, "Why 5?\r")
-    want = [b"Why 5?\n\nsrc/lib.rs lines 38-39 (new side) \xc2\xb7 uncommitted changes (in ",
+    want = [b"src/lib.rs lines 38-39 (new side) \xc2\xb7 uncommitted changes (in ",
+            b", in `fn new() -> Tints`:\n\n```diff\n@@ -36,7 +36,7 @@ impl Tints {\n",
             b"-        let retries = 3;\n+        let retries = 5;",
-            b"They sit in `fn new() -> Tints` (src/lib.rs lines 8-41, new side):",
-            b"    fn new() -> Tints {\n        let v0 = 0;"]
+            b"```\n\nWhy 5?\n"]
     got = wait_for(session, pane, lambda s: all(w in agent_log() for w in want), timeout=10) and agent_log()
     print("     --- the fake agent received ---")
-    print("\n".join("     " + line for line in agent_log().decode(errors="replace").splitlines()[:14]))
-    check("…and delivers the question, the fenced excerpt with its place, and the enclosing function",
+    print("\n".join("     " + line for line in agent_log().decode(errors="replace").splitlines()[:16]))
+    check("…and delivers the place, the hunk around the lines and the question",
           all(w in got for w in want), got)
-    wait_for(session, pane, lambda s: "Sent to claude" in s, timeout=5)
-    send(session, pane, "\x1b")
-    shown = wait_for(session, pane, lambda s: "src/lib.rs:39" in s and "selecting" in s, timeout=5)
-    check("closing the box returns to the viewer as it was", "src/lib.rs:39" in shown and "selecting" in shown,
-          shown[-400:])
+    shown = wait_for(session, pane, lambda s: "Sent to claude" in s, timeout=5)
+    check("…then closes the box and marks the lines with a dot", "ask the agent about" not in shown
+          and "●" in shown, shown[-800:])
     send(session, pane, "\x1b")
 
     # ⇧⌘A from the fake agent's pane: Lua finds the viewer in the tab. The
@@ -477,12 +477,25 @@ def structure_and_ask(session):
     keys = {a["name"]: a["key"] for a in agents["actions"]}
     check("the agents feature binds ⇧⌘A to ask", keys.get("ask") == "shift+cmd+a", keys)
     run = subprocess.run(["rex", "do", "-s", session, "-b", agent, script], env=env, capture_output=True, text=True)
-    shown = wait_for(session, pane, lambda s: "→ claude" in s, timeout=10)
+    shown = wait_for(session, pane, lambda s: "ask the agent about" in s, timeout=10)
     focused = [w["focused_block_id"] for w in rex("session.view", {"session_id": session})["windows"]
                if w["focused_block_id"] in (pane, agent)]
     check("⇧⌘A from another pane in the tab opens the viewer's ask box and focuses the viewer",
-          run.returncode == 0 and "→ claude" in shown and focused == [pane], (run.stderr, shown[-500:], focused))
+          run.returncode == 0 and "ask the agent about" in shown and focused == [pane], (run.stderr, shown[-500:], focused))
     send(session, pane, "\x1b")
+    rex("session.focus_block", {"session_id": session, "block_id": agent})
+    asked = os.path.join(TMP, "ask-question.lua")
+    write(asked, f'dofile({json.dumps(plugin + "/init.lua")}).setup({{ bin = {json.dumps(wrapper)}, dir = {json.dumps(plugin)} }})\n'
+          'local _, err = rex.invoke("hemlock_agents_ask", { question = "And this one?" })\n'
+          'if err then error(err, 0) end\n')
+    run = subprocess.run(["rex", "do", "-s", session, "-b", agent, asked], env=env, capture_output=True, text=True)
+    got = wait_for(session, pane, lambda s: b"```\n\nAnd this one?\n" in agent_log(), timeout=10) and agent_log()
+    focused = [w["focused_block_id"] for w in rex("session.view", {"session_id": session})["windows"]
+               if w["focused_block_id"] in (pane, agent)]
+    check("the palette's ask with a question asks at once, opens no box and leaves focus where it was",
+          run.returncode == 0 and b"```\n\nAnd this one?\n" in got and focused == [agent]
+          and "ask the agent about" not in screen(session, pane),
+          (run.stderr, got[-300:], focused))
     quit_viewer(session, pane)
     run = subprocess.run(["rex", "do", "-s", session, "-b", pane, script], env=env, capture_output=True, text=True)
     check("…and with no viewer in the tab, says to open hl diff first",
