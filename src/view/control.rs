@@ -69,6 +69,23 @@ impl From<Request> for Wire {
     }
 }
 
+/// How a viewer answers a request it can't parse. Viewers from before a
+/// request's form answer the same, so a client can tell them apart.
+const UNREADABLE: &str = "unreadable request";
+
+/// The viewer couldn't read the request: it may run an older HemLock,
+/// from before the request's form.
+#[derive(Debug)]
+pub struct Unreadable(String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the viewer said: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 enum Reply {
@@ -188,7 +205,7 @@ fn answer(stream: UnixStream, deliver: &dyn Fn(Incoming)) {
                     .recv_timeout(Duration::from_secs(5))
                     .unwrap_or_else(|_| Err("the viewer didn't answer".to_owned()))
             }
-            Err(e) => Err(format!("unreadable request: {e}")),
+            Err(e) => Err(format!("{UNREADABLE}: {e}")),
         };
         if !reply(&mut writer, outcome) {
             return;
@@ -206,6 +223,7 @@ fn reply(writer: &mut UnixStream, outcome: Result<(), String>) -> bool {
 }
 
 /// Sends one request to the viewer at `path` and waits for its answer.
+/// A viewer that can't read it fails with [`Unreadable`].
 pub fn send(path: &Path, request: &Request) -> Result<()> {
     let mut stream =
         UnixStream::connect(path).with_context(|| format!("connecting to {}", path.display()))?;
@@ -215,6 +233,7 @@ pub fn send(path: &Path, request: &Request) -> Result<()> {
     BufReader::new(&stream).read_line(&mut line)?;
     match serde_json::from_str(&line).context("reading the viewer's answer")? {
         Reply::Ok { .. } => Ok(()),
+        Reply::Error { error } if error.starts_with(UNREADABLE) => Err(Unreadable(error).into()),
         Reply::Error { error } => bail!("the viewer said: {error}"),
     }
 }
