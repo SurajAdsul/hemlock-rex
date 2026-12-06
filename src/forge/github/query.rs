@@ -96,8 +96,13 @@ const ASSIGNEE: &str = "... on User { login } ... on Bot { login } ... on Manneq
 const REVIEWER: &str =
     "... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug }";
 
-/// A PR or an issue in full, with the repo's merge settings. Asks for the
-/// most recent 100 timeline events of the kinds the Timeline tab shows.
+/// A PR or an issue in full, with the repo's merge settings, and a PR's
+/// review threads ([`REVIEW_THREADS`]). Asks for the most recent 100
+/// timeline events of the kinds the Timeline tab shows. One point with the
+/// threads as without (measured with `rateLimit(dryRun: true)` on
+/// cli/cli#15111, 2026-12-06), so a page read asks for its threads here
+/// rather than with [`threads`], a point of its own; with [`CHECKS`] in it
+/// too it priced 2, so the checks stay apart.
 pub fn detail() -> String {
     let shared = "number title url body createdAt author { login }
         labels(first: 20) { nodes { name } } assignees(first: 20) { nodes { login } }";
@@ -121,6 +126,7 @@ pub fn detail() -> String {
         latestReviews(first: 20) {{ nodes {{ author {{ login }} state }} }}
         files(first: 100) {{ nodes {{ path additions deletions changeType }} }}
         commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state }} }} }} }}
+        {REVIEW_THREADS}
         timelineItems(last: 100, itemTypes: [{issue_events}, PULL_REQUEST_COMMIT,
           PULL_REQUEST_REVIEW, REVIEW_REQUESTED_EVENT, MERGED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT,
           READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {{ nodes {{ ...Event }} }}
@@ -155,19 +161,26 @@ fragment Event on Node {{
 }
 
 /// A PR's review threads with their comments and diff hunks.
-pub const THREADS: &str = "
-query Threads($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      reviewThreads(first: 100) {
-        nodes {
-          id isResolved isOutdated path line originalLine
-          comments(first: 50) { nodes { author { login } body createdAt url diffHunk } }
-        }
-      }
-    }
-  }
-}";
+const REVIEW_THREADS: &str = "reviewThreads(first: 100) {
+          nodes {
+            id isResolved isOutdated path line originalLine
+            comments(first: 50) { nodes { author { login } body createdAt url diffHunk } }
+          }
+        }";
+
+/// A PR's review threads alone, for what needs only them (a send's
+/// `{{pr.comments}}`); a page read has them from [`detail`].
+pub fn threads() -> String {
+    format!(
+        "query Threads($owner: String!, $name: String!, $number: Int!) {{
+  repository(owner: $owner, name: $name) {{
+    pullRequest(number: $number) {{
+      {REVIEW_THREADS}
+    }}
+  }}
+}}"
+    )
+}
 
 /// The head commit's check suites and their jobs, and its commit statuses.
 /// One point (measured with `rateLimit(dryRun: true)` on cli/cli#15111,
@@ -214,7 +227,7 @@ mod tests {
             "Queue": super::queue_prs(super::PR),
             "QueueQuick": super::queue_prs(super::PR_QUICK),
             "Detail": super::detail(),
-            "Threads": super::THREADS,
+            "Threads": super::threads(),
             "Checks": super::CHECKS,
             "Head": super::super::review::HEAD,
         });

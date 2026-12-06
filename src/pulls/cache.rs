@@ -567,7 +567,8 @@ mod tests {
             )),
         ))
         .detail(&item(15111))
-        .unwrap();
+        .unwrap()
+        .0;
         store_part(
             dir.path(),
             &item(15111),

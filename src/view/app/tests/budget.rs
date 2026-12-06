@@ -390,9 +390,10 @@ fn metered(fake: &Arc<Fake>) -> Arc<Metered> {
 
 /// The cli/cli list loading with no cache, then the cursor resting 3 s on
 /// each of its 30 rows: each rest reads the row's page ahead, then its
-/// patch. 155 points and 30 REST: the list 5 (quick 1, full 3, issues
-/// 1), and per row its page 3, its patch's head check and blobs 2, and
-/// its diff 1 REST.
+/// patch. 125 points and 30 REST: the list 5 (quick 1, full 3, issues
+/// 1), and per row its page 2 (item with threads, checks), its patch's
+/// head check and blobs 2, and its diff 1 REST. It was 155 when the
+/// threads were a call of their own, 3 a page.
 #[test]
 fn scrolling_down_30_rows() {
     let home = tempfile::tempdir().unwrap();
@@ -403,14 +404,14 @@ fn scrolling_down_30_rows() {
     let mut reads = HashMap::new();
     scroll(&mut list, &fake, &meter, down(), secs(3), &mut reads);
     assert_eq!(reads.len(), 30, "every row was read ahead");
-    within(&meter.spent(), 155, 30);
+    within(&meter.spent(), 125, 30);
 }
 
 /// As [`scrolling_down_30_rows`], then straight back up the rows 1 s on
 /// each, so the way back is within 30 s of the way down: a copy read in
-/// the last 30 s isn't read again. The way back costs 69 points and no
+/// the last 30 s isn't read again. The way back costs 46 points and no
 /// REST: the 6 rows read in the last 30 s cost nothing, the other 23 their
-/// page, 3 each, and no patch is fetched twice.
+/// page, 2 each (69 at 3 a page), and no patch is fetched twice.
 #[test]
 fn scrolling_back_up_within_30_s() {
     let home = tempfile::tempdir().unwrap();
@@ -423,15 +424,16 @@ fn scrolling_back_up_within_30_s() {
     let down = meter.spent();
     let up = std::iter::repeat_n(Some(KeyCode::Up), PRS as usize - 1);
     scroll(&mut list, &fake, &meter, up, secs(1), &mut reads);
-    within(&meter.spent().since(&down), 69, 0);
+    within(&meter.spent().since(&down), 46, 0);
 }
 
 /// From the loaded list, 5 PRs one after another: each read ahead by the
 /// rest, opened, every tab visited 3 s, the diff opened from the Code tab
-/// and closed, and back to the list. 45 points and 5 REST, 9 and 1 per
-/// PR: the read-ahead 3, its patch's head check and blobs 2 and diff 1
-/// REST, opening the page fetches it again 3, and the diff checks its
-/// kept patch is current 1. The finished checks are never polled.
+/// and closed, and back to the list. 35 points and 5 REST, 7 and 1 per
+/// PR: the read-ahead 2, its patch's head check and blobs 2 and diff 1
+/// REST, opening the page fetches it again 2, and the diff checks its
+/// kept patch is current 1. The finished checks are never polled. It was
+/// 45, 9 per PR, at 3 a page.
 #[test]
 fn opening_5_prs_and_every_tab() {
     let home = tempfile::tempdir().unwrap();
@@ -458,15 +460,15 @@ fn opening_5_prs_and_every_tab() {
         list.keys("q");
         wait(&mut [&mut list], &meter, secs(3));
     }
-    within(&meter.spent().since(&loaded), 45, 5);
+    within(&meter.spent().since(&loaded), 35, 5);
 }
 
 /// A PR page on the Checks tab with its one running job open for 15 min,
-/// the job moving to its next step each minute, then finishing. 58 points
-/// and 18 REST: the page 3, its patch 2 and 1 REST, 53 polls of the checks
-/// at 1 point each, and the job's steps 54 times, 16 of them changed at 1
-/// REST each (opened, 14 moves, finished) and 38 unchanged 304s that cost
-/// nothing; then the log, once, 1 REST.
+/// the job moving to its next step each minute, then finishing. 57 points
+/// (58 at 3 a page) and 18 REST: the page 2, its patch 2 and 1 REST, 53
+/// polls of the checks at 1 point each, and the job's steps 54 times, 16
+/// of them changed at 1 REST each (opened, 14 moves, finished) and 38
+/// unchanged 304s that cost nothing; then the log, once, 1 REST.
 #[test]
 fn watching_a_running_job_for_15_min() {
     let home = tempfile::tempdir().unwrap();
@@ -483,13 +485,13 @@ fn watching_a_running_job_for_15_min() {
     advance(&mut [&mut page], &meter, t0() + mins(30));
     let spent = meter.spent();
     assert_eq!(spent.count(Call::JobLog), 1, "its log, once: {spent}");
-    within(&spent, 58, 18);
+    within(&spent, 57, 18);
 }
 
 /// A PR page on the Checks tab whose only check is a commit status that's
-/// pending, so it reads as waiting, left open 30 min. 15 points and 1
-/// REST: the page 3, its patch 2 and 1 REST, and 10 polls of the checks in
-/// the first 15 min, none after.
+/// pending, so it reads as waiting, left open 30 min. 14 points (15 at 3
+/// a page) and 1 REST: the page 2, its patch 2 and 1 REST, and 10 polls
+/// of the checks in the first 15 min, none after.
 #[test]
 fn a_pending_status_watched_for_30_min() {
     let home = tempfile::tempdir().unwrap();
@@ -515,20 +517,21 @@ fn a_pending_status_watched_for_30_min() {
     settle(&mut [&mut page], &meter);
     page.keys("4");
     advance(&mut [&mut page], &meter, t0() + mins(30));
-    within(&meter.spent(), 15, 1);
+    within(&meter.spent(), 14, 1);
 }
 
 /// Two panes on cli/cli sharing one cache, the second opened once the
 /// first's list is in: both rest 3 s on each of the same 10 rows, then
 /// both open the same PR's running job on its Checks tab for 5 min, the
-/// job moving to its next step each minute. 99 points and 20 REST: the
+/// job moving to its next step each minute. 87 points and 20 REST: the
 /// lists 9 (the first's quick 1, each full 3 and issues 1), the first
-/// pane's read-ahead of the 10 pages 30 (the second finds the first's
+/// pane's read-ahead of the 10 pages 20 (the second finds the first's
 /// copies on disk under 30 s old and reads none; it read all 10 again, 129
-/// points in all, when only the copy in memory counted), each pane's open
-/// of the page 6, the 10 patches once 20 and 10 REST (the second pane
-/// finds them kept), 34 polls of the checks, 17 a pane, and the job's
-/// steps changed 10 times, 5 a pane, at 1 REST each.
+/// points in all at 3 a page, when only the copy in memory counted), each
+/// pane's open of the page 4, the 10 patches once 20 and 10 REST (the
+/// second pane finds them kept), 34 polls of the checks, 17 a pane, and
+/// the job's steps changed 10 times, 5 a pane, at 1 REST each. It was 99
+/// at 3 a page.
 #[test]
 fn two_panes_on_one_repo() {
     let home = tempfile::tempdir().unwrap();
@@ -553,5 +556,5 @@ fn two_panes_on_one_repo() {
         advance(&mut [&mut a, &mut b], &meter, opened + mins(minute));
         move_job(&fake, u32::try_from(minute).unwrap() + 1);
     }
-    within(&meter.spent(), 99, 20);
+    within(&meter.spent(), 87, 20);
 }

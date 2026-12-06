@@ -129,8 +129,9 @@ struct StateField {
     state: String,
 }
 
-/// `detail()`'s reply into a [`Detail`].
-pub fn detail(repo: &RepoId, number: u64, data: &Value) -> Result<Detail> {
+/// `detail()`'s reply into a [`Detail`], and a PR's review threads as
+/// [`threads`] has them; `None` for an issue.
+pub fn detail(repo: &RepoId, number: u64, data: &Value) -> Result<(Detail, Option<Vec<Thread>>)> {
     let raw: Repo = Deserialize::deserialize(
         data.get("repository")
             .filter(|r| !r.is_null())
@@ -147,10 +148,11 @@ pub fn detail(repo: &RepoId, number: u64, data: &Value) -> Result<Detail> {
         .iter()
         .filter_map(|n| event(n).transpose())
         .collect::<Result<Vec<_>>>()?;
-    let kind = match node.get("__typename").and_then(Value::as_str) {
+    let (kind, threads) = match node.get("__typename").and_then(Value::as_str) {
         Some("Issue") => {
             let issue = RawIssue::deserialize(&node)?;
-            DetailKind::Issue(issue_state(&shared.state, issue.state_reason.as_deref())?)
+            let state = issue_state(&shared.state, issue.state_reason.as_deref())?;
+            (DetailKind::Issue(state), None)
         }
         Some("PullRequest") => {
             let pr = RawPr::deserialize(&node)?;
@@ -159,11 +161,16 @@ pub fn detail(repo: &RepoId, number: u64, data: &Value) -> Result<Detail> {
                 (raw.merge_commit_allowed, MergeMethod::Merge),
                 (raw.rebase_merge_allowed, MergeMethod::Rebase),
             ];
-            DetailKind::Pr(Box::new(pr_detail(&shared.state, pr, &methods)?))
+            let threads = review_threads(
+                node.pointer("/reviewThreads/nodes")
+                    .context("the reply has no review threads")?,
+            )?;
+            let pr = pr_detail(&shared.state, pr, &methods)?;
+            (DetailKind::Pr(Box::new(pr)), Some(threads))
         }
         other => bail!("#{number} is a {other:?}, not a PR or an issue"),
     };
-    Ok(Detail {
+    let detail = Detail {
         item: ItemRef {
             repo: repo.clone(),
             number,
@@ -183,7 +190,8 @@ pub fn detail(repo: &RepoId, number: u64, data: &Value) -> Result<Detail> {
         timeline,
         kind,
         warning: None,
-    })
+    };
+    Ok((detail, threads))
 }
 
 fn issue_state(state: &str, reason: Option<&str>) -> Result<IssueState> {
@@ -494,11 +502,16 @@ struct RawThreadComment {
 /// Lines of a diff hunk shown above a thread.
 const HUNK_LINES: usize = 4;
 
-/// `THREADS`' reply: unresolved threads first, then by file and line.
+/// `threads()`' reply: unresolved threads first, then by file and line.
 pub fn threads(data: &Value) -> Result<Vec<Thread>> {
-    let nodes = data
-        .pointer("/repository/pullRequest/reviewThreads/nodes")
-        .context("the reply has no review threads; is it a PR?")?;
+    review_threads(
+        data.pointer("/repository/pullRequest/reviewThreads/nodes")
+            .context("the reply has no review threads; is it a PR?")?,
+    )
+}
+
+/// A PR's `reviewThreads` nodes, sorted as [`threads`] says.
+fn review_threads(nodes: &Value) -> Result<Vec<Thread>> {
     let raw: Vec<RawThread> = Deserialize::deserialize(nodes)?;
     let mut threads: Vec<Thread> = raw
         .into_iter()

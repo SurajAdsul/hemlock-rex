@@ -318,8 +318,10 @@ pub trait Forge: Send + Sync {
         kind: Kind,
         depth: Depth,
     ) -> Result<Listing, ForgeError>;
-    /// A PR or an issue, whichever the number is.
-    fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError>;
+    /// A PR or an issue, whichever the number is, and a PR's review
+    /// threads as [`Forge::threads`] has them, from the same call; `None`
+    /// for an issue.
+    fn detail(&self, item: &ItemRef) -> Result<(Detail, Option<Vec<Thread>>), ForgeError>;
     /// Review threads, unresolved first.
     fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>, ForgeError>;
     /// The checks on the head commit, failing groups first.

@@ -23,6 +23,160 @@
             }
           ]
         },
+        "reviewThreads": {
+          "nodes": [
+            {
+              "comments": {
+                "nodes": [
+                  {
+                    "author": {
+                      "login": "copilot-pull-request-reviewer"
+                    },
+                    "body": "🛑 Requirement: Resolve API gateways back to the logical GitHub host\n\nWhen github.com uses a configured API gateway, an absolute pull request URL on that gateway is treated as a repository URL on a separate enterprise host. This gives feature detection the wrong host and can suppress valid hints; any hint that does appear also names the gateway instead of github.com. Resolve the URL hostname through the configuration's HostForAPIHost mapping before constructing the detector and resource URL, as described in docs/api-host.md.",
+                    "createdAt": "2026-12-03T15:06:02Z",
+                    "diffHunk": "@@ -18,18 +21,24 @@ func printEventListenHint(opts *ApiOptions, host, method, requestPath string) {\n \t\treturn\n \t}\n \tif strings.Contains(requestPath, \"://\") {\n-\t\t// An absolute URL decides the host on its own. Event subscriptions are only available on github.com, so only\n-\t\t// its API URLs, such as the api_url of an event, can get the hint.\n+\t\t// An absolute URL, such as the api_url of an event, decides the host on its own.\n \t\tu, err := url.Parse(requestPath)\n-\t\tif err != nil || !strings.EqualFold(u.Host, \"api.github.com\") {\n+\t\tif err != nil {\n \t\t\treturn\n \t\t}\n-\t\thost, requestPath = \"github.com\", u.Path\n+\t\thost, requestPath = ghauth.NormalizeHostname(u.Hostname()), strings.TrimPrefix(u.Path, \"/api/v3\")",
+                    "url": "https://github.com/cli/cli/pull/15223#discussion_r4786702705"
+                  },
+                  {
+                    "author": {
+                      "login": "babakks"
+                    },
+                    "body": "Thanks, but I don't think this applies. `api_host` is meant to be a transparent gateway: the configured host stays the identity for login, git remotes, web URLs and so on, and only API traffic is rerouted behind the scenes (see `docs/api-host.md`). Users aren't expected to address the gateway directly, so passing a gateway URL like `https://api-gateway.example.net/repos/OWNER/REPO/pulls/1` to `gh api` isn't an intended input.\n\nIn practice, the absolute URLs an agent passes here come from API responses (e.g. an event's `api_url`). The gateway just forwards requests and doesn't rewrite payloads, so those URLs point at the real API host (`api.github.com` or `api.example.ghe.com`), which already resolves to the right host via `NormalizeHostname`. Feature detection for that host then goes through the gateway as usual.\n",
+                    "createdAt": "2026-12-03T15:31:39Z",
+                    "diffHunk": "@@ -18,18 +21,24 @@ func printEventListenHint(opts *ApiOptions, host, method, requestPath string) {\n \t\treturn\n \t}\n \tif strings.Contains(requestPath, \"://\") {\n-\t\t// An absolute URL decides the host on its own. Event subscriptions are only available on github.com, so only\n-\t\t// its API URLs, such as the api_url of an event, can get the hint.\n+\t\t// An absolute URL, such as the api_url of an event, decides the host on its own.\n \t\tu, err := url.Parse(requestPath)\n-\t\tif err != nil || !strings.EqualFold(u.Host, \"api.github.com\") {\n+\t\tif err != nil {\n \t\t\treturn\n \t\t}\n-\t\thost, requestPath = \"github.com\", u.Path\n+\t\thost, requestPath = ghauth.NormalizeHostname(u.Hostname()), strings.TrimPrefix(u.Path, \"/api/v3\")",
+                    "url": "https://github.com/cli/cli/pull/15223#discussion_r4787072861"
+                  }
+                ]
+              },
+              "id": "PRRT_kwDODKw3uc6_OJIZ",
+              "isOutdated": true,
+              "isResolved": false,
+              "line": null,
+              "originalLine": 29,
+              "path": "pkg/cmd/api/hint.go"
+            },
+            {
+              "comments": {
+                "nodes": [
+                  {
+                    "author": {
+                      "login": "iancanderson"
+                    },
+                    "body": "> Events are only available on github.com, and this\n\nDid you remove this phrase so that the docs here are more evergreen/durable and don't rely on the state of the rollout? Because this still stands today - GHES and GHE.com won't be able to use the API.\n\nThat being said, this is still kind of covered with \"This preview needs a user account enabled for the Event Subscriptions API.\", in the sense that no user accounts on GHE.com are currently enabled for this, for example. So I think this is all fine 👍 ",
+                    "createdAt": "2026-12-03T15:22:58Z",
+                    "diffHunk": "@@ -340,7 +340,7 @@ gh event listen --resource https://github.com/OWNER/REPO/pull/NUMBER --event com\n \n Do not re-read the PR without a new event; the listener tells you when to look.\n \n-The command creates a subscription for the PR and event types, or reuses an existing one for the same set, and reconnects on its own if the stream drops. Events during a reconnect are lost, so each time the listener reports that it is listening again, read the state once. Subscriptions expire after 24 hours, and each account can hold a limited number at a time, so reuse the same set of event types rather than creating variations. To attach another listener to an existing subscription, pass its ID with `--subscription`. `--jq` and `--template` format each event, for example `--jq '.data.api_url'`. Events are only available on github.com, and this preview needs a user account enabled for the Event Subscriptions API.",
+                    "url": "https://github.com/cli/cli/pull/15223#discussion_r4786947379"
+                  },
+                  {
+                    "author": {
+                      "login": "babakks"
+                    },
+                    "body": "Yes, that's the point.",
+                    "createdAt": "2026-12-03T15:25:50Z",
+                    "diffHunk": "@@ -340,7 +340,7 @@ gh event listen --resource https://github.com/OWNER/REPO/pull/NUMBER --event com\n \n Do not re-read the PR without a new event; the listener tells you when to look.\n \n-The command creates a subscription for the PR and event types, or reuses an existing one for the same set, and reconnects on its own if the stream drops. Events during a reconnect are lost, so each time the listener reports that it is listening again, read the state once. Subscriptions expire after 24 hours, and each account can hold a limited number at a time, so reuse the same set of event types rather than creating variations. To attach another listener to an existing subscription, pass its ID with `--subscription`. `--jq` and `--template` format each event, for example `--jq '.data.api_url'`. Events are only available on github.com, and this preview needs a user account enabled for the Event Subscriptions API.",
+                    "url": "https://github.com/cli/cli/pull/15223#discussion_r4786987052"
+                  }
+                ]
+              },
+              "id": "PRRT_kwDODKw3uc6_OtU2",
+              "isOutdated": true,
+              "isResolved": false,
+              "line": 343,
+              "originalLine": 343,
+              "path": "skills/gh/SKILL.md"
+            },
+            {
+              "comments": {
+                "nodes": [
+                  {
+                    "author": {
+                      "login": "BagToad"
+                    },
+                    "body": "We can drop \"rather than data retrieval\" here.\n\n```suggestion\n\t// as feature detection.\n```",
+                    "createdAt": "2026-12-03T18:52:08Z",
+                    "diffHunk": "@@ -591,6 +622,37 @@ func (d *detector) AuthFeatures() (AuthFeatures, error) {\n \t}, nil\n }\n \n+const eventsFeatureDetectionTimeout = 3 * time.Second\n+\n+// EventsFeatures checks whether event subscriptions are enabled for the authenticated account. A 403 response means they\n+// are not enabled for the account, and a 404 response means the host does not have the endpoint at all. Both are cached\n+// like a successful response when the detector caches results.\n+func (d *detector) EventsFeatures() (EventsFeatures, error) {\n+\tu, err := safeurl.JoinPath(\"event-subscriptions\")\n+\tif err != nil {\n+\t\treturn EventsFeatures{}, err\n+\t}\n+\tu.SetQuery(\"per_page\", \"1\")\n+\n+\tctx, cancel := context.WithTimeout(context.Background(), eventsFeatureDetectionTimeout)\n+\tdefer cancel()\n+\tclient := api.NewClientFromHTTP(d.client(http.StatusForbidden, http.StatusNotFound))\n+\t// Unlike other detections, which inspect the schema, this one calls a real endpoint, so the header marks the request\n+\t// as feature detection rather than data retrieval.",
+                    "url": "https://github.com/cli/cli/pull/15223#discussion_r4789768475"
+                  },
+                  {
+                    "author": {
+                      "login": "BagToad"
+                    },
+                    "body": "fixed by 1d1634243bfe7143f9ba4269a5c67d5f8db3b861",
+                    "createdAt": "2026-12-03T19:41:10Z",
+                    "diffHunk": "@@ -591,6 +622,37 @@ func (d *detector) AuthFeatures() (AuthFeatures, error) {\n \t}, nil\n }\n \n+const eventsFeatureDetectionTimeout = 3 * time.Second\n+\n+// EventsFeatures checks whether event subscriptions are enabled for the authenticated account. A 403 response means they\n+// are not enabled for the account, and a 404 response means the host does not have the endpoint at all. Both are cached\n+// like a successful response when the detector caches results.\n+func (d *detector) EventsFeatures() (EventsFeatures, error) {\n+\tu, err := safeurl.JoinPath(\"event-subscriptions\")\n+\tif err != nil {\n+\t\treturn EventsFeatures{}, err\n+\t}\n+\tu.SetQuery(\"per_page\", \"1\")\n+\n+\tctx, cancel := context.WithTimeout(context.Background(), eventsFeatureDetectionTimeout)\n+\tdefer cancel()\n+\tclient := api.NewClientFromHTTP(d.client(http.StatusForbidden, http.StatusNotFound))\n+\t// Unlike other detections, which inspect the schema, this one calls a real endpoint, so the header marks the request\n+\t// as feature detection rather than data retrieval.",
+                    "url": "https://github.com/cli/cli/pull/15223#discussion_r4790417376"
+                  }
+                ]
+              },
+              "id": "PRRT_kwDODKw3uc6_VJo0",
+              "isOutdated": true,
+              "isResolved": true,
+              "line": null,
+              "originalLine": 641,
+              "path": "internal/featuredetection/feature_detection.go"
+            },
+            {
+              "comments": {
+                "nodes": [
+                  {
+                    "author": {
+                      "login": "BagToad"
+                    },
+                    "body": "We can drop \"rather than data retrieval\" here.\n\n```suggestion\nHints are only printed if event subscriptions are enabled for the account on the pull request host. Feature detection checks this with `GET /event-subscriptions?per_page=1` and a `gh-feature-detection: true` header, which marks the request as a probe. A `403` or `404` response means event subscriptions are not enabled, and other failures print no hint. The result, including a `403` or `404`, is cached for 24 hours.\n```",
+                    "createdAt": "2026-12-03T18:52:09Z",
+                    "diffHunk": "@@ -35,13 +35,15 @@ When a subscription expires, or the stream reports it missing, the command creat\n \n Subscriptions are not deleted on exit. They are idempotent per user, resource, and exact event set, so independent listeners share them safely, and they expire after 24 hours. Each account can hold a limited number of active subscriptions; a create beyond the limit returns `422 Subscription limit exceeded`, which the command reports as a rejected request that may have reached the limit. Other `422` responses list the invalid fields, such as `resource_url`, and are reported as an invalid subscription request. A gateway routing failure returns the same `404 Not Found` body as a missing or inaccessible pull request, so the two cannot be told apart.\n \n-Preview requests use the configured HTTP client. Only github.com is supported; GitHub Enterprise Server and GHE.com hosts fail before any request with \"event subscriptions are only available on github.com\". The credential's account must be enabled for the preview: the user for a user token, or the user or organization the app is installed on for a GitHub App installation token. Enabling an organization admits installation tokens for the apps installed on it, but not its members' user tokens.\n+Preview requests use the configured HTTP client. They are sent to any host, and the API decides whether event subscriptions are available there. The credential's account must be enabled for the preview: the user for a user token, or the user or organization the app is installed on for a GitHub App installation token. Enabling an organization admits installation tokens for the apps installed on it, but not its members' user tokens.\n \n ## Discovery hints\n \n-When `internal/agents` detects an agent caller, a successful `gh pr create` of a github.com pull request, a successful non-browser `gh pr view` of a github.com pull request that is not merged or closed, and a successful `gh api` GET of a github.com `repos/OWNER/REPO/pulls/NUMBER` endpoint or any of its subpaths, given as a path or as an absolute `https://api.github.com` URL, print a hint on stderr for waiting on its events instead of polling, addressed to agents that need to wait for the pull request to be reviewed, merged, or closed before continuing. The hint puts a copyable `gh event listen` command on its own line, with full event type names. It notes that the command prints the first event as a JSON line and exits, and that it can be run again to wait for the next one. It deliberately does not mention `--follow`: agents offered it chose it even for one-off waits, ran it in the background, and were never resumed. It suggests `--timeout` with an example. It also notes that events carry no details, that changes made before the listener starts are missed so the pull request should be read once it is running, and points to `gh event listen --help` for other event types. `gh api` does not know the pull request state, so its hint is also shown for merged or closed pull requests. Human invocations, other hosts, stdout, JSON output, and exit status are unchanged. The `gh pr` and `gh pr view` help texts also point to `gh event listen` for github.com, and, like the `gh event` help, state that changes made before the listener starts are not reported.\n+When `internal/agents` detects an agent caller, a successful `gh pr create` of a pull request, a successful non-browser `gh pr view` of a pull request that is not merged or closed, and a successful `gh api` GET of a `repos/OWNER/REPO/pulls/NUMBER` endpoint or any of its subpaths, given as a path or as an absolute API URL whose host decides the pull request host, print a hint on stderr for waiting on its events instead of polling, addressed to agents that need to wait for the pull request to be reviewed, merged, or closed before continuing. The hint puts a copyable `gh event listen` command on its own line, with full event type names. It notes that the command prints the first event as a JSON line and exits, and that it can be run again to wait for the next one. It deliberately does not mention `--follow`: agents offered it chose it even for one-off waits, ran it in the background, and were never resumed. It suggests `--timeout` with an example. It also notes that events carry no details, that changes made before the listener starts are missed so the pull request should be read once it is running, and points to `gh event listen --help` for other event types. `gh api` does not know the pull request state, so its hint is also shown for merged or closed pull requests. Human invocations, stdout, JSON output, and exit status are unchanged. The `gh pr` and `gh pr view` help texts also point to `gh event listen`, and, like the `gh event` help, state that changes made before the listener starts are not reported.\n \n-For an agent caller, `gh run watch` and `gh run view` of a workflow run that is not completed and belongs to a github.com pull request print a similar hint on stderr, addressed to agents that need to wait for the checks of the pull request to finish. It suggests listening to `com.github.pull_request.check_suite.status.changed.v1` for the pull request, with the same notes, except that it explains that each check suite sends its own event with its conclusion, and that the checks should be read with `gh pr checks` after each event, running the listener again while any are pending. `gh run watch` prints it before it starts watching, so it is seen even if the watch is stopped. `gh run view` prints it with `--json` too, but not with `--web` or `--log`. The `gh run watch` and `gh run view` help texts point to `gh event listen` for waiting on the workflow runs of a github.com pull request.\n+For an agent caller, `gh run watch` and `gh run view` of a workflow run that is not completed and belongs to a pull request print a similar hint on stderr, addressed to agents that need to wait for the checks of the pull request to finish. It suggests listening to `com.github.pull_request.check_suite.status.changed.v1` for the pull request, with the same notes, except that it explains that each check suite sends its own event with its conclusion, and that the checks should be read with `gh pr checks` after each event, running the listener again while any are pending. `gh run watch` prints it before it starts watching, so it is seen even if the watch is stopped. `gh run view` prints it with `--json` too, but not with `--web` or `--log`. The `gh run watch` and `gh run view` help texts point to `gh event listen` for waiting on the workflow runs of a pull request.\n+\n+Hints are only printed if event subscriptions are enabled for the account on the pull request host. Feature detection checks this with `GET /event-subscriptions?per_page=1` and a `gh-feature-detection: true` header, which marks the request as a probe rather than data retrieval. A `403` or `404` response means event subscriptions are not enabled, and other failures print no hint. The result, including a `403` or `404`, is cached for 24 hours.",
+                    "url": "https://github.com/cli/cli/pull/15223#discussion_r4789768518"
+                  },
+                  {
+                    "author": {
+                      "login": "BagToad"
+                    },
+                    "body": "fixed by 4ee51133f8abcd4b082426d8c22051c67da52f86",
+                    "createdAt": "2026-12-03T19:41:11Z",
+                    "diffHunk": "@@ -35,13 +35,15 @@ When a subscription expires, or the stream reports it missing, the command creat\n \n Subscriptions are not deleted on exit. They are idempotent per user, resource, and exact event set, so independent listeners share them safely, and they expire after 24 hours. Each account can hold a limited number of active subscriptions; a create beyond the limit returns `422 Subscription limit exceeded`, which the command reports as a rejected request that may have reached the limit. Other `422` responses list the invalid fields, such as `resource_url`, and are reported as an invalid subscription request. A gateway routing failure returns the same `404 Not Found` body as a missing or inaccessible pull request, so the two cannot be told apart.\n \n-Preview requests use the configured HTTP client. Only github.com is supported; GitHub Enterprise Server and GHE.com hosts fail before any request with \"event subscriptions are only available on github.com\". The credential's account must be enabled for the preview: the user for a user token, or the user or organization the app is installed on for a GitHub App installation token. Enabling an organization admits installation tokens for the apps installed on it, but not its members' user tokens.\n+Preview requests use the configured HTTP client. They are sent to any host, and the API decides whether event subscriptions are available there. The credential's account must be enabled for the preview: the user for a user token, or the user or organization the app is installed on for a GitHub App installation token. Enabling an organization admits installation tokens for the apps installed on it, but not its members' user tokens.\n \n ## Discovery hints\n \n-When `internal/agents` detects an agent caller, a successful `gh pr create` of a github.com pull request, a successful non-browser `gh pr view` of a github.com pull request that is not merged or closed, and a successful `gh api` GET of a github.com `repos/OWNER/REPO/pulls/NUMBER` endpoint or any of its subpaths, given as a path or as an absolute `https://api.github.com` URL, print a hint on stderr for waiting on its events instead of polling, addressed to agents that need to wait for the pull request to be reviewed, merged, or closed before continuing. The hint puts a copyable `gh event listen` command on its own line, with full event type names. It notes that the command prints the first event as a JSON line and exits, and that it can be run again to wait for the next one. It deliberately does not mention `--follow`: agents offered it chose it even for one-off waits, ran it in the background, and were never resumed. It suggests `--timeout` with an example. It also notes that events carry no details, that changes made before the listener starts are missed so the pull request should be read once it is running, and points to `gh event listen --help` for other event types. `gh api` does not know the pull request state, so its hint is also shown for merged or closed pull requests. Human invocations, other hosts, stdout, JSON output, and exit status are unchanged. The `gh pr` and `gh pr view` help texts also point to `gh event listen` for github.com, and, like the `gh event` help, state that changes made before the listener starts are not reported.\n+When `internal/agents` detects an agent caller, a successful `gh pr create` of a pull request, a successful non-browser `gh pr view` of a pull request that is not merged or closed, and a successful `gh api` GET of a `repos/OWNER/REPO/pulls/NUMBER` endpoint or any of its subpaths, given as a path or as an absolute API URL whose host decides the pull request host, print a hint on stderr for waiting on its events instead of polling, addressed to agents that need to wait for the pull request to be reviewed, merged, or closed before continuing. The hint puts a copyable `gh event listen` command on its own line, with full event type names. It notes that the command prints the first event as a JSON line and exits, and that it can be run again to wait for the next one. It deliberately does not mention `--follow`: agents offered it chose it even for one-off waits, ran it in the background, and were never resumed. It suggests `--timeout` with an example. It also notes that events carry no details, that changes made before the listener starts are missed so the pull request should be read once it is running, and points to `gh event listen --help` for other event types. `gh api` does not know the pull request state, so its hint is also shown for merged or closed pull requests. Human invocations, stdout, JSON output, and exit status are unchanged. The `gh pr` and `gh pr view` help texts also point to `gh event listen`, and, like the `gh event` help, state that changes made before the listener starts are not reported.\n \n-For an agent caller, `gh run watch` and `gh run view` of a workflow run that is not completed and belongs to a github.com pull request print a similar hint on stderr, addressed to agents that need to wait for the checks of the pull request to finish. It suggests listening to `com.github.pull_request.check_suite.status.changed.v1` for the pull request, with the same notes, except that it explains that each check suite sends its own event with its conclusion, and that the checks should be read with `gh pr checks` after each event, running the listener again while any are pending. `gh run watch` prints it before it starts watching, so it is seen even if the watch is stopped. `gh run view` prints it with `--json` too, but not with `--web` or `--log`. The `gh run watch` and `gh run view` help texts point to `gh event listen` for waiting on the workflow runs of a github.com pull request.\n+For an agent caller, `gh run watch` and `gh run view` of a workflow run that is not completed and belongs to a pull request print a similar hint on stderr, addressed to agents that need to wait for the checks of the pull request to finish. It suggests listening to `com.github.pull_request.check_suite.status.changed.v1` for the pull request, with the same notes, except that it explains that each check suite sends its own event with its conclusion, and that the checks should be read with `gh pr checks` after each event, running the listener again while any are pending. `gh run watch` prints it before it starts watching, so it is seen even if the watch is stopped. `gh run view` prints it with `--json` too, but not with `--web` or `--log`. The `gh run watch` and `gh run view` help texts point to `gh event listen` for waiting on the workflow runs of a pull request.\n+\n+Hints are only printed if event subscriptions are enabled for the account on the pull request host. Feature detection checks this with `GET /event-subscriptions?per_page=1` and a `gh-feature-detection: true` header, which marks the request as a probe rather than data retrieval. A `403` or `404` response means event subscriptions are not enabled, and other failures print no hint. The result, including a `403` or `404`, is cached for 24 hours.",
+                    "url": "https://github.com/cli/cli/pull/15223#discussion_r4790417445"
+                  }
+                ]
+              },
+              "id": "PRRT_kwDODKw3uc6_VJpZ",
+              "isOutdated": true,
+              "isResolved": true,
+              "line": null,
+              "originalLine": 46,
+              "path": "docs/event-listen-preview.md"
+            },
+            {
+              "comments": {
+                "nodes": [
+                  {
+                    "author": {
+                      "login": "BagToad"
+                    },
+                    "body": "Nit: add the matching `TODO` cleanup identifier here to align with `docs/api-and-hosts.md` and `EventsFeatures.Subscriptions`.\n\n```suggestion\n\t// TODO eventSubscriptionsPreviewCleanup\n\tif features, err := detector.EventsFeatures(); err != nil || !features.Subscriptions {\n```",
+                    "createdAt": "2026-12-03T19:19:02Z",
+                    "diffHunk": "@@ -48,9 +48,11 @@ type listenHint struct {\n \tsnapshot string\n }\n \n-func printListenHint(w io.Writer, pullRequestURL string, h listenHint) {\n-\tu, err := url.Parse(pullRequestURL)\n-\tif pullRequestURL == \"\" || err != nil || !client.SupportedHost(u.Hostname()) {\n+func printListenHint(w io.Writer, detector fd.Detector, pullRequestURL string, h listenHint) {\n+\tif pullRequestURL == \"\" {\n+\t\treturn\n+\t}\n+\tif features, err := detector.EventsFeatures(); err != nil || !features.Subscriptions {",
+                    "url": "https://github.com/cli/cli/pull/15223#discussion_r4790118764"
+                  },
+                  {
+                    "author": {
+                      "login": "BagToad"
+                    },
+                    "body": "fixed by c02c79fcd3d77aa09322cb329ec864e53f6ea66e",
+                    "createdAt": "2026-12-03T19:41:10Z",
+                    "diffHunk": "@@ -48,9 +48,11 @@ type listenHint struct {\n \tsnapshot string\n }\n \n-func printListenHint(w io.Writer, pullRequestURL string, h listenHint) {\n-\tu, err := url.Parse(pullRequestURL)\n-\tif pullRequestURL == \"\" || err != nil || !client.SupportedHost(u.Hostname()) {\n+func printListenHint(w io.Writer, detector fd.Detector, pullRequestURL string, h listenHint) {\n+\tif pullRequestURL == \"\" {\n+\t\treturn\n+\t}\n+\tif features, err := detector.EventsFeatures(); err != nil || !features.Subscriptions {",
+                    "url": "https://github.com/cli/cli/pull/15223#discussion_r4790417430"
+                  }
+                ]
+              },
+              "id": "PRRT_kwDODKw3uc6_V8et",
+              "isOutdated": false,
+              "isResolved": true,
+              "line": 59,
+              "originalLine": 55,
+              "path": "pkg/cmd/event/shared/hint.go"
+            }
+          ]
+        },
         "createdAt": "2026-11-20T01:54:00Z",
         "deletions": 2,
         "files": {

@@ -62,16 +62,17 @@ impl Forge for GitHub {
         })
     }
 
-    fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError> {
-        let (mut detail, warning) = self.partial(&query::detail(), item_vars(item), |data| {
-            detail::detail(&item.repo, item.number, data)
-        })?;
+    fn detail(&self, item: &ItemRef) -> Result<(Detail, Option<Vec<Thread>>), ForgeError> {
+        let ((mut detail, threads), warning) =
+            self.partial(&query::detail(), item_vars(item), |data| {
+                detail::detail(&item.repo, item.number, data)
+            })?;
         detail.warning = warning;
-        Ok(detail)
+        Ok((detail, threads))
     }
 
     fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>, ForgeError> {
-        let data = self.gh.graphql(query::THREADS, item_vars(pr))?;
+        let data = self.gh.graphql(&query::threads(), item_vars(pr))?;
         detail::threads(&data).map_err(failed)
     }
 
@@ -343,7 +344,8 @@ pub fn sample() -> anyhow::Result<(Detail, Vec<Thread>, Vec<CheckGroup>, String)
             &repo,
             15111,
             &data(include_str!("fixtures/detail-pr.json"))?,
-        )?,
+        )?
+        .0,
         detail::threads(&data(include_str!("fixtures/threads.json"))?)?,
         detail::checks(&data(include_str!("fixtures/checks.json"))?)?,
         include_str!("fixtures/job-log.txt").to_owned(),
@@ -662,7 +664,7 @@ mod tests {
     #[test]
     fn a_pr_detail_has_its_branches_reviewers_files_and_timeline() {
         let (github, replay) = replay(Replay::file("detail-pr.json"));
-        let detail = github.detail(&cli_item(15111)).unwrap();
+        let (detail, threads) = github.detail(&cli_item(15111)).unwrap();
         let vars = replay.sent.lock().unwrap()[0]["variables"].clone();
         assert_eq!(
             vars,
@@ -753,12 +755,18 @@ mod tests {
             detail.timeline.windows(2).all(|w| w[0].at <= w[1].at),
             "oldest first"
         );
+        let threads = threads.expect("a PR's threads come with it");
+        let resolved: Vec<bool> = threads.iter().map(|t| t.resolved).collect();
+        assert_eq!(resolved, [false, false, true, true, true]);
+        assert_eq!(threads[1].place(), "skills/gh/SKILL.md:343");
+        assert_eq!(replay.sent.lock().unwrap().len(), 1, "in one call");
     }
 
     #[test]
     fn an_issue_detail_reads_its_close_reason() {
         let (github, _) = replay(Replay::file("detail-issue.json"));
-        let detail = github.detail(&cli_item(15163)).unwrap();
+        let (detail, threads) = github.detail(&cli_item(15163)).unwrap();
+        assert_eq!(threads, None, "an issue has no threads");
         assert_eq!(detail.kind, DetailKind::Issue(IssueState::NotPlanned));
         assert_eq!(detail.author, "ElliotDrel");
         assert_eq!(detail.labels, ["enhancement", "gh-pr"]);
@@ -1341,7 +1349,7 @@ mod tests {
         };
         graphql("detail-pr.json", &query::detail(), 15111);
         graphql("detail-issue.json", &query::detail(), 15163);
-        graphql("threads.json", query::THREADS, 15223);
+        graphql("threads.json", &query::threads(), 15223);
         graphql("checks.json", query::CHECKS, 15111);
         let log = gh
             .text(&[
@@ -1440,7 +1448,7 @@ mod tests {
     #[test]
     fn a_partial_detail_keeps_the_item_and_warns() {
         let (github, _) = partial("partial-detail.json");
-        let detail = github.detail(&cli_item(15163)).unwrap();
+        let (detail, _) = github.detail(&cli_item(15163)).unwrap();
         assert!(matches!(detail.kind, DetailKind::Issue(_)), "{detail:?}");
         assert_eq!(detail.warning.as_deref(), Some(SAID));
     }

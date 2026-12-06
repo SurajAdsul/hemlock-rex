@@ -33,9 +33,12 @@ pub enum Call {
 impl Call {
     /// GraphQL points and REST requests: what GitHub's own counters
     /// (`x-ratelimit-used`) and `rateLimit(dryRun: true)` said on
-    /// cli/cli#15111 and microsoft/vscode#352226, 2026-12-06. A 304 moved
-    /// the core counter by 0 in 10 tries. Issue listings weren't measured:
-    /// a GraphQL query costs at least 1 point.
+    /// cli/cli#15111 and microsoft/vscode#352226, 2026-12-06. A `Detail`
+    /// that carries a PR's review threads prices 1, as without them
+    /// (`rateLimit(dryRun: true)` on cli/cli#15111, 2026-12-06); `Threads`
+    /// is now only what asks for threads alone. A 304 moved the core
+    /// counter by 0 in 10 tries. Issue listings weren't measured: a GraphQL
+    /// query costs at least 1 point.
     const fn cost(self) -> (u32, u32) {
         match self {
             Call::ListQuick => (1, 0),
@@ -146,7 +149,7 @@ impl Forge for Metered {
         self.charge(|| self.inner.list(scope, state, kind, depth), |_| call)
     }
 
-    fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError> {
+    fn detail(&self, item: &ItemRef) -> Result<(Detail, Option<Vec<Thread>>), ForgeError> {
         self.charge(|| self.inner.detail(item), |_| Call::Detail)
     }
 

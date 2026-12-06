@@ -107,13 +107,13 @@ impl<T: Clone> Load<T> {
     }
 }
 
-/// The fetches a page's first screen waits on: the item, and its threads
-/// and checks unless it's known to be an issue (`pr` is `Some(false)`).
-/// Opening a page and reading one ahead ask for the same.
+/// The fetches a page's first screen waits on: the item, which brings a
+/// PR's threads in the same call, and its checks unless it's known to be
+/// an issue (`pr` is `Some(false)`). Opening a page and reading one ahead
+/// ask for the same.
 pub fn page_jobs(item: &ItemRef, pr: Option<bool>) -> Vec<Job> {
     let mut jobs = vec![Job::Detail(item.clone())];
     if pr != Some(false) {
-        jobs.push(Job::Threads(item.clone()));
         jobs.push(Job::Checks(item.clone()));
     }
     jobs
@@ -283,14 +283,20 @@ impl Detail {
     }
 
     /// Fetches the item, and its threads and checks unless it's known to be
-    /// an issue. All three run at once, so Summary paints when the item
-    /// arrives; a saved copy of each paints before that.
+    /// an issue. The item's call brings the threads, and the checks' call
+    /// runs beside it, so Summary paints when the item arrives; a saved
+    /// copy of each paints before that.
     fn load(&mut self) -> Vec<Effect> {
-        let jobs = page_jobs(&self.item, self.is_pr());
+        let pr = self.is_pr();
+        let jobs = page_jobs(&self.item, pr);
         for job in &jobs {
             match job {
-                Job::Detail(_) => self.detail.loading = true,
-                Job::Threads(_) => self.threads.loading = true,
+                Job::Detail(_) => {
+                    self.detail.loading = true;
+                    if pr != Some(false) {
+                        self.threads.loading = true;
+                    }
+                }
                 Job::Checks(_) => self.checks.loading = true,
                 _ => {}
             }

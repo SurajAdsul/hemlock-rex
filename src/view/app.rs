@@ -185,8 +185,9 @@ pub enum Job {
     },
     /// The saved copy at once, if there is one, then a fresh one. Asking
     /// again while one runs joins it, unless `Effect::Renew` came between.
+    /// A PR's review threads come in the same call, and their saved copy
+    /// with the item's.
     Detail(ItemRef),
-    Threads(ItemRef),
     Checks(ItemRef),
     /// A page's parts fetched into the cache, so opening it paints at once.
     /// One item at a time, and none while a fresh copy is at hand, in
@@ -220,11 +221,11 @@ pub enum Job {
 }
 
 impl Job {
-    /// The page part this job fetches, if it fetches one.
+    /// The page part this job fetches, if it fetches one: a second ask
+    /// joins it by this part. A `Detail` brings a PR's threads too.
     fn page(&self) -> Option<(&ItemRef, Part)> {
         match self {
             Job::Detail(item) => Some((item, Part::Detail)),
-            Job::Threads(item) => Some((item, Part::Threads)),
             Job::Checks(item) => Some((item, Part::Checks)),
             _ => None,
         }
@@ -232,8 +233,8 @@ impl Job {
 
     /// What the job reports when it couldn't run to the end, so whatever
     /// waits on it (a page, an action, the read-ahead) stops waiting.
-    fn failed(self, err: ForgeError) -> Done {
-        match self {
+    fn failed(self, err: ForgeError) -> Vec<Done> {
+        let done = match self {
             Job::List { scope, state, kind } => Done::Listing {
                 scope,
                 state,
@@ -241,14 +242,7 @@ impl Job {
                 provisional: false,
                 result: Err(err),
             },
-            Job::Detail(item) => Done::Detail {
-                item,
-                result: Err(err),
-            },
-            Job::Threads(item) => Done::Threads {
-                item,
-                result: Err(err),
-            },
+            Job::Detail(item) => return detail_done(item, Err(err)),
             Job::Checks(item) => Done::Checks {
                 item,
                 result: Err(err),
@@ -276,7 +270,8 @@ impl Job {
             Job::Diff(_) | Job::ReadAhead { .. } => {
                 unreachable!("App::start runs diff jobs and read-aheads apart")
             }
-        }
+        };
+        vec![done]
     }
 }
 
@@ -357,9 +352,41 @@ impl Done {
     }
 }
 
+/// What a `Detail` job brings: a PR's threads, then the item, whose landing
+/// ends the fetch, so the threads are kept by then. A failure fails both,
+/// since a page that may be a PR waits on its threads.
+fn detail_done(
+    item: ItemRef,
+    result: Result<(Detail, Option<Vec<Thread>>), ForgeError>,
+) -> Vec<Done> {
+    match result {
+        Ok((detail, threads)) => threads
+            .map(|threads| Done::Threads {
+                item: item.clone(),
+                result: Ok(threads),
+            })
+            .into_iter()
+            .chain([Done::Detail {
+                item,
+                result: Ok(detail),
+            }])
+            .collect(),
+        Err(err) => vec![
+            Done::Threads {
+                item: item.clone(),
+                result: Err(err.clone()),
+            },
+            Done::Detail {
+                item,
+                result: Err(err),
+            },
+        ],
+    }
+}
+
 /// Does a job's work on the host. A listing's cache is `App::start`'s.
-fn work(forge: &dyn Forge, job: Job) -> Done {
-    match job {
+fn work(forge: &dyn Forge, job: Job) -> Vec<Done> {
+    let done = match job {
         Job::List { scope, state, kind } => Done::Listing {
             result: forge.list(&scope, state, kind, Depth::Full),
             scope,
@@ -367,14 +394,10 @@ fn work(forge: &dyn Forge, job: Job) -> Done {
             kind,
             provisional: false,
         },
-        Job::Detail(item) => Done::Detail {
-            result: forge.detail(&item),
-            item,
-        },
-        Job::Threads(item) => Done::Threads {
-            result: forge.threads(&item),
-            item,
-        },
+        Job::Detail(item) => {
+            let result = forge.detail(&item);
+            return detail_done(item, result);
+        }
         Job::Checks(item) => Done::Checks {
             result: forge.checks(&item),
             item,
@@ -401,7 +424,8 @@ fn work(forge: &dyn Forge, job: Job) -> Done {
         },
         Job::Diff(_) => unreachable!("App::start runs diff jobs on diff's own threads"),
         Job::ReadAhead { .. } => unreachable!("App::start splits a read-ahead into its parts"),
-    }
+    };
+    vec![done]
 }
 
 /// What the app needs from outside: the host, HemLock's dirs, and how to
@@ -522,7 +546,7 @@ const READ_AHEAD_GIVE_UP: Duration = Duration::from_secs(15);
 /// anyway, so this only bounds how old the instant paint may be; within
 /// half a minute it nearly always matches what the refresh brings, and
 /// moving up and down the list asks gh for a row at most twice a minute
-/// (three GraphQL calls each) instead of on every rest.
+/// (two GraphQL calls each) instead of on every rest.
 const READ_AHEAD_FRESH: jiff::SignedDuration = jiff::SignedDuration::from_secs(30);
 
 struct Message {
@@ -912,13 +936,19 @@ impl App {
         }
         let mut effects = Vec::new();
         if let Some((item, part)) = job.page() {
-            let (item, saved) = (item.clone(), self.pages.get(item, part));
-            if let Some(saved) = saved {
-                let done = Done::Saved {
-                    item: item.clone(),
-                    saved,
-                };
-                effects.extend(self.deliver(&done));
+            let item = item.clone();
+            let brings: &[Part] = match part {
+                Part::Detail => &[Part::Detail, Part::Threads],
+                _ => &[part],
+            };
+            for &part in brings {
+                if let Some(saved) = self.pages.get(&item, part) {
+                    let done = Done::Saved {
+                        item: item.clone(),
+                        saved,
+                    };
+                    effects.extend(self.deliver(&done));
+                }
             }
             self.fetch_page(job, item, part, "screen");
             return effects;
@@ -1019,40 +1049,43 @@ impl App {
                 let _ = tx.send(msg(done));
                 return;
             }
-            let done = work(forge.as_ref(), job);
-            if let Done::Log {
-                job,
-                result: Ok(log),
-                ..
-            } = &done
-            {
-                let _ = cache::store_log(&cache_dir, *job, log);
+            for done in work(forge.as_ref(), job) {
+                if let Done::Log {
+                    job,
+                    result: Ok(log),
+                    ..
+                } = &done
+                {
+                    let _ = cache::store_log(&cache_dir, *job, log);
+                }
+                if let Done::Steps {
+                    job,
+                    result: Ok(JobAnswer::Changed { run, .. }),
+                    ..
+                } = &done
+                    && run.outcome.finished()
+                {
+                    let _ = cache::store_run(&cache_dir, *job, run);
+                }
+                if let Done::Listing {
+                    result: Ok(listing),
+                    ..
+                } = &done
+                {
+                    let _ = cache::store(&cache_dir, listing);
+                }
+                if let Some(epoch) = epoch
+                    && let Some((item, _, Some(data))) = done.page()
+                {
+                    let _ = disk.save(item, epoch, started, &data);
+                }
+                let _ = tx.send(msg(done));
             }
-            if let Done::Steps {
-                job,
-                result: Ok(JobAnswer::Changed { run, .. }),
-                ..
-            } = &done
-                && run.outcome.finished()
-            {
-                let _ = cache::store_run(&cache_dir, *job, run);
-            }
-            if let Done::Listing {
-                result: Ok(listing),
-                ..
-            } = &done
-            {
-                let _ = cache::store(&cache_dir, listing);
-            }
-            if let Some(epoch) = epoch
-                && let Some((item, _, Some(data))) = done.page()
-            {
-                let _ = disk.save(item, epoch, started, &data);
-            }
-            let _ = tx.send(msg(done));
         };
         crate::panics::spawn(run, move |crash| {
-            let _ = crashed.send(msg(failed.failed(ForgeError::Failed(crash))));
+            for done in failed.failed(ForgeError::Failed(crash)) {
+                let _ = crashed.send(msg(done));
+            }
         });
     }
 
@@ -1228,7 +1261,8 @@ impl App {
     }
 
     /// Fetches `item`'s page parts into the cache, unless a fresh copy is
-    /// at hand (`Pages::fresh`). While another item is read ahead, `item`
+    /// at hand (`Pages::fresh`); a PR's threads come with its `Detail`, so
+    /// that part's age is theirs. While another item is read ahead, `item`
     /// waits for it, replacing any item already waiting.
     fn read_ahead(&mut self, item: ItemRef, kind: Kind) {
         let jobs = crate::pulls::detail::page_jobs(&item, Some(kind == Kind::Prs));
@@ -1445,6 +1479,7 @@ mod tests {
         GitHub::with(Gh::with(Box::new(Arc::new(Replay::file("detail-pr.json")))))
             .detail(&item(15111))
             .unwrap()
+            .0
     }
 
     struct Idle;
@@ -1896,7 +1931,11 @@ mod tests {
 
         app.run_effects(read_ahead(7)).unwrap();
         pump(&mut app, &rx, 3);
-        assert_eq!(asked(&fake), ["checks #7", "detail #7", "threads #7"]);
+        assert_eq!(asked(&fake), ["checks #7", "detail #7"]);
+        assert!(
+            app.pages.get(&item(7), Part::Threads).is_some(),
+            "its threads came with the item"
+        );
 
         app.run_effects(read_ahead(7)).unwrap();
         assert!(nothing_more(&mut app, &rx), "a fresh copy isn't read again");
@@ -1905,6 +1944,32 @@ mod tests {
         let first = shown(&app);
         assert!(first.contains("Mention existing branch"), "{first}");
         assert!(first.contains("Refreshing"), "and it still refreshes");
+    }
+
+    #[test]
+    fn an_issue_read_ahead_brings_no_threads_and_isnt_read_again() {
+        let home = tempfile::tempdir().unwrap();
+        let mut issue = detail();
+        issue.kind = DetailKind::Issue(crate::forge::IssueState::Open);
+        let fake = Arc::new(Fake {
+            detail: Some(issue),
+            ..Fake::default()
+        });
+        let (mut app, rx) = app(home.path(), &fake);
+        let read_ahead = || {
+            vec![Effect::Fetch(Job::ReadAhead {
+                item: item(7),
+                kind: Kind::Issues,
+            })]
+        };
+
+        app.run_effects(read_ahead()).unwrap();
+        pump(&mut app, &rx, 1);
+        assert_eq!(asked(&fake), ["detail #7"]);
+        assert_eq!(app.pages.get(&item(7), Part::Threads), None);
+
+        app.run_effects(read_ahead()).unwrap();
+        assert!(nothing_more(&mut app, &rx), "a fresh copy isn't read again");
     }
 
     #[test]
@@ -1928,7 +1993,7 @@ mod tests {
         let numbers: Vec<&str> = order.iter().map(|a| &a[a.len() - 2..]).collect();
         assert_eq!(
             numbers,
-            ["#1", "#1", "#1", "#3", "#3", "#3"],
+            ["#1", "#1", "#3", "#3"],
             "3 starts once 1 is in, and 2, passed over while 1 ran, never does"
         );
     }
@@ -1949,7 +2014,7 @@ mod tests {
         open(&mut app, 7);
         pump(&mut app, &rx, 3);
         assert!(nothing_more(&mut app, &rx), "no second fetch");
-        assert_eq!(asked(&fake).len(), 3);
+        assert_eq!(asked(&fake).len(), 2);
         let page = shown(&app);
         assert!(page.contains("Mention existing branch") && !page.contains("Loading"));
     }
@@ -2088,7 +2153,7 @@ mod tests {
             nothing_more(&mut app, &rx),
             "opening it again joins the fetch under way"
         );
-        assert_eq!(asked(&fake).len(), 6);
+        assert_eq!(asked(&fake).len(), 4);
         hand(&mut app, after);
         press(&mut app, '3');
         press(&mut app, 'G');
@@ -2109,7 +2174,7 @@ mod tests {
             kind: Kind::Prs,
         })])
         .unwrap();
-        assert!(asked_reaches(&fake, 3));
+        assert!(asked_reaches(&fake, 2));
         let effects = app.handle(Msg::Done(Box::new(Done::Acted {
             item: item(7),
             action: Action::Close,
@@ -2127,8 +2192,8 @@ mod tests {
         assert!(page.contains("Loading"), "{page}");
         assert!(!page.contains("saved"), "{page}");
         // The fetches record what they ask on their own threads.
-        assert!(asked_reaches(&fake, 6), "opening it asks gh");
-        assert_eq!(asked(&fake).len(), 6, "once");
+        assert!(asked_reaches(&fake, 4), "opening it asks gh");
+        assert_eq!(asked(&fake).len(), 4, "once");
     }
 
     #[test]
@@ -2141,9 +2206,9 @@ mod tests {
         let (mut app, rx) = app(home.path(), &fake);
         let gh = fake.gate.lock().unwrap();
         open(&mut app, 7);
-        assert!(asked_reaches(&fake, 3));
+        assert!(asked_reaches(&fake, 2));
         press(&mut app, 'R');
-        assert!(asked_reaches(&fake, 6), "R asks gh again");
+        assert!(asked_reaches(&fake, 4), "R asks gh again");
         drop(gh);
         pump(&mut app, &rx, 6);
         assert!(nothing_more(&mut app, &rx));
@@ -2202,14 +2267,14 @@ mod tests {
         };
         let gh = fake.gate.lock().unwrap();
         read_ahead(&mut app, 1);
-        assert!(asked_reaches(&fake, 3));
+        assert!(asked_reaches(&fake, 2));
         read_ahead(&mut app, 2);
-        assert!(!asked_reaches_soon(&fake, 4), "2 waits for 1");
+        assert!(!asked_reaches_soon(&fake, 3), "2 waits for 1");
         // As if 1 had hung for the whole time allowed.
         let running = &mut app.ahead.running.as_mut().unwrap().1;
         *running = running.checked_sub(READ_AHEAD_GIVE_UP).unwrap();
         read_ahead(&mut app, 3);
-        assert!(asked_reaches(&fake, 6));
+        assert!(asked_reaches(&fake, 4));
         assert!(asked(&fake).contains(&"detail #3".to_owned()));
         drop(gh);
         pump(&mut app, &rx, 9);
@@ -2237,9 +2302,9 @@ mod tests {
             kind: Kind::Prs,
         })])
         .unwrap();
-        assert!(asked_reaches(&fake, 3));
+        assert!(asked_reaches(&fake, 2));
         open(&mut app, 7);
-        assert!(!asked_reaches_soon(&fake, 4), "cli/cli#7 joins CLI/cli#7");
+        assert!(!asked_reaches_soon(&fake, 3), "cli/cli#7 joins CLI/cli#7");
         drop(gh);
         pump(&mut app, &rx, 3);
         assert!(nothing_more(&mut app, &rx));
@@ -2263,12 +2328,12 @@ mod tests {
             })])
             .unwrap();
         }
-        assert!(asked_reaches(&fake, 3));
+        assert!(asked_reaches(&fake, 2));
         app.give_up_hung(Instant::now() + READ_AHEAD_GIVE_UP / 2);
-        assert!(!asked_reaches_soon(&fake, 4), "2 waits for 1");
+        assert!(!asked_reaches_soon(&fake, 3), "2 waits for 1");
         // No other rest, no page landing: the time running out starts 2.
         app.give_up_hung(Instant::now() + READ_AHEAD_GIVE_UP);
-        assert!(asked_reaches(&fake, 6));
+        assert!(asked_reaches(&fake, 4));
         assert!(asked(&fake).contains(&"detail #2".to_owned()));
         drop(gh);
         pump(&mut app, &rx, 6);
@@ -2540,7 +2605,7 @@ mod tests {
         let woken = app.wake_due(Instant::now() + Duration::from_secs(1));
         app.run_effects(woken).unwrap();
         settle(&mut app, &rx);
-        assert_eq!(asked(&fake), ["checks #7", "detail #7", "threads #7"]);
+        assert_eq!(asked(&fake), ["checks #7", "detail #7"]);
         assert_eq!(calls(&fake), ["diff", "head", "blobs"]);
 
         key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
@@ -2588,7 +2653,7 @@ mod tests {
         settle(&mut app, &rx);
         land(&mut app, 7, detail());
         settle(&mut app, &rx);
-        assert_eq!(asked(&fake).len(), 6, "the page was fetched twice");
+        assert_eq!(asked(&fake).len(), 4, "the page was fetched twice");
         assert_eq!(calls(&fake), ["diff", "head", "blobs"], "its patch once");
 
         let mut moved = detail();

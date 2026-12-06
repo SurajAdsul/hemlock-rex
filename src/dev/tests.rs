@@ -372,7 +372,7 @@ fn the_snapshot_forge_answers_from_the_snapshot_and_refuses_writes() {
     assert_eq!(prs.len(), 16);
     let mut other = snap.item().clone();
     other.number = 15204;
-    let page = forge.detail(&other).unwrap();
+    let (page, _) = forge.detail(&other).unwrap();
     assert_eq!(
         page.title,
         "feat(pr): show the merge queue position in `gh pr status`"

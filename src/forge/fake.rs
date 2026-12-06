@@ -84,7 +84,8 @@ impl Forge for Fake {
         }
     }
 
-    fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError> {
+    /// `threads` with a PR, as GitHub's one call brings them.
+    fn detail(&self, item: &ItemRef) -> Result<(Detail, Option<Vec<Thread>>), ForgeError> {
         self.ask("detail", item);
         assert!(!self.crash, "the fake forge crashed");
         let mut detail = self.detail.clone().map_or_else(|| none("detail"), Ok)?;
@@ -98,7 +99,8 @@ impl Forge for Fake {
                 },
             });
         }
-        Ok(detail)
+        let threads = matches!(detail.kind, DetailKind::Pr(_)).then(|| self.threads.clone());
+        Ok((detail, threads))
     }
 
     fn threads(&self, item: &ItemRef) -> Result<Vec<Thread>, ForgeError> {

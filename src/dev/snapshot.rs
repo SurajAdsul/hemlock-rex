@@ -123,7 +123,7 @@ impl Snapshot {
         };
         let first = rows.first().context(format!("{repo} has no open PRs"))?;
         let item = first.item.clone();
-        let page = forge.detail(&item)?;
+        let (page, threads) = forge.detail(&item)?;
         let patch = forge.diff(&item)?;
         let head = forge.head(&item)?;
         let ids: Vec<String> = crate::diff::patch::parse(&patch)?
@@ -163,7 +163,7 @@ impl Snapshot {
             repo: repo.clone(),
             prs,
             issues,
-            threads: forge.threads(&item).unwrap_or_default(),
+            threads: threads.unwrap_or_default(),
             checks,
             runs,
             page,
@@ -279,9 +279,9 @@ impl Forge for SnapshotForge {
         Ok(listing)
     }
 
-    fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError> {
+    fn detail(&self, item: &ItemRef) -> Result<(Detail, Option<Vec<Thread>>), ForgeError> {
         if let Some(row) = self.snap.issue(item) {
-            return Ok(Detail {
+            let issue = Detail {
                 item: item.clone(),
                 url: row.url.clone(),
                 title: row.title.clone(),
@@ -293,7 +293,8 @@ impl Forge for SnapshotForge {
                 timeline: Vec::new(),
                 kind: DetailKind::Issue(row.state),
                 warning: None,
-            });
+            };
+            return Ok((issue, None));
         }
         let mut page = self.snap.page.clone();
         if let Some(row) = self.snap.row(item) {
@@ -310,7 +311,8 @@ impl Forge for SnapshotForge {
                 pr.head = row.head.clone();
             }
         }
-        Ok(page)
+        let threads = matches!(page.kind, DetailKind::Pr(_)).then(|| self.snap.threads.clone());
+        Ok((page, threads))
     }
 
     fn threads(&self, item: &ItemRef) -> Result<Vec<Thread>, ForgeError> {

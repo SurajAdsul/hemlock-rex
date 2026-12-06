@@ -28,6 +28,13 @@ fn github(fixture: &str) -> GitHub {
     GitHub::with(Gh::with(Box::new(Arc::new(Replay::file(fixture)))))
 }
 
+/// The item a recorded Detail reply holds, without its threads.
+fn recorded(fixture: &str, number: u64) -> Result<forge::Detail, ForgeError> {
+    github(fixture)
+        .detail(&item(number))
+        .map(|(detail, _)| detail)
+}
+
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
@@ -71,7 +78,7 @@ fn pr() -> Detail {
     let (mut d, _) = Detail::new(item(15111), None, None, false);
     d.done(&Done::Detail {
         item: item(15111),
-        result: github("detail-pr.json").detail(&item(15111)),
+        result: recorded("detail-pr.json", 15111),
     });
     d.done(&Done::Threads {
         item: item(15111),
@@ -88,7 +95,7 @@ fn issue() -> Detail {
     let (mut d, _) = Detail::new(item(15163), None, Some(cli()), false);
     d.done(&Done::Detail {
         item: item(15163),
-        result: github("detail-issue.json").detail(&item(15163)),
+        result: recorded("detail-issue.json", 15163),
     });
     d
 }
@@ -136,11 +143,7 @@ fn opening_fetches_the_item_threads_and_checks_at_once() {
     let (_, effects) = Detail::new(item(7), None, None, true);
     assert_eq!(
         fetches(&effects),
-        [
-            Job::Detail(item(7)),
-            Job::Threads(item(7)),
-            Job::Checks(item(7))
-        ]
+        [Job::Detail(item(7)), Job::Checks(item(7))]
     );
     let mut seed = row(7);
     seed.title = "Seeded title".into();
@@ -315,7 +318,7 @@ fn draft_close_and_rerun_confirm_first() {
     );
     d.done(&Done::Detail {
         item: item(15111),
-        result: github("detail-pr.json").detail(&item(15111)),
+        result: recorded("detail-pr.json", 15111),
     });
 
     press(&mut d, "x");
@@ -327,7 +330,7 @@ fn draft_close_and_rerun_confirm_first() {
     });
     d.done(&Done::Detail {
         item: item(15111),
-        result: github("detail-pr.json").detail(&item(15111)),
+        result: recorded("detail-pr.json", 15111),
     });
 
     press(&mut d, "4");
@@ -422,11 +425,7 @@ fn an_action_reports_its_result_and_reloads() {
     assert!(matches!(&effects[0], Effect::Say(s) if s == "Squashed and merged cli/cli#15111"));
     assert_eq!(
         fetches(&effects),
-        [
-            Job::Detail(item(15111)),
-            Job::Threads(item(15111)),
-            Job::Checks(item(15111))
-        ]
+        [Job::Detail(item(15111)), Job::Checks(item(15111))]
     );
     let other = d.done(&Done::Acted {
         item: item(1),
@@ -463,7 +462,7 @@ fn issues_close_as_completed_or_not_planned_and_have_no_pr_actions() {
     });
     d.done(&Done::Detail {
         item: item(15163),
-        result: github("detail-issue.json").detail(&item(15163)),
+        result: recorded("detail-issue.json", 15163),
     });
     assert!(
         matches!(press(&mut d, "m").as_slice(), [Effect::Say(s)] if s.contains("Issues can be"))
@@ -1340,12 +1339,10 @@ fn a_merge_refused_because_the_head_moved_says_to_reload() {
 /// cli/cli#15111 opened with a copy saved five minutes before `now()`.
 fn opened_on_a_saved_copy() -> Detail {
     let (mut d, effects) = Detail::new(item(15111), None, None, false);
-    assert_eq!(effects.len(), 3, "it still fetches all three: {effects:?}");
+    assert_eq!(effects.len(), 2, "it still fetches both: {effects:?}");
     let fetched = now() - jiff::SignedDuration::from_mins(5);
     let saved = [
-        PartData::Detail(Box::new(
-            github("detail-pr.json").detail(&item(15111)).unwrap(),
-        )),
+        PartData::Detail(Box::new(recorded("detail-pr.json", 15111).unwrap())),
         PartData::Threads(github("threads.json").threads(&item(15111)).unwrap()),
         PartData::Checks(github("checks.json").checks(&item(15111)).unwrap()),
     ];
@@ -1394,7 +1391,7 @@ fn a_saved_copy_paints_at_once_and_says_its_refreshing() {
 
     d.done(&Done::Detail {
         item: item(15111),
-        result: github("detail-pr.json").detail(&item(15111)),
+        result: recorded("detail-pr.json", 15111),
     });
     d.done(&Done::Threads {
         item: item(15111),
