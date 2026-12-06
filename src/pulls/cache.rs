@@ -359,6 +359,9 @@ pub fn store_part(
 pub struct Pages {
     disk: Disk,
     memory: HashMap<(ItemRef, Part), Saved>,
+    /// When each item's current epoch began here, by its key: a copy
+    /// another HemLock fetched before then may predate an action or `R`.
+    renewed: HashMap<ItemRef, jiff::Timestamp>,
 }
 
 impl Pages {
@@ -369,6 +372,7 @@ impl Pages {
                 epochs: Arc::default(),
             },
             memory: HashMap::new(),
+            renewed: HashMap::new(),
         }
     }
 
@@ -390,6 +394,7 @@ impl Pages {
     /// are stale. The copies kept stay, as the last known.
     pub fn renew(&mut self, item: &ItemRef) {
         *self.disk.epochs().entry(key(item)).or_default() += 1;
+        self.renewed.insert(key(item), crate::clock::now());
     }
 
     /// Starts the next generation and drops every copy of `item`'s page,
@@ -397,6 +402,7 @@ impl Pages {
     pub fn forget(&mut self, item: &ItemRef) {
         let item = key(item);
         self.memory.retain(|(have, _), _| *have != item);
+        self.renewed.insert(item.clone(), crate::clock::now());
         let mut epochs = self.disk.epochs();
         *epochs.entry(item.clone()).or_default() += 1;
         let _ = std::fs::remove_dir_all(page_dir(&self.disk.cache, &item));
@@ -432,17 +438,32 @@ impl Pages {
         }
     }
 
-    /// Whether the copy in memory was fetched within `within` of `now`.
+    /// Whether a copy of `item`'s `part` fetched within `within` of `now`
+    /// is at hand: the one in memory, else one on disk, which another
+    /// HemLock on the same home may have just fetched. A disk copy counts
+    /// only if its fetch began in the item's current epoch here, so one
+    /// from before an action or `R` doesn't, and is taken into memory so
+    /// the page paints from it.
     pub fn fresh(
-        &self,
+        &mut self,
         item: &ItemRef,
         part: Part,
         now: jiff::Timestamp,
         within: jiff::SignedDuration,
     ) -> bool {
-        self.memory
-            .get(&(key(item), part))
-            .is_some_and(|saved| now.duration_since(saved.fetched) < within)
+        let young = |saved: &Saved| now.duration_since(saved.fetched) < within;
+        let key = (key(item), part);
+        if self.memory.get(&key).is_some_and(young) {
+            return true;
+        }
+        let renewed = self.renewed.get(&key.0).copied();
+        let Some(saved) = load_part(&self.disk.cache, item, part)
+            .filter(|saved| young(saved) && renewed.is_none_or(|at| saved.fetched >= at))
+        else {
+            return false;
+        };
+        self.keep(key, saved);
+        true
     }
 }
 
@@ -696,6 +717,41 @@ mod tests {
         assert!(pages.fresh(&item(7), Part::Checks, at(29), thirty));
         assert!(!pages.fresh(&item(7), Part::Checks, at(30), thirty));
         assert!(!pages.fresh(&item(7), Part::Detail, at(1), thirty));
+    }
+
+    #[test]
+    fn another_hemlocks_young_copy_on_disk_is_fresh_and_taken_into_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let thirty = jiff::SignedDuration::from_secs(30);
+        let mut pages = Pages::new(dir.path());
+        pages.remember(&item(7), at(0), checks("mine"));
+        store_part(dir.path(), &item(7), at(40), &checks("theirs")).unwrap();
+        assert!(
+            !pages.fresh(&item(7), Part::Checks, at(70), thirty),
+            "30 s old"
+        );
+        assert!(pages.fresh(&item(7), Part::Checks, at(69), thirty));
+        std::fs::remove_dir_all(page_dir(dir.path(), &item(7))).unwrap();
+        assert_eq!(
+            pages.get(&item(7), Part::Checks).map(|s| s.data),
+            Some(checks("theirs")),
+            "the page paints from it"
+        );
+    }
+
+    #[test]
+    fn a_copy_on_disk_from_before_a_renew_here_isnt_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let thirty = jiff::SignedDuration::from_secs(30);
+        for start_over in [Pages::renew, Pages::forget] {
+            let mut pages = Pages::new(dir.path());
+            crate::clock::set(at(10));
+            start_over(&mut pages, &item(7));
+            store_part(dir.path(), &item(7), at(9), &checks("before")).unwrap();
+            assert!(!pages.fresh(&item(7), Part::Checks, at(12), thirty));
+            store_part(dir.path(), &item(7), at(10), &checks("after")).unwrap();
+            assert!(pages.fresh(&item(7), Part::Checks, at(12), thirty));
+        }
     }
 
     #[test]

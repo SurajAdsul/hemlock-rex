@@ -521,12 +521,14 @@ fn a_pending_status_watched_for_30_min() {
 /// Two panes on cli/cli sharing one cache, the second opened once the
 /// first's list is in: both rest 3 s on each of the same 10 rows, then
 /// both open the same PR's running job on its Checks tab for 5 min, the
-/// job moving to its next step each minute. 129 points and 20 REST: the
-/// lists 9 (the first's quick 1, each full 3 and issues 1), each pane's
-/// read-ahead of the 10 pages 60, each pane's open of the page 6, the 10
-/// patches once 20 and 10 REST (the second pane finds them kept), 34
-/// polls of the checks, 17 a pane, and the job's steps changed 10 times,
-/// 5 a pane, at 1 REST each.
+/// job moving to its next step each minute. 99 points and 20 REST: the
+/// lists 9 (the first's quick 1, each full 3 and issues 1), the first
+/// pane's read-ahead of the 10 pages 30 (the second finds the first's
+/// copies on disk under 30 s old and reads none; it read all 10 again, 129
+/// points in all, when only the copy in memory counted), each pane's open
+/// of the page 6, the 10 patches once 20 and 10 REST (the second pane
+/// finds them kept), 34 polls of the checks, 17 a pane, and the job's
+/// steps changed 10 times, 5 a pane, at 1 REST each.
 #[test]
 fn two_panes_on_one_repo() {
     let home = tempfile::tempdir().unwrap();
@@ -551,5 +553,5 @@ fn two_panes_on_one_repo() {
         advance(&mut [&mut a, &mut b], &meter, opened + mins(minute));
         move_job(&fake, u32::try_from(minute).unwrap() + 1);
     }
-    within(&meter.spent(), 129, 20);
+    within(&meter.spent(), 99, 20);
 }

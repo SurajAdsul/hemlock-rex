@@ -189,8 +189,9 @@ pub enum Job {
     Threads(ItemRef),
     Checks(ItemRef),
     /// A page's parts fetched into the cache, so opening it paints at once.
-    /// One item at a time, and none while the copy in memory is fresh. One
-    /// still running after `READ_AHEAD_GIVE_UP` no longer holds up the next.
+    /// One item at a time, and none while a fresh copy is at hand, in
+    /// memory or on disk. One still running after `READ_AHEAD_GIVE_UP` no
+    /// longer holds up the next.
     ReadAhead {
         item: ItemRef,
         kind: Kind,
@@ -516,11 +517,12 @@ const PREFETCH_GIVE_UP: Duration = Duration::from_secs(30);
 /// The hung thread is left to finish or not; what it brings is still kept.
 const READ_AHEAD_GIVE_UP: Duration = Duration::from_secs(15);
 
-/// A copy in memory younger than this isn't read ahead again. Opening a
-/// page refreshes it anyway, so this only bounds how old the instant paint
-/// may be; within half a minute it nearly always matches what the refresh
-/// brings, and moving up and down the list asks gh for a row at most twice
-/// a minute (three GraphQL calls each) instead of on every rest.
+/// A copy younger than this, in memory or on disk from another HemLock on
+/// the same home, isn't read ahead again. Opening a page refreshes it
+/// anyway, so this only bounds how old the instant paint may be; within
+/// half a minute it nearly always matches what the refresh brings, and
+/// moving up and down the list asks gh for a row at most twice a minute
+/// (three GraphQL calls each) instead of on every rest.
 const READ_AHEAD_FRESH: jiff::SignedDuration = jiff::SignedDuration::from_secs(30);
 
 struct Message {
@@ -977,6 +979,10 @@ impl App {
     /// the panic as its error, so nothing waits on it forever.
     /// `trigger` names why, for the request record.
     fn spawn(&self, job: Job, epoch: Option<Epoch>, trigger: &'static str) {
+        // A page part saved to disk is dated by when its fetch began, on
+        // the viewer's clock, so another HemLock can tell whether it came
+        // after its own action or `R`.
+        let started = crate::clock::now();
         let forge = self.env.forge.clone();
         let cache_dir = self.env.dirs.cache.clone();
         let disk = self.pages.disk();
@@ -1041,7 +1047,7 @@ impl App {
             if let Some(epoch) = epoch
                 && let Some((item, _, Some(data))) = done.page()
             {
-                let _ = disk.save(item, epoch, jiff::Timestamp::now(), &data);
+                let _ = disk.save(item, epoch, started, &data);
             }
             let _ = tx.send(msg(done));
         };
@@ -1221,9 +1227,9 @@ impl App {
             .collect()
     }
 
-    /// Fetches `item`'s page parts into the cache, unless the copy in
-    /// memory is fresh. While another item is read ahead, `item` waits
-    /// for it, replacing any item already waiting.
+    /// Fetches `item`'s page parts into the cache, unless a fresh copy is
+    /// at hand (`Pages::fresh`). While another item is read ahead, `item`
+    /// waits for it, replacing any item already waiting.
     fn read_ahead(&mut self, item: ItemRef, kind: Kind) {
         let jobs = crate::pulls::detail::page_jobs(&item, Some(kind == Kind::Prs));
         let now = crate::clock::now();
