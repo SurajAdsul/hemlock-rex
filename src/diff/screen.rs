@@ -3,7 +3,7 @@
 //! comments, and asking an agent about the lines selected.
 
 use super::ask;
-use super::comments::{CommentId, LineNo, Review, Side, Target};
+use super::comments::{CommentId, LineNo, Review, Side, State, Target};
 use super::composer::{Edit, Editor};
 use super::layout::{Code, Folds, Layout, Mode, Row};
 use super::patch::{Body, Kind, Status};
@@ -58,6 +58,9 @@ pub struct DiffScreen {
     /// The selection only shows the range `m` jumped to: the cursor's
     /// next move drops it rather than extending it.
     jumped: bool,
+    /// The overview of every file (tab), on this row: 0 is the whole
+    /// change, then one per file. Boxes and lists open over it.
+    overview: Option<usize>,
     overlay: Overlay,
     outline: Outline,
     /// The last load asked for; answers to any other are dropped.
@@ -203,6 +206,7 @@ impl DiffScreen {
             top: Cell::new(0),
             select_from: None,
             jumped: false,
+            overview: None,
             overlay: Overlay::None,
             outline: Outline {
                 shown: false,
@@ -643,9 +647,15 @@ impl DiffScreen {
     }
 
     fn toggle_viewed(&mut self) -> Vec<Effect> {
-        let Some(file) = self.current_file() else {
-            return Vec::new();
-        };
+        match self.current_file() {
+            Some(file) => self.toggle_viewed_of(file),
+            None => Vec::new(),
+        }
+    }
+
+    /// Marks file `file` viewed and folds it, moving on to the next, or
+    /// unmarks it.
+    fn toggle_viewed_of(&mut self, file: usize) -> Vec<Effect> {
         let Some(loaded) = &self.loaded else {
             return Vec::new();
         };
@@ -1083,6 +1093,14 @@ impl DiffScreen {
             .unwrap_or_else(|| "the diff".to_owned())
     }
 
+    fn show_comments(&mut self) -> Vec<Effect> {
+        if self.review.comments.is_empty() {
+            return vec![Effect::Say("No comments yet: c comments on a line".into())];
+        }
+        self.overlay = Overlay::Comments { selected: 0 };
+        Vec::new()
+    }
+
     fn input(&mut self, purpose: Purpose, text: String) -> Vec<Effect> {
         self.overlay = Overlay::Input {
             purpose,
@@ -1190,12 +1208,8 @@ impl DiffScreen {
                     selected: self.current_file().unwrap_or(0),
                 };
             }
-            KeyCode::Char('m') => {
-                if self.review.comments.is_empty() {
-                    return vec![Effect::Say("No comments yet: c comments on a line".into())];
-                }
-                self.overlay = Overlay::Comments { selected: 0 };
-            }
+            KeyCode::Char('m') => return self.show_comments(),
+            KeyCode::Tab | KeyCode::Char('O') => return self.show_overview(),
             KeyCode::Char('V') | KeyCode::Char('v') => {
                 self.select_from = match self.select_from {
                     Some(_) => None,
@@ -1208,16 +1222,14 @@ impl DiffScreen {
             KeyCode::Char('c' | 'C') => return self.open_box(false),
             KeyCode::Char('F') => {
                 let Some(path) = self.current_file().and_then(|f| self.path_of(f)) else {
-                    return Vec::new();
+                    return vec![Effect::Say("Move to a file first".into())];
                 };
                 let target = Target::File {
                     file: path.to_owned(),
                 };
-                return self.input(Purpose::Comment(target), String::new());
+                return self.note_box(target);
             }
-            KeyCode::Char('M') => {
-                return self.input(Purpose::Comment(Target::Change), String::new());
-            }
+            KeyCode::Char('M') => return self.note_box(Target::Change),
             KeyCode::Char('y') => return self.copy_range(),
             KeyCode::Char('Y') => {
                 if self.review.comments.is_empty() {
@@ -1319,6 +1331,7 @@ impl DiffScreen {
                     KeyCode::Char('k') | KeyCode::Up => *selected = at.saturating_sub(1),
                     KeyCode::Enter => {
                         self.overlay = Overlay::None;
+                        self.overview = None;
                         if let Some(id) = id {
                             self.jump_to_comment(id);
                         }
@@ -1441,6 +1454,19 @@ impl DiffScreen {
         let Overlay::Input { purpose, editor } = &self.overlay else {
             return Vec::new();
         };
+        if editor.body().is_empty()
+            && let Purpose::Edit(id) = purpose
+            && let Some(target) = self.review.get(*id).map(|c| c.target.clone())
+            && !matches!(target, Target::Line { .. })
+        {
+            let id = *id;
+            self.overlay = Overlay::None;
+            self.review.delete(id);
+            self.relayout_keeping_place();
+            let mut effects = self.save();
+            effects.push(Effect::Say(overview::note_word(&target, "cleared")));
+            return effects;
+        }
         if editor.body().is_empty() {
             return vec![Effect::Say(
                 "Write something first, or esc to cancel".into(),
@@ -1465,10 +1491,14 @@ impl DiffScreen {
         if ask {
             effects.extend(self.deliver(id));
         } else {
-            let place = self.review.get(id).map(|c| c.place()).unwrap_or_default();
-            effects.push(Effect::Say(format!(
-                "Saved a comment on {place}: m lists them"
-            )));
+            effects.push(Effect::Say(match self.review.get(id).map(|c| &c.target) {
+                Some(Target::Line { file, start, end }) => format!(
+                    "Saved a comment on {}: m lists them",
+                    super::comments::place(file, *start, *end)
+                ),
+                Some(target) => overview::note_word(target, "saved"),
+                None => String::new(),
+            }));
         }
         effects
     }
@@ -1732,13 +1762,21 @@ impl DiffScreen {
         if area.height < 2 || area.width < 4 {
             return;
         }
+        let note = |target: &Target| match target {
+            Target::Change => Some(" note on the whole change ".to_owned()),
+            Target::File { file } => Some(format!(" note on {file} ")),
+            Target::Line { .. } => None,
+        };
         let title = match purpose {
             Purpose::Ask(target) => format!(" ask the agent about {} ", target.place()),
-            Purpose::Comment(target) => format!(" comment on {} ", target.place()),
-            Purpose::Edit(id) => format!(
-                " edit the comment on {} ",
-                self.review.get(*id).map(|c| c.place()).unwrap_or_default()
-            ),
+            Purpose::Comment(target) => {
+                note(target).unwrap_or_else(|| format!(" comment on {} ", target.place()))
+            }
+            Purpose::Edit(id) => match self.review.get(*id) {
+                Some(c) => note(&c.target)
+                    .unwrap_or_else(|| format!(" edit the comment on {} ", c.place())),
+                None => String::new(),
+            },
         };
         let width = usize::from(area.width.saturating_sub(2));
         let rows = editor.rows(width).min(usize::from(area.height) - 1);
@@ -2061,7 +2099,11 @@ const HELP: &[(&str, &str)] = &[
         "c  C",
         "comment on the line or selection (a file note on a header)",
     ),
-    ("F  M", "note on this file, or on the whole change"),
+    (
+        "F  M",
+        "note on this file, or on the whole change (again: edit it)",
+    ),
+    ("tab  O", "overview of every file: notes, viewed marks"),
     (
         "m",
         "comments: jump, send to the agent, post to GitHub (g), edit, delete, copy",
@@ -2145,6 +2187,8 @@ impl Screen for DiffScreen {
     fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
         let mut effects = if !matches!(self.overlay, Overlay::None) {
             self.overlay_key(key)
+        } else if self.overview.is_some() {
+            self.overview_key(key)
         } else if self.outline.shown && self.outline.focused {
             self.outline_key(key)
         } else {
@@ -2166,6 +2210,7 @@ impl Screen for DiffScreen {
     /// question Rex's palette carried is asked at once, as leaf does.
     fn ask(&mut self, question: Option<&str>) -> Option<Vec<Effect>> {
         self.overlay = Overlay::None;
+        self.overview = None;
         self.outline.focused = false;
         let mut effects = self.release_held();
         effects.extend(self.open_box(true));
@@ -2247,6 +2292,9 @@ impl Screen for DiffScreen {
         };
         self.size.set((body.width, body.height));
         self.draw_body(frame, body, paint.design.diff_numbers);
+        if let Some(selected) = self.overview {
+            self.draw_overview(frame, area, selected);
+        }
         self.draw_overlay(frame, area);
     }
 
@@ -2327,6 +2375,9 @@ impl Screen for DiffScreen {
             }
             (Overlay::Outline { .. }, _) => " type to filter · ↑↓ move · enter jump · esc close",
             (Overlay::Help, _) => " any key closes",
+            (Overlay::None, _) if self.overview.is_some() => {
+                " j/k move · enter open · c note · M note on the change · w viewed · x delete note · m comments · tab back"
+            }
             (Overlay::None, _) if self.outline.shown && self.outline.focused => {
                 " j/k move · enter jump · < > resize · esc back to the diff · t close"
             }
@@ -2339,10 +2390,14 @@ impl Screen for DiffScreen {
     }
 }
 
+mod overview;
+
 #[cfg(test)]
 mod ask_tests;
 #[cfg(test)]
 mod keys_tests;
+#[cfg(test)]
+mod overview_tests;
 
 #[cfg(test)]
 mod tests {
