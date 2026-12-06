@@ -894,9 +894,8 @@ impl DiffScreen {
     /// The text an ask about `target` sends, a comment on it carries to an
     /// agent and a copy of it holds: where it is, the hunk around it and
     /// the scope it sits in, then `body`.
-    fn payload(&self, target: &Target, body: &str) -> String {
+    fn payload(&self, origin: &Origin, target: &Target, body: &str) -> String {
         let label = self.label();
-        let origin = self.ask_origin();
         let (title, code, scope) = match target {
             Target::Line { file, start, end } => match self.file_of(file) {
                 Some((index, diff)) => (
@@ -916,7 +915,7 @@ impl DiffScreen {
             Target::File { file } => (format!("{file}, the whole file"), None, None),
             Target::Change => ("the whole change".to_owned(), None, None),
         };
-        let heading = crate::agent::heading(&format!("{title} · {label}"), &origin);
+        let heading = crate::agent::heading(&format!("{title} · {label}"), origin);
         ask::payload(&heading, scope.as_deref(), code.as_deref(), body)
     }
 
@@ -924,16 +923,16 @@ impl DiffScreen {
     /// [`Self::payload`] has it; but one whose code has moved since quotes
     /// the lines it was written on, so it isn't read as about the code at
     /// those line numbers now.
-    fn comment_payload(&self, comment: &Comment) -> String {
+    fn comment_payload(&self, origin: &Origin, comment: &Comment) -> String {
         let Some(code) = self.written_code(comment) else {
-            return self.payload(&comment.target, &comment.body);
+            return self.payload(origin, &comment.target, &comment.body);
         };
         let title = format!(
             "{} as it read when commented on (it has changed since) · {}",
             comment.place(),
             self.label()
         );
-        let heading = crate::agent::heading(&title, &self.ask_origin());
+        let heading = crate::agent::heading(&title, origin);
         ask::payload(&heading, None, Some(&code), &comment.body)
     }
 
@@ -984,7 +983,7 @@ impl DiffScreen {
         else {
             return vec![Effect::Say("Move to a line to copy it".into())];
         };
-        let text = self.payload(&picked.target, "");
+        let text = self.payload(&self.ask_origin(), &picked.target, "");
         self.select_from = None;
         vec![Effect::Copy {
             text,
@@ -1028,10 +1027,11 @@ impl DiffScreen {
             return Vec::new();
         };
         let place = comment.place();
+        let origin = self.ask_origin();
         vec![
             Effect::ToAgent(ToAgent::Comment {
-                origin: Box::new(self.ask_origin()),
-                text: self.comment_payload(comment),
+                text: self.comment_payload(&origin, comment),
+                origin: Box::new(origin),
                 key: self.review.key.clone(),
                 ids: vec![id],
                 what: String::new(),
@@ -1373,11 +1373,12 @@ impl DiffScreen {
                     return vec![Effect::Say("No comments to copy".into())];
                 }
                 let n = self.review.comments.len();
+                let origin = self.ask_origin();
                 let text: Vec<String> = self
                     .review
                     .comments
                     .iter()
-                    .map(|c| self.comment_payload(c))
+                    .map(|c| self.comment_payload(&origin, c))
                     .collect();
                 return vec![Effect::Copy {
                     text: text.join("\n"),
@@ -1508,7 +1509,7 @@ impl DiffScreen {
                     KeyCode::Char('y') => {
                         if let Some(comment) = id.and_then(|id| self.review.get(id)) {
                             return vec![Effect::Copy {
-                                text: self.comment_payload(comment),
+                                text: self.comment_payload(&self.ask_origin(), comment),
                                 what: format!("the comment on {}", comment.place()),
                             }];
                         }

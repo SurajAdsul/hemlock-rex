@@ -490,6 +490,28 @@ fn an_old_comment_on_lines_outside_every_hunk_quotes_at_most_200_of_them() {
 }
 
 #[test]
+fn y_copying_every_comment_finds_the_repo_once() {
+    let (_repo, mut screen) = two_hunks(Mode::Inline);
+    for line in ["LINE 5", "LINE 35", "line 36"] {
+        to_text(&mut screen, line);
+        typed(&mut screen, "cnote");
+        press(&mut screen, KeyCode::Enter);
+    }
+    crate::git::FINDS.with(|n| n.set(0));
+    let effects = press(&mut screen, KeyCode::Char('Y'));
+    let [Effect::Copy { text, what }] = &effects[..] else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(what, "3 comments");
+    assert_eq!(text.matches("on branch main").count(), 3, "{text}");
+    assert_eq!(
+        crate::git::FINDS.with(|n| n.get()),
+        1,
+        "git runs once for all three"
+    );
+}
+
+#[test]
 fn a_question_from_the_rex_palette_is_asked_at_once_about_the_line() {
     let (_repo, mut screen) = rust_screen();
     to_text(&mut screen, "retries = 5");

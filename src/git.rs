@@ -18,9 +18,18 @@ pub struct RepoLoc {
     pub repo: Option<RepoId>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread ran [`RepoLoc::find`], for tests that
+    /// count the git it runs.
+    pub static FINDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl RepoLoc {
     /// `None` outside a git worktree.
     pub fn find(dir: &Path) -> Result<Option<RepoLoc>> {
+        #[cfg(test)]
+        FINDS.with(|n| n.set(n.get() + 1));
         let git = || {
             let mut git = Command::new("git");
             git.arg("-C").arg(dir);
