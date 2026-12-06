@@ -95,8 +95,10 @@ enum Inline {
 /// What every line of a block is prefixed with: quote bars and list indents.
 enum Container {
     Quote,
-    /// The content of a `<details>` under its summary.
-    Details,
+    /// A `<details>`: its content indents once its summary has ended.
+    Details {
+        summarised: bool,
+    },
     /// `marker` is shown on the item's first line, then `indent` spaces under it.
     Item {
         marker: Option<Span<'static>>,
@@ -246,7 +248,7 @@ impl Renderer {
             }
             TagEnd::BlockQuote(_) => {
                 self.close_block();
-                self.containers.pop();
+                self.end_container(|c| matches!(c, Container::Quote));
                 self.styles.pop();
             }
             TagEnd::CodeBlock => {
@@ -262,7 +264,7 @@ impl Renderer {
             }
             TagEnd::Item => {
                 self.flush();
-                self.containers.pop();
+                self.end_container(|c| matches!(c, Container::Item { .. }));
             }
             TagEnd::TableCell => {
                 let cell = single_row(take(&mut self.inline));
@@ -294,6 +296,23 @@ impl Renderer {
                 self.end_image();
             }
             _ => {}
+        }
+    }
+
+    /// Ends the innermost container `is` picks, with any `<details>` left
+    /// open inside it: a `<details>` can't outlive the quote or list item
+    /// it opened in.
+    fn end_container(&mut self, is: fn(&Container) -> bool) {
+        if let Some(at) = self.containers.iter().rposition(is) {
+            self.containers.truncate(at);
+        }
+    }
+
+    /// The innermost `<details>` open in the current quote or list item.
+    fn open_details(&mut self) -> Option<&mut bool> {
+        match self.containers.last_mut() {
+            Some(Container::Details { summarised }) => Some(summarised),
+            _ => None,
         }
     }
 
@@ -414,21 +433,23 @@ impl Renderer {
             "summary" => {
                 self.html_boundary();
                 self.html_style(name, BOLD, closing);
-                if closing {
-                    self.containers.push(Container::Details);
-                } else {
+                if !closing {
                     self.push_text(SUMMARY_MARK.into(), DIM);
+                } else if self.table.is_none()
+                    && let Some(summarised) = self.open_details()
+                {
+                    *summarised = true;
                 }
             }
-            "details" => {
+            // A table's cells are one row each, so a `<details>` there
+            // shapes nothing.
+            "details" if self.table.is_none() => {
                 self.html_boundary();
-                if closing
-                    && let Some(at) = self
-                        .containers
-                        .iter()
-                        .rposition(|c| matches!(c, Container::Details))
-                {
-                    self.containers.remove(at);
+                if !closing {
+                    self.containers
+                        .push(Container::Details { summarised: false });
+                } else if self.open_details().is_some() {
+                    self.containers.pop();
                 }
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
@@ -475,6 +496,10 @@ impl Renderer {
             .collect();
         let colours = match language.map(|language| code_colours(language, &lines)) {
             Some(Snippet::Coloured(colours)) => Some(colours),
+            Some(Snippet::Partial(colours)) => {
+                self.compiling = true;
+                Some(colours)
+            }
             Some(Snippet::Compiling) => {
                 self.compiling = true;
                 None
@@ -560,7 +585,7 @@ impl Renderer {
             .iter()
             .map(|container| match container {
                 Container::Quote => 2,
-                Container::Details => DETAILS_INDENT,
+                Container::Details { summarised } => details_indent(*summarised),
                 Container::Item { indent, .. } => *indent,
             })
             .sum();
@@ -572,7 +597,9 @@ impl Renderer {
             .iter_mut()
             .map(|container| match container {
                 Container::Quote => Span::styled("▎ ", DIM),
-                Container::Details => Span::raw(" ".repeat(DETAILS_INDENT)),
+                Container::Details { summarised } => {
+                    Span::raw(" ".repeat(details_indent(*summarised)))
+                }
                 Container::Item { marker, indent } => match marker.take_if(|_| first_line) {
                     Some(marker) => marker,
                     None => Span::raw(" ".repeat(*indent)),
@@ -840,6 +867,10 @@ fn aligned_row(
     line
 }
 
+fn details_indent(summarised: bool) -> usize {
+    if summarised { DETAILS_INDENT } else { 0 }
+}
+
 /// H1 to H3 in the accent colour, H4 and below bold; H1 and H2 also take
 /// a rule under them, heavy for H1, as GitHub draws them.
 fn heading_style(level: HeadingLevel) -> Style {
@@ -893,17 +924,20 @@ fn code_colours(language: &str, lines: &[String]) -> Snippet<Vec<Vec<(usize, usi
         return Snippet::Coloured(runs.collect());
     }
     match syntax::snippet(language, lines) {
-        syntax::Snippet::Coloured(tokens) => {
-            let runs = tokens.into_iter().map(|line| {
-                line.into_iter()
-                    .map(|s| (s.start, s.end, Style::new().fg(s.token.colour())))
-                    .collect()
-            });
-            Snippet::Coloured(runs.collect())
-        }
+        syntax::Snippet::Coloured(tokens) => Snippet::Coloured(runs(tokens)),
+        syntax::Snippet::Partial(tokens) => Snippet::Partial(runs(tokens)),
         syntax::Snippet::Plain => Snippet::Plain,
         syntax::Snippet::Compiling => Snippet::Compiling,
     }
+}
+
+fn runs(tokens: Vec<Vec<syntax::Span>>) -> Vec<Vec<(usize, usize, Style)>> {
+    let line = |line: Vec<syntax::Span>| {
+        line.into_iter()
+            .map(|s| (s.start, s.end, Style::new().fg(s.token.colour())))
+            .collect()
+    };
+    tokens.into_iter().map(line).collect()
 }
 
 /// `row`, which starts `start` bytes into its line, split into spans by the line's coloured runs.
@@ -1285,6 +1319,60 @@ mod tests {
                 40
             ),
             ["▾ Logs", "", "  ┃ ok"]
+        );
+    }
+
+    #[test]
+    fn details_end_with_the_quote_or_list_item_they_open_in() {
+        let quoted = "> <details><summary>S</summary>\n>\n> quoted\n\nafter\n\nmore";
+        assert_eq!(
+            text(quoted, 40),
+            ["▎ ▾ S", "▎", "▎   quoted", "", "after", "", "more"]
+        );
+        let item = "- <details><summary>S</summary>\n\n  body\n- next\n\nafter";
+        assert_eq!(
+            text(item, 40),
+            ["• ▾ S", "", "    body", "", "• next", "", "after"]
+        );
+        let closed_outside =
+            "- <details><summary>S</summary>\n\n  body\n\n</details>\n\nafter\n\n- next";
+        assert_eq!(
+            text(closed_outside, 40),
+            ["• ▾ S", "", "    body", "", "after", "", "• next"]
+        );
+    }
+
+    #[test]
+    fn stray_or_misplaced_details_tags_leave_the_rest_alone() {
+        let table = "| a | b |\n|---|---|\n| <details><summary>x</summary> | y |\n\nafter";
+        assert_eq!(text(table, 40), ["a    b", "──────", "▾ x  y", "", "after"]);
+        assert_eq!(
+            text("text</summary>\n\nmore\n\n</details>\n\nafter", 40),
+            ["text", "", "more", "", "after"]
+        );
+        let unsummarised = "<details><summary>Outer</summary>\n\n<details>\n\ninner\n\n</details>\n\nouter rest\n\n</details>\n\nafter";
+        assert_eq!(
+            text(unsummarised, 40),
+            ["▾ Outer", "", "  inner", "", "  outer rest", "", "after"]
+        );
+    }
+
+    #[test]
+    fn nested_release_notes_indent_each_level() {
+        let md = "<details>\n<summary>Release Notes</summary>\n\n<details>\n<summary>owner/repo (pkg)</summary>\n\n### v1\n\n- fix\n\n</details>\n\n</details>\n\nafter";
+        assert_eq!(
+            text(md, 40),
+            [
+                "▾ Release Notes",
+                "",
+                "  ▾ owner/repo (pkg)",
+                "",
+                "    v1",
+                "",
+                "    • fix",
+                "",
+                "after"
+            ]
         );
     }
 
