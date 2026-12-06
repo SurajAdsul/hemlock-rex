@@ -208,8 +208,8 @@ fn a_line_comment_posts_to_the_branchs_open_pr_at_its_head() {
     );
     assert_eq!(
         *github.asked.lock().unwrap(),
-        ["branch_pr o/r o:feature"],
-        "looked up by the branch's upstream"
+        ["branch_pr o/r o:feature", "branch_pr o/r o:feature"],
+        "looked up by the branch's upstream for the question, then again for its head"
     );
     assert!(
         matches!(said.last(), Some(Effect::Say(s)) if *s == format!("Posted the comment on app.rs:2: {url}")),
@@ -328,7 +328,10 @@ fn a_fork_branch_finds_its_pr_by_the_owner_and_name_it_tracks() {
     post(&mut screen, state.path(), &github, &effects)
         .0
         .unwrap();
-    assert_eq!(*github.asked.lock().unwrap(), ["branch_pr o/r me:topic"]);
+    assert_eq!(
+        *github.asked.lock().unwrap(),
+        ["branch_pr o/r me:topic", "branch_pr o/r me:topic"]
+    );
     assert_eq!(github.posted.lock().unwrap()[0].0.to_string(), "o/r#7");
 }
 
@@ -392,9 +395,11 @@ fn a_pr_that_moves_while_its_lines_are_checked_isnt_posted_to() {
 fn notes_post_at_the_head_the_question_named() {
     let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
     let mut screen = screen(&repo, state.path(), Mode::Split);
-    let github = github(PATCH);
+    let github = std::sync::Arc::new(github(PATCH));
+    let metered = crate::forge::meter::Metered::new(github.clone());
     let file = confirmed(&mut screen, &github, "Fnote\x07");
-    post(&mut screen, state.path(), &github, &file).0.unwrap();
+    let (to, body, _) = post_of(&file).unwrap();
+    send(&metered, &to, &body).unwrap();
     let change = confirmed(&mut screen, &github, "Mall good\x07");
     post(&mut screen, state.path(), &github, &change).0.unwrap();
     let posted: Vec<Anchor> = github
@@ -416,9 +421,46 @@ fn notes_post_at_the_head_the_question_named() {
     );
     assert_eq!(
         *github.calls.lock().unwrap(),
-        ["branch_pr", "diff", "head", "branch_pr"],
-        "a file note checks its file is in the PR's diff; a note on the change needs nothing"
+        ["branch_pr", "diff", "branch_pr", "branch_pr"],
+        "a file note checks its file is in the PR's diff, then that the PR's head is the \
+         one the question named; a note on the change needs nothing"
     );
+    assert_eq!(
+        metered.spent().points(),
+        0,
+        "posting a file note costs no GraphQL points: {}",
+        metered.spent()
+    );
+}
+
+#[test]
+fn a_line_comment_from_a_local_diff_costs_no_graphql_points() {
+    let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let github = std::sync::Arc::new(github(PATCH));
+    let metered = crate::forge::meter::Metered::new(github.clone());
+    let effects = confirmed(&mut screen, &github, "jjcwhy?\x07");
+    let (to, body, _) = post_of(&effects).unwrap();
+    send(&metered, &to, &body).unwrap();
+    assert_eq!(github.posted.lock().unwrap().len(), 1);
+    assert_eq!(metered.spent().points(), 0, "{}", metered.spent());
+}
+
+#[test]
+fn a_pr_that_closed_while_its_lines_are_checked_isnt_posted_to() {
+    let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let mut github = github(PATCH);
+    let effects = confirmed(&mut screen, &github, "jjcwhy?\x07");
+    github.branch_prs.clear();
+    let (_, said) = post(&mut screen, state.path(), &github, &effects);
+    assert_eq!(
+        warned(&said),
+        [
+            "Couldn't post the comment on app.rs:2: o/r#7 is no longer the open PR of o:feature; post again"
+        ]
+    );
+    assert!(github.posted.lock().unwrap().is_empty());
 }
 
 /// Pressing ctrl+g on a comment on app.rs:2 of `repo`'s diff: what was

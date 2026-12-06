@@ -36,11 +36,12 @@ pub enum PostTo {
     /// A PR, at the head commit its current diff ends at.
     Pr { item: ItemRef, anchor: Anchor },
     /// A local diff's branch's open PR, as the question before posting
-    /// named it, at the head it had then. A line comment goes only if
-    /// `shown`, its lines as the local diff shows them, are in one hunk of
-    /// that PR's diff at that head, the same; a file note only if its
-    /// file is in that diff.
+    /// named it after `lookup`, at the head it had then. A line comment
+    /// goes only if `shown`, its lines as the local diff shows them, are
+    /// in one hunk of that PR's diff at that head, the same; a file note
+    /// only if its file is in that diff.
     Branch {
+        lookup: Lookup,
         pr: OpenPr,
         target: Target,
         shown: Vec<Quoted>,
@@ -231,6 +232,7 @@ pub fn start(
             shown,
         }) => match found {
             Some((asked, pr)) if *asked == lookup => PostTo::Branch {
+                lookup,
                 pr: pr.clone(),
                 target,
                 shown,
@@ -265,20 +267,36 @@ pub fn find(forge: &dyn Forge, lookup: &Lookup) -> Result<Option<OpenPr>, String
 /// Posts `body` where `to` says and returns its URL, or why it didn't:
 /// GitHub's error, or a refusal. From a local diff, a line comment's
 /// lines, or a file note's file, are checked in the PR's diff, paired with
-/// the head the question named by a head read after it that agrees.
+/// the head the question named by a head read after it that agrees. That
+/// head is the branch's open PR looked up again over REST, so a post
+/// costs no GraphQL points.
 pub fn send(forge: &dyn Forge, to: &PostTo, body: &str) -> Result<String, String> {
     let said = |err: crate::forge::ForgeError| err.to_string();
-    let (pr, target, lines) = match to {
+    let (lookup, pr, target, lines) = match to {
         PostTo::Pr { item, anchor } => return forge.post_comment(item, anchor, body).map_err(said),
-        PostTo::Branch { pr, target, shown } => (pr, target, shown),
+        PostTo::Branch {
+            lookup,
+            pr,
+            target,
+            shown,
+        } => (lookup, pr, target, shown),
     };
     let item = &pr.item;
     if let Target::Line { file, .. } | Target::File { file } = target {
         let diff = forge.diff(item).map_err(said)?;
-        if forge.head(item).map_err(said)?.oid != pr.head.oid {
-            return Err(format!(
-                "{item} got new commits since HemLock found it; post again"
-            ));
+        match forge.branch_pr(&lookup.repo, &lookup.head).map_err(said)? {
+            Some(now) if now.item == *item && now.head.oid == pr.head.oid => {}
+            Some(now) if now.item == *item => {
+                return Err(format!(
+                    "{item} got new commits since HemLock found it; post again"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "{item} is no longer the open PR of {}; post again",
+                    lookup.head
+                ));
+            }
         }
         let diff = patch::parse(&diff).map_err(|err| format!("reading {item}'s patch: {err:#}"))?;
         let there = diff.files.iter().find(|f| f.path() == file);

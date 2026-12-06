@@ -14,8 +14,8 @@ pub struct Fake {
     pub patch: Option<PrPatch>,
     /// Each PR's own diff and head, by number, in place of `patch`.
     pub patches: HashMap<u64, PrPatch>,
-    /// What `head` answers first, one per call, as if the PR was pushed to
-    /// meanwhile; then `patch`'s head.
+    /// What `head` and `branch_pr` answer first, one per call, as if the
+    /// PR was pushed to meanwhile; then `patch`'s head.
     pub heads: Mutex<VecDeque<PrHead>>,
     /// `blobs` fails, as when GitHub can't be reached.
     pub blobs_fail: bool,
@@ -189,9 +189,13 @@ impl Forge for Fake {
             repo: repo.clone(),
             number: *number,
         };
-        let head = self
-            .patch(&item)
-            .map_or_else(|| none("patch"), |p| Ok(p.head.clone()))?;
+        let next = self.heads.lock().unwrap().pop_front();
+        let head = match next {
+            Some(head) => head,
+            None => self
+                .patch(&item)
+                .map_or_else(|| none("patch"), |p| Ok(p.head.clone()))?,
+        };
         Ok(Some(OpenPr {
             item,
             head,
