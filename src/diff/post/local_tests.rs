@@ -485,8 +485,9 @@ fn lines_outside_the_local_diffs_hunks_are_refused() {
     );
     assert!(post_of(&effects).is_none(), "{effects:?}");
     assert!(
-        matches!(warned(&effects).as_slice(), [w] if w.starts_with("Not posted: GitHub takes a comment only on lines in one hunk of this diff")
-            && w.ends_with("isn't; m lists it, a sends it to the agent")),
+        matches!(warned(&effects).as_slice(), [w] if *w == "Not posted: app.rs:7 isn't in one hunk of this diff: GitHub refuses lines \
+                  outside the hunks and shows only one hunk under a comment; m lists it, \
+                  a sends it to the agent"),
         "{effects:?}"
     );
 }

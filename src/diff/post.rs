@@ -87,8 +87,10 @@ impl std::fmt::Display for Lookup {
 /// Where a comment on `target`, written on `written` (its lines as the
 /// diff showed them then), posts from the diff `loaded`, or the effects
 /// that say why it can't now. A PR diff that isn't known to be GitHub's
-/// current one would put it on the wrong lines, and GitHub takes line
-/// comments only on lines in one of the PR's hunks. A comment whose code
+/// current one would put it on the wrong lines. GitHub refuses a line
+/// outside the PR's hunks (422, "pull_request_review_thread.line could not
+/// be resolved", hemlock-sandbox#41, 2026-12-07), and HemLock posts a
+/// range within one hunk, as it shows it. A comment whose code
 /// has moved since it was written would land on other code. A local diff
 /// needs its branch and the repo on GitHub; whether that branch has an
 /// open PR, and the lines are the same there, is known only once the post
@@ -115,8 +117,9 @@ pub fn destination(
                 .and_then(|d| quoted(d, *start, *end))
                 .ok_or_else(|| {
                     warn(format!(
-                        "GitHub takes a comment only on lines in one hunk {hunks}, \
-                         and {} isn't; m lists it, a sends it to the agent",
+                        "{} isn't in one hunk {hunks}: GitHub refuses lines outside \
+                         the hunks and shows only one hunk under a comment; \
+                         m lists it, a sends it to the agent",
                         target.place()
                     ))
                 })?;

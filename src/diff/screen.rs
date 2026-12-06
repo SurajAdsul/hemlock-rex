@@ -793,8 +793,10 @@ impl DiffScreen {
 
     /// What `c` and `@` are about: the selected lines, or the cursor's
     /// line, clipped to the cursor's file and the hunk its line is in, as
-    /// GitHub takes a comment on one hunk only (lines of an opened fold
-    /// count as one run). A header alone gets a file note.
+    /// leaf clips them (lines of an opened fold count as one run). GitHub
+    /// takes a range over two hunks but shows only the last one's lines
+    /// under it (hemlock-sandbox#41, 2026-12-07), so the lines between
+    /// would go unseen. A header alone gets a file note.
     fn picked(&self) -> Option<Picked> {
         let (from, to) = self.range();
         let cursor = self.cursor.min(to).max(from);
