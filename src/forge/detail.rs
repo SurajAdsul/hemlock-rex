@@ -2,8 +2,9 @@
 //! taken on it.
 
 use super::{Ci, IssueState, ItemRef, PrState, Review, Size};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Detail {
     pub item: ItemRef,
     pub url: String,
@@ -21,13 +22,13 @@ pub struct Detail {
     pub warning: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DetailKind {
     Pr(Box<PrDetail>),
     Issue(IssueState),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrDetail {
     pub state: PrState,
     pub draft: bool,
@@ -46,7 +47,7 @@ pub struct PrDetail {
 }
 
 /// Whether GitHub would merge it now, and if not, why.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MergeStatus {
     Clean,
     /// Failing checks that aren't required.
@@ -63,14 +64,14 @@ pub enum MergeStatus {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reviewer {
     pub login: String,
     /// `None` while the review is requested and not yet given.
     pub verdict: Option<ReviewState>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReviewState {
     Approved,
     ChangesRequested,
@@ -78,14 +79,14 @@ pub enum ReviewState {
     Dismissed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub path: String,
     pub change: Change,
     pub size: Size,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     Added,
     Deleted,
@@ -94,14 +95,14 @@ pub enum Change {
     Copied,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     pub at: jiff::Timestamp,
     pub actor: String,
     pub kind: EventKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventKind {
     Commit { sha: String, headline: String },
     Review { state: ReviewState, body: String },
@@ -120,7 +121,7 @@ pub enum EventKind {
 }
 
 /// A review thread on a line of the diff.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thread {
     /// GitHub's node id, which a reply names.
     pub id: String,
@@ -134,7 +135,7 @@ pub struct Thread {
     pub comments: Vec<ThreadComment>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadComment {
     pub author: String,
     pub body: String,
@@ -153,7 +154,7 @@ impl Thread {
 }
 
 /// A workflow run's jobs, or the commit statuses other services post.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckGroup {
     pub name: String,
     /// The GitHub Actions run, which can be re-run; `None` for statuses
@@ -164,7 +165,7 @@ pub struct CheckGroup {
     pub jobs: Vec<CheckJob>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckJob {
     /// The check run's id, which names its log; `None` for a status.
     pub id: Option<u64>,
@@ -176,7 +177,7 @@ pub struct CheckJob {
     pub steps: Vec<Step>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub number: u32,
     pub name: String,
@@ -186,7 +187,7 @@ pub struct Step {
 }
 
 /// In the order a failing check list is read: failures first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Outcome {
     Failed,
     Cancelled,
@@ -209,7 +210,7 @@ impl Step {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MergeMethod {
     Squash,
     Merge,

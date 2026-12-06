@@ -45,6 +45,15 @@ impl RepoId {
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    /// GitHub matches owners and names in any case; this is the one
+    /// spelling of each repo, for keys that must not split by case.
+    pub fn lowercase(&self) -> RepoId {
+        RepoId {
+            owner: self.owner.to_ascii_lowercase(),
+            name: self.name.to_ascii_lowercase(),
+        }
+    }
 }
 
 impl FromStr for RepoId {

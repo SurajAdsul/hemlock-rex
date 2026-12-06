@@ -43,7 +43,13 @@ pub struct List {
     /// Rows a page holds and the first line shown, as last drawn.
     page: Cell<usize>,
     offset: Cell<usize>,
+    /// The row the cursor came to rest on, read ahead after `REST`.
+    rest: Option<ItemRef>,
 }
+
+/// How long the cursor stays on a row before its page is read ahead: long
+/// enough that moving through rows reads none of them.
+const REST: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// A line of the list: a section header, or a PR or issue.
 enum Entry<'a> {
@@ -89,6 +95,7 @@ impl List {
             slots: HashMap::new(),
             page: Cell::new(10),
             offset: Cell::new(0),
+            rest: None,
         };
         let fetch = list.fetch();
         (list, fetch)
@@ -227,6 +234,21 @@ impl List {
         self.selected = entries[rows[to]].item().cloned();
     }
 
+    /// Asks to be woken after `REST` when the cursor came to another row
+    /// (a key moved it, a filter or a refresh changed the rows under it).
+    /// The wake replaces any earlier one, so a row left sooner reads
+    /// nothing.
+    fn rest(&mut self, mut effects: Vec<Effect>) -> Vec<Effect> {
+        let on = self.current().map(|(item, _)| item);
+        if on != self.rest {
+            self.rest = on;
+            if self.rest.is_some() {
+                effects.push(Effect::WakeIn(REST));
+            }
+        }
+        effects
+    }
+
     fn current(&self) -> Option<(ItemRef, String)> {
         let entries = self.entries();
         let entry = &entries[self.selected_index(&entries)?];
@@ -307,8 +329,8 @@ impl List {
     }
 }
 
-impl Screen for List {
-    fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
+impl List {
+    fn handle_key(&mut self, key: KeyEvent) -> Vec<Effect> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let page = self.page.get().max(1) as isize;
@@ -385,7 +407,7 @@ impl Screen for List {
         vec![]
     }
 
-    fn done(&mut self, done: &Done) -> Vec<Effect> {
+    fn handle_done(&mut self, done: &Done) -> Vec<Effect> {
         let (scope, state, kind, provisional, result) = match done {
             Done::Listing {
                 scope,
@@ -427,6 +449,41 @@ impl Screen for List {
             }
         }
         vec![]
+    }
+}
+
+impl Screen for List {
+    fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        let effects = self.handle_key(key);
+        self.rest(effects)
+    }
+
+    fn done(&mut self, done: &Done) -> Vec<Effect> {
+        let effects = self.handle_done(done);
+        // Only a listing changes the rows under the cursor.
+        if matches!(done, Done::Listing { .. }) {
+            self.rest(effects)
+        } else {
+            effects
+        }
+    }
+
+    /// The cursor rested on a row: read its page ahead, so Enter paints it
+    /// at once.
+    fn wake(&mut self) -> Vec<Effect> {
+        let entries = self.entries();
+        let (item, kind) = match self.selected_index(&entries).map(|i| &entries[i]) {
+            Some(Entry::Pr(pr)) => (&pr.item, Kind::Prs),
+            Some(Entry::Issue(issue)) => (&issue.item, Kind::Issues),
+            _ => return vec![],
+        };
+        if self.rest.as_ref() != Some(item) {
+            return vec![];
+        }
+        vec![Effect::Fetch(Job::ReadAhead {
+            item: item.clone(),
+            kind,
+        })]
     }
 
     fn draw(&self, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
@@ -1132,7 +1189,11 @@ mod tests {
         b.title = "Fix logout".into();
         let mut list = loaded(vec![a, b]);
         for c in "fix".chars() {
-            assert!(list.key(key(KeyCode::Char(c))).is_empty());
+            let effects = list.key(key(KeyCode::Char(c)));
+            assert!(
+                effects.iter().all(|e| matches!(e, Effect::WakeIn(_))),
+                "typing fetches nothing: {effects:?}"
+            );
         }
         let shown = screen(&list, 80, 12);
         assert!(
@@ -1143,11 +1204,80 @@ mod tests {
         list.key(key(KeyCode::Char('#')));
         list.key(key(KeyCode::Char('1')));
         assert!(screen(&list, 80, 12).contains("Add login"));
-        assert!(list.key(key(KeyCode::Esc)).is_empty());
+        assert!(
+            list.key(key(KeyCode::Esc))
+                .iter()
+                .all(|e| matches!(e, Effect::WakeIn(_)))
+        );
         assert!(matches!(
             list.key(key(KeyCode::Esc)).as_slice(),
             [Effect::Quit]
         ));
+    }
+
+    fn read_ahead(effects: &[Effect]) -> Vec<u64> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Fetch(Job::ReadAhead {
+                    item,
+                    kind: Kind::Prs,
+                }) => Some(item.number),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn wakes(effects: &[Effect]) -> usize {
+        effects
+            .iter()
+            .filter(|e| matches!(e, Effect::WakeIn(d) if *d == REST))
+            .count()
+    }
+
+    #[test]
+    fn resting_on_a_row_reads_its_page_ahead() {
+        let mut list = List::new(Some(cli()), &PullsConfig::default()).0;
+        let first = list.done(&done(
+            listing(
+                Scope::Repo(cli()),
+                ItemState::Open,
+                vec![row(1), row(2), row(3)],
+                0,
+            ),
+            false,
+        ));
+        let on = |list: &List| list.current().unwrap().0.number;
+        assert_eq!(wakes(&first), 1, "the cursor lands on the first row");
+        assert_eq!(read_ahead(&list.wake()), [on(&list)]);
+
+        assert_eq!(wakes(&list.key(key(KeyCode::Down))), 1);
+        let passed = on(&list);
+        assert_eq!(wakes(&list.key(key(KeyCode::Down))), 1);
+        let rested = read_ahead(&list.wake());
+        assert_eq!(rested, [on(&list)]);
+        assert_ne!(
+            rested,
+            [passed],
+            "the row passed over reads nothing: its wake was replaced"
+        );
+
+        assert_eq!(
+            wakes(&list.key(key(KeyCode::Down))),
+            0,
+            "the cursor stayed on the last row"
+        );
+        let refreshed = list.done(&done(
+            listing(
+                Scope::Repo(cli()),
+                ItemState::Open,
+                vec![row(1), row(2), row(3)],
+                9,
+            ),
+            false,
+        ));
+        assert_eq!(wakes(&refreshed), 0, "a refresh that keeps the row");
+        assert_eq!(wakes(&list.key(key(KeyCode::Enter))), 0);
     }
 
     #[test]
