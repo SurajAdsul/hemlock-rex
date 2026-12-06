@@ -318,6 +318,8 @@ You can post the comments of a PR's diff. Open the diff with `hl diff owner/repo
 
 You can also post from a local diff (uncommitted, staged, branch, range, or revision). The comment goes to the open PR of your current branch, at the PR's head commit. Before it posts a line comment, HemLock reads the PR's diff and checks that those lines have the same numbers and text there. If they don't, it doesn't post, and says so: push your commits first, or open the PR's diff to post. A detached HEAD, a repo with no remote on GitHub, or a branch with no open PR can't be posted from either. The PR must come from a branch of the same repo, not from a fork.
 
+A line comment keeps the lines it was written on. If the code at those lines changes later, for example when an agent edits the file, the comment moves to the end of its file marked "its code changed", and HemLock doesn't post it. Sending it to the agent quotes the lines as they were.
+
 HemLock keeps the posted comment's link and doesn't post the same comment twice. Comments on a patch file can't be posted.
 
 ## Agents
