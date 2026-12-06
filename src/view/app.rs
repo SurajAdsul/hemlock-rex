@@ -1602,6 +1602,32 @@ mod tests {
     }
 
     #[test]
+    fn under_the_preview_an_issue_opens_its_own_page() {
+        use crate::dev::preview::View;
+        use ratatui::crossterm::event::KeyCode;
+        let home = tempfile::tempdir().unwrap();
+        let (mut app, rx) = preview_app(home.path(), View::List);
+        until_shown(&mut app, &rx, "✓ CI");
+        press_key(&mut app, KeyCode::Right);
+        until_shown(&mut app, &rx, "#14946");
+        press_key(&mut app, KeyCode::Enter);
+        until_shown(&mut app, &rx, "cli/cli#14946");
+        // Past the row's seed: the page as the forge has it.
+        while let Ok(msg) = rx.recv_timeout(Duration::from_millis(300)) {
+            let effects = app.handle(msg);
+            assert!(app.run_effects(effects).unwrap());
+        }
+        let page = shown(&app);
+        assert!(page.contains("cli/cli#14946"), "{page}");
+        assert!(page.contains("API returned empty branch name"), "{page}");
+        assert!(!page.contains("How did you test"), "{page}");
+        assert!(
+            !page.contains("Checks"),
+            "an issue has no checks tab: {page}"
+        );
+    }
+
+    #[test]
     fn under_the_preview_digits_and_tab_still_reach_the_filter_and_the_page() {
         use crate::dev::preview::View;
         use ratatui::crossterm::event::KeyCode;

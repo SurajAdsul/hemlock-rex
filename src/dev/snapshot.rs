@@ -53,6 +53,13 @@ impl Snapshot {
         }
     }
 
+    fn issue(&self, item: &ItemRef) -> Option<&IssueRow> {
+        match &self.issues.rows {
+            Rows::Issues(rows) => rows.iter().find(|r| r.item.number == item.number),
+            Rows::Prs(_) => None,
+        }
+    }
+
     /// cli/cli#15111's page, threads and checks from the test fixtures,
     /// sixteen made-up PRs in every state around it, and a two-file diff,
     /// dated back from `now`.
@@ -244,6 +251,21 @@ impl Forge for SnapshotForge {
     }
 
     fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError> {
+        if let Some(row) = self.snap.issue(item) {
+            return Ok(Detail {
+                item: item.clone(),
+                url: row.url.clone(),
+                title: row.title.clone(),
+                body: ISSUE_BODY.to_owned(),
+                author: row.author.clone(),
+                created: row.updated,
+                labels: row.labels.clone(),
+                assignees: Vec::new(),
+                timeline: Vec::new(),
+                kind: DetailKind::Issue(row.state),
+                warning: None,
+            });
+        }
         let mut page = self.snap.page.clone();
         if let Some(row) = self.snap.row(item) {
             page.item = item.clone();
@@ -262,12 +284,18 @@ impl Forge for SnapshotForge {
         Ok(page)
     }
 
-    fn threads(&self, _: &ItemRef) -> Result<Vec<Thread>, ForgeError> {
-        Ok(self.snap.threads.clone())
+    fn threads(&self, item: &ItemRef) -> Result<Vec<Thread>, ForgeError> {
+        match self.snap.issue(item) {
+            Some(_) => Ok(Vec::new()),
+            None => Ok(self.snap.threads.clone()),
+        }
     }
 
-    fn checks(&self, _: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError> {
-        Ok(self.snap.checks.clone())
+    fn checks(&self, item: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError> {
+        match self.snap.issue(item) {
+            Some(_) => Ok(Vec::new()),
+            None => Ok(self.snap.checks.clone()),
+        }
     }
 
     fn job_log(&self, _: &ItemRef, _: u64) -> Result<String, ForgeError> {
@@ -308,6 +336,22 @@ impl Forge for SnapshotForge {
         read_only()
     }
 }
+
+/// Every issue's page body: the snapshot keeps issues' rows, not their
+/// pages.
+const ISSUE_BODY: &str = "### Describe the bug
+
+Running the command with `--name` set to a branch that already exists
+fails with a message that doesn't say why.
+
+### Steps to reproduce
+
+1. Push a branch named `fix-1`.
+2. Run `gh issue develop 1 --name fix-1`.
+
+> The preview keeps each issue's row, not its page, so every issue opens
+> on this text.
+";
 
 /// A PR body with what PR bodies hold: a template's HTML comment,
 /// headings, lists, code, a table, a quote and a details block.
