@@ -162,7 +162,7 @@ A PR opens in five tabs: **Summary**, **Timeline**, **Comments**, **Checks**, an
 | Ctrl+D, Ctrl+U | Scroll by half a page |
 | g, G, Home, End | Go to the top or the bottom |
 | ] [ | Pick the next or the previous comment, on **Comments** |
-| Enter | **Comments**: reply to the picked comment. **Checks**: show the picked job's steps and log. **Code**: review the PR's diff in `hl diff`, at the picked file. |
+| Enter | **Comments**: reply to the picked comment. **Checks**: open the picked check. **Code**: review the PR's diff in `hl diff`, at the picked file. |
 | m | Merge: squash, merge commit, or rebase, as the repo allows |
 | x | Close or reopen. An issue closes as completed or not planned. |
 | r | Mark ready for review, or convert to a draft. On **Checks**, re-run the failed jobs of the picked job's workflow run. |
@@ -173,6 +173,19 @@ A PR opens in five tabs: **Summary**, **Timeline**, **Comments**, **Checks**, an
 | o | Open on GitHub: the item, or the picked comment or job |
 | y | Copy `gh pr checkout <number>` for a PR, with `-R owner/repo` for another repo. Copy the link for an issue. |
 | Y | Copy the link |
+
+**Checks** lists each workflow's checks under its name, failing ones first, with a tally on top. Enter opens a check as GitHub's checks page does: its steps, with the failed step open to its own part of the log, scrolled to its last error. While a check runs, the tab refreshes every 10 seconds; GitHub has a job's log only once the job finishes. A check from another service (a commit status or another app's check) has no log here, and `o` opens its page.
+
+| Key in an open check | Action |
+|---|---|
+| ↑ ↓, j k | Pick a step, or a section in an open step |
+| Enter, Space | Open or close the picked step or section |
+| n, N | Go to the next or the previous error line |
+| y | Copy the picked step's log |
+| o | Open the job on GitHub |
+| r | Re-run the failed jobs of its workflow run |
+| PageDown, PageUp, Ctrl+D, Ctrl+U | Scroll the log |
+| Esc, q | Back to the checks, on the same one |
 | n | Copy the number |
 | R | Reload |
 | q, Esc | Go back to the list, or quit |

@@ -5,7 +5,7 @@
 //! and page parts are written one at a time, only by a fetch of the item's
 //! current epoch (`Disk`).
 
-use crate::forge::{CheckGroup, Detail, ItemRef, ItemState, Kind, Listing, Scope, Thread};
+use crate::forge::{CheckGroup, Detail, ItemRef, ItemState, JobLog, Kind, Listing, Scope, Thread};
 use crate::paths::write_atomic;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,74 @@ fn write_private(file: &Path, bytes: &[u8]) -> Result<()> {
         .create(dir)
         .with_context(|| format!("creating {}", dir.display()))?;
     write_atomic(file, bytes)
+}
+
+/// A finished job's log file. Bump `LOG_VERSION` when what a log means
+/// changes without its shape changing.
+#[derive(Serialize, Deserialize)]
+struct LogFile<L> {
+    version: u32,
+    job: u64,
+    log: L,
+}
+
+const LOG_VERSION: u32 = 1;
+
+/// Disk the kept logs may take; the oldest go past it.
+const LOGS_BYTES: u64 = 32 << 20;
+
+/// `<cache>/pulls/logs/<job id>.json`: GitHub's job ids are unique across
+/// repos.
+fn log_path(cache: &Path, job: u64) -> PathBuf {
+    cache.join("pulls").join("logs").join(format!("{job}.json"))
+}
+
+/// The log kept for a finished job: it never changes once GitHub has it.
+pub fn load_log(cache: &Path, job: u64) -> Option<JobLog> {
+    let bytes = std::fs::read(log_path(cache, job)).ok()?;
+    let file: LogFile<JobLog> = serde_json::from_slice(&bytes).ok()?;
+    (file.version == LOG_VERSION && file.job == job).then_some(file.log)
+}
+
+/// Keeps a job's log, then drops the oldest logs past [`LOGS_BYTES`].
+/// GitHub serves a job's log only once the job is done, so any log it
+/// gave is final. Private repos' logs end up here, so only this user can
+/// read them.
+pub fn store_log(cache: &Path, job: u64, log: &JobLog) -> Result<()> {
+    let file = LogFile {
+        version: LOG_VERSION,
+        job,
+        log,
+    };
+    let path = log_path(cache, job);
+    write_private(&path, &serde_json::to_vec(&file)?)?;
+    if let Some(dir) = path.parent() {
+        prune_bytes(dir, LOGS_BYTES);
+    }
+    Ok(())
+}
+
+/// Deletes the least recently written files in `dir` until the rest fit
+/// in `bound` bytes.
+fn prune_bytes(dir: &Path, bound: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok().filter(|m| m.is_file())?;
+            Some((meta.modified().ok()?, meta.len(), e.path()))
+        })
+        .collect();
+    files.sort_by_key(|(modified, ..)| std::cmp::Reverse(*modified));
+    let mut used = 0;
+    for (_, len, path) in files {
+        used += len;
+        if used > bound {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// One fetch a page's first screen waits on.
@@ -486,6 +554,64 @@ mod tests {
             let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700, "{}", folder.display());
         }
+    }
+
+    fn job_log(text: &str) -> JobLog {
+        JobLog::parse(format!("2026-12-04T19:41:09.2266835Z {text}\n").as_bytes())
+    }
+
+    #[test]
+    fn a_kept_log_comes_back_privately_and_a_bad_one_is_no_cache() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_log(dir.path(), 7), None);
+        store_log(dir.path(), 7, &job_log("##[error]boom")).unwrap();
+        assert_eq!(load_log(dir.path(), 7), Some(job_log("##[error]boom")));
+        assert_eq!(load_log(dir.path(), 8), None);
+        let folder = log_path(dir.path(), 7).parent().unwrap().to_owned();
+        let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+
+        let write = |version: u32, job: u64| {
+            let file = LogFile {
+                version,
+                job,
+                log: job_log("ok"),
+            };
+            std::fs::write(log_path(dir.path(), 7), serde_json::to_vec(&file).unwrap()).unwrap();
+        };
+        write(LOG_VERSION + 1, 7);
+        assert_eq!(load_log(dir.path(), 7), None, "another version");
+        write(LOG_VERSION, 8);
+        assert_eq!(load_log(dir.path(), 7), None, "another job's");
+        std::fs::write(log_path(dir.path(), 7), "{ not json").unwrap();
+        assert_eq!(load_log(dir.path(), 7), None, "corrupt");
+    }
+
+    #[test]
+    fn kept_logs_past_their_bound_lose_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("logs");
+        std::fs::create_dir_all(&folder).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        for (name, age) in [("1.json", 3), ("2.json", 2), ("3.json", 1)] {
+            let path = folder.join(name);
+            std::fs::write(&path, vec![b'x'; 100]).unwrap();
+            let when = old + std::time::Duration::from_secs(10 * (3 - age));
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+        prune_bytes(&folder, 250);
+        let mut left: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["2.json", "3.json"]);
     }
 
     #[test]

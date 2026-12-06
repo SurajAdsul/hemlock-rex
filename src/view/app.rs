@@ -966,7 +966,30 @@ impl App {
             None => Msg::Done(Box::new(done)),
         };
         let run = move || {
+            // A finished job's log never changes, so a kept one is used.
+            let kept = match &job {
+                Job::Log { item, job: id } => {
+                    cache::load_log(&cache_dir, *id).map(|log| Done::Log {
+                        item: item.clone(),
+                        job: *id,
+                        result: Ok(log),
+                    })
+                }
+                _ => None,
+            };
+            if let Some(done) = kept {
+                let _ = tx.send(msg(done));
+                return;
+            }
             let done = work(forge.as_ref(), job);
+            if let Done::Log {
+                job,
+                result: Ok(log),
+                ..
+            } = &done
+            {
+                let _ = cache::store_log(&cache_dir, *job, log);
+            }
             if let Done::Listing {
                 result: Ok(listing),
                 ..
@@ -1704,6 +1727,37 @@ mod tests {
         assert!(
             matches!(later, Some(Saved { data: PartData::Detail(d), .. }) if d.title.starts_with("Mention existing branch")),
             "the fresh copy is saved for the next run"
+        );
+    }
+
+    #[test]
+    fn a_finished_jobs_log_is_kept_and_read_back_without_gh() {
+        let home = tempfile::tempdir().unwrap();
+        let raw = "2026-12-04T19:41:09.2266835Z ##[error]boom\n";
+        let fetch = |fake: Fake| {
+            let fake = Arc::new(fake);
+            let (mut app, rx) = app(home.path(), &fake);
+            app.start(Job::Log {
+                item: item(7),
+                job: 5,
+            });
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(Msg::Done(done)) => match *done {
+                    Done::Log { result, .. } => result,
+                    other => panic!("{other:?}"),
+                },
+                _ => panic!("no log came"),
+            }
+        };
+        let first = fetch(Fake {
+            logs: [(5, raw.to_owned())].into(),
+            ..Fake::default()
+        });
+        assert_eq!(first, Ok(JobLog::parse(raw.as_bytes())));
+        assert_eq!(
+            fetch(Fake::default()),
+            first,
+            "the kept log, with no gh call"
         );
     }
 

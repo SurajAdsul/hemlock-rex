@@ -53,6 +53,7 @@ src/
       query.rs       GraphQL documents (list, detail, threads, checks)
       review.rs      a PR's diff (REST) and head (GraphQL), blobs by id, posting review comments
       parse.rs       JSON into forge types; all validation happens here
+    joblog.rs        an Actions job's raw log into timed, marked lines, and those into its steps
   view/              the viewer app (shape B)
     app.rs           screen stack, effect runner, background jobs over a channel
     term.rs          terminal setup, event loop (keys, resize, job results, control requests)
@@ -65,7 +66,8 @@ src/
     section.rs       pure: PrRow into Section (decision 3)
     cache.rs         last listing per scope, shown first and then refreshed
     list.rs          List screen (repo and queue views, PRs and issues, open and closed)
-    detail.rs        Detail screen: Summary, Timeline, Comments, Code, Checks
+    detail/          Detail screen: Summary, Timeline, Comments, Code, Checks
+      job.rs         a check opened from Checks: its steps, each open step's share of the log
     send.rs          built-in send-to-agent prompts, library override (decision 10), the
                      PR context they fill in (threads, the failing step's log)
     sendmenu.rs      send menu screen: the actions that apply; picking opens the send box
@@ -259,6 +261,8 @@ Toggling views or states runs the same steps for the new scope.
 
 **Patch prefetch:** once a PR page's `Detail` is fetched, whether opened or read ahead, the app keeps the PR's patch at the head it names (`pr::prefetch_pr_patch`, in the background), so the Code tab and `hl diff` paint it with no call. A saved copy's head may be behind, and showing one always fetches the page, so only a fetched `Detail` starts one. The page's head read pairs the diff, so a prefetch costs the diff (REST), one head check after it and, for a PR with at most 50 blob ids, one blob call (GraphQL, one point each): two GraphQL points and one REST call per PR on top of the read-ahead's three. The patch is kept, unconfirmed, as soon as it parses, and confirmed once the head read after the diff agrees; when that read disagrees, the diff is read again under the new head, three times at most. A patch kept and confirmed at that head and blobs already on disk cost no call; an unconfirmed one is fetched again. One runs at a time, the latest asked waits, replacing any earlier one, and none runs twice for an item at one head in a run, even after a failure, so resting on rows never costs more than one prefetch per PR and head. A prefetch running 30 s stops holding up the next, which the loop starts on the tick its time is up. A failure says nothing: the diff fetches its own patch when opened. A diff opened while a prefetch of the same PR runs (list, rest, Enter, Code tab) doesn't fetch the patch too: it waits for the prefetch to keep it, paints it, waits for the prefetch to confirm it and keep the blobs, and uses those, for at most 3 s in all; past that, or once the prefetch ends without them, it fetches what it lacks as it would anyway. Its head check starts at once. When the patch it painted is behind GitHub's head, or it knew a head GitHub has moved past, it doesn't wait for a confirmation that can't come: it waits, within the same 3 s, for the prefetch to keep and confirm the patch at GitHub's head, paints that, and fetches no diff. A patch kept and confirmed at GitHub's head is used the same way, prefetch or not; an unconfirmed one never is, since a pair whose read after its diff disagreed can match GitHub's head again after a push back, which a head check can't tell apart. A prefetch writes only to the diff cache, where a patch is found by the head a caller knows and checked against GitHub when shown, so it can't undo an action or `R` the way a page fetch from an earlier epoch could.
 
+**A check's steps and log:** Enter on the Checks tab paints the job's steps at once from the checks query (`steps` with number, name, status and whole-second start and end). A finished Actions job's log comes from `repos/<repo>/actions/jobs/<id>/logs`; GitHub answers 404 (`BlobNotFound`) while the job runs (probed 2026-12-06 on a running rust-lang/rust job), so a running job shows its steps only, and the Checks tab asks for the checks again every 10 s while one runs (one GraphQL point each), without the loading state, so the page doesn't flash. When the open job finishes, its log is fetched. `JobLog::parse` keeps each line's timestamp and marker and the last 20,000 lines; `JobLog::split` deals them to the steps. A step starts at the runner's own opening line: `##[group]Run …`, `Post job cleanup.` for a post step, `Cleaning up orphan processes` for "Complete job". A composite action writes those lines for its inner steps too, so an opening line moves to the next step only if that step had started by the line's second and not yet ended, and never between the runner's `##[start-action …]` and `##[end-action …]` markers, which surround an inner step on current runners. Without an opening line, a line past the current step's last second moves to the step whose window holds it. Skipped and queued steps get no lines, and a step that began before the kept lines says its first lines weren't kept. A finished job's log never changes, so it's kept on disk by job id and read from there on the next open.
+
 **Send to agent** (for example "Address review comments"):
 1. `s` in Detail, or ctrl+s on a list row (plain keys there type the filter), opens the send menu. It lists the actions that apply: "Fix failing check" only with a failure, "Address review comments" only with an unresolved thread; library prompts always. A quick listing hasn't read CI or threads yet, so a row from one offers both.
 2. Picking one asks the forge only for what its text uses: the threads for `{{pr.comments}}`, and for `{{pr.failed_log}}` the checks and the first failed Actions job's log, cut from its failing step (`##[group]Run …`) to just past the first `##[error]`, at most 12 KB.
@@ -296,6 +300,8 @@ Toggling views or states runs the same steps for the new scope.
 ~/.cache/hemlock/pulls/pages/<owner>--<name>--<n>/{detail,threads,checks}.json
                                                  a page's parts, shown first; the
                                                  300 fetched last are kept
+~/.cache/hemlock/pulls/logs/<job id>.json        finished Actions jobs' logs (32 MiB of disk at most,
+                                                 the oldest written go first)
 ~/.cache/hemlock/diff/pr/<owner>--<name>--<n>.json   a PR's last fetched patch, its head, and whether a head read after
                                                       the diff confirmed them (64 MiB of disk at most; names in lower case)
 ~/.cache/hemlock/diff/blobs/<owner>--<name>/<oid>    blob texts by id (256 MiB of disk at most; repo in lower case)
