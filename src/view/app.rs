@@ -3049,11 +3049,13 @@ mod tests {
         let repo = crate::diff::source::tests::TempRepo::new();
         repo.git(&["remote", "add", "origin", "https://github.com/cli/cli.git"]);
         repo.git(&["checkout", "-q", "-b", "feature"]);
+        repo.git(&["config", "branch.feature.remote", "origin"]);
+        repo.git(&["config", "branch.feature.merge", "refs/heads/feature"]);
         repo.write("app.rs", "a\nb\nc\n");
         repo.commit("init");
         repo.write("app.rs", "a\nB\nc\n");
         let fake = Arc::new(Fake {
-            branch_prs: [("feature".to_owned(), 7)].into(),
+            branch_prs: [("cli:feature".to_owned(), (7, "Tidy app.rs".to_owned()))].into(),
             ..github()
         });
         let (mut app, rx) = app(home.path(), &fake);
@@ -3076,8 +3078,9 @@ mod tests {
             press(&mut app, c);
         }
         ctrl(&mut app, 'g');
+        settle(&mut app, &rx);
         assert!(
-            shown(&app).contains("Post this comment to the open PR of feature in cli/cli?"),
+            shown(&app).contains("Post this comment to cli/cli#7 “Tidy app.rs”?"),
             "{}",
             shown(&app)
         );

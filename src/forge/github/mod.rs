@@ -8,9 +8,9 @@ mod query;
 mod review;
 
 use super::{
-    Action, Anchor, Blob, CheckGroup, CloseReason, Depth, Detail, Forge, ForgeError, ItemRef,
-    ItemState, ItemThreads, JobAnswer, JobLog, Kind, Listing, MergeMethod, PrHead, RepoId, Rows,
-    Scope, Thread,
+    Action, Anchor, Blob, CheckGroup, CloseReason, Depth, Detail, Forge, ForgeError, HeadRef,
+    ItemRef, ItemState, ItemThreads, JobAnswer, JobLog, Kind, Listing, MergeMethod, OpenPr, PrHead,
+    RepoId, Rows, Scope, Thread,
 };
 use gh::Gh;
 pub use query::points;
@@ -123,12 +123,8 @@ impl Forge for GitHub {
         review::head(&self.gh, pr)
     }
 
-    fn branch_pr(
-        &self,
-        repo: &RepoId,
-        branch: &str,
-    ) -> Result<Option<(ItemRef, PrHead)>, ForgeError> {
-        review::branch_pr(&self.gh, repo, branch)
+    fn branch_pr(&self, repo: &RepoId, head: &HeadRef) -> Result<Option<OpenPr>, ForgeError> {
+        review::branch_pr(&self.gh, repo, head)
     }
 
     fn blobs(

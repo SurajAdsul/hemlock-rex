@@ -7,6 +7,7 @@ use super::comments::{Comment, CommentId, LineNo, Quoted, Review, Side, State, T
 use super::composer::{Edit, Editor};
 use super::layout::{Code, Folds, Layout, Mode, Row};
 use super::patch::{Body, Kind, Status};
+use super::post::Destination;
 use super::pr::Reuse;
 use super::render::{Look, Mark};
 use super::source::{Source, Spec};
@@ -14,6 +15,7 @@ use super::syntax::{Scope, ScopeKind, Syntax};
 use super::theme::Theme;
 use super::{Done as DiffDone, Job as DiffJob, Load, Loaded};
 use crate::agent::gather::Origin;
+use crate::forge::OpenPr;
 use crate::view::app::{Done, Effect, Job, Paint, Screen, ToAgent};
 use crate::view::design::DiffNumbers;
 use ratatui::Frame;
@@ -109,7 +111,7 @@ enum Overlay {
     /// Asking whether to post a comment to the PR `to` names.
     Confirm {
         back: Back,
-        to: String,
+        to: To,
         place: String,
         body: String,
     },
@@ -119,6 +121,15 @@ enum Overlay {
     },
     /// Picking the verdict the review goes with (`S`).
     Verdict,
+}
+
+impl From<Back> for Overlay {
+    fn from(back: Back) -> Overlay {
+        match back {
+            Back::Box { purpose, editor } => Overlay::Input { purpose, editor },
+            Back::List { selected, .. } => Overlay::Comments { selected },
+        }
+    }
 }
 
 /// The outline sidebar (`t`).
@@ -146,6 +157,19 @@ enum Purpose {
     Comment(Target),
     Ask(Target),
     Edit(CommentId),
+}
+
+/// The PR the question before posting names.
+enum To {
+    /// A PR's diff: its PR.
+    Pr(String),
+    /// A local diff: the PR `lookup` names, being looked up; the question
+    /// waits for it.
+    Finding {
+        lookup: super::post::Lookup,
+        asked: Load,
+    },
+    Found(Box<(super::post::Lookup, OpenPr)>),
 }
 
 /// Where `n` goes from the question before posting.
@@ -559,7 +583,13 @@ impl DiffScreen {
         use super::post::Venue;
         match self.spec.source {
             Source::Pr(_) => Venue::Pr(self.standing()),
-            Source::Patch(_) => Venue::Nowhere,
+            Source::Patch(_) => {
+                Venue::Nowhere("A patch file's comments can't be posted: it has no PR")
+            }
+            Source::Range(_) | Source::Revision(_) => Venue::Nowhere(
+                "A commit's or a range's comments can't be posted: only the branch's own change \
+                 has a PR; open the PR's diff to post there",
+            ),
             _ => Venue::Local(&self.cwd),
         }
     }
@@ -1519,18 +1549,12 @@ impl DiffScreen {
                 }
                 edit => self.finish_input(edit),
             },
-            Overlay::Confirm { .. } => match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => self.post_confirmed(),
+            Overlay::Confirm { to, .. } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter if !matches!(to, To::Finding { .. }) => {
+                    self.post_confirmed()
+                }
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => {
-                    let Overlay::Confirm { back, .. } =
-                        std::mem::replace(&mut self.overlay, Overlay::None)
-                    else {
-                        return Vec::new();
-                    };
-                    self.overlay = match back {
-                        Back::Box { purpose, editor } => Overlay::Input { purpose, editor },
-                        Back::List { selected, .. } => Overlay::Comments { selected },
-                    };
+                    self.back_from_confirm();
                     Vec::new()
                 }
                 _ => Vec::new(),
@@ -1640,6 +1664,7 @@ impl DiffScreen {
             },
         };
         let loaded = self.loaded.as_deref();
+        let mut effects = Vec::new();
         let to = match super::post::destination(
             loaded,
             self.venue(),
@@ -1647,12 +1672,17 @@ impl DiffScreen {
             written.as_deref(),
             posted.as_deref(),
         ) {
-            Ok(to) => to.label(),
+            Ok(Destination::Ready(to)) => To::Pr(to.label()),
+            Ok(Destination::Find { lookup, .. }) => {
+                let asked = Load::default();
+                effects.push(Effect::Fetch(Job::Diff(DiffJob::FindPr {
+                    lookup: lookup.clone(),
+                    asked: asked.handle(),
+                })));
+                To::Finding { lookup, asked }
+            }
             Err(refusal) => {
-                self.overlay = match back {
-                    Back::Box { purpose, editor } => Overlay::Input { purpose, editor },
-                    Back::List { selected, .. } => Overlay::Comments { selected },
-                };
+                self.overlay = Overlay::from(back);
                 return refusal;
             }
         };
@@ -1662,14 +1692,57 @@ impl DiffScreen {
             place: target.place(),
             body,
         };
-        Vec::new()
+        effects
+    }
+
+    /// `n` to the question: back to the box or the list it came from.
+    fn back_from_confirm(&mut self) {
+        if let Overlay::Confirm { back, .. } = std::mem::replace(&mut self.overlay, Overlay::None) {
+            self.overlay = Overlay::from(back);
+        }
+    }
+
+    /// The PR a lookup the question waits on found: the question names
+    /// it, or, with none found, goes back and says why.
+    fn found(
+        &mut self,
+        asked: &super::LoadRef,
+        result: &Result<Option<OpenPr>, String>,
+    ) -> Vec<Effect> {
+        let Overlay::Confirm { to, .. } = &mut self.overlay else {
+            return Vec::new();
+        };
+        let lookup = match to {
+            To::Finding {
+                lookup,
+                asked: ours,
+            } if ours.is(asked) => lookup.clone(),
+            _ => return Vec::new(),
+        };
+        let why = match result {
+            Ok(Some(pr)) => {
+                *to = To::Found(Box::new((lookup, pr.clone())));
+                return Vec::new();
+            }
+            Ok(None) => format!(
+                "Not posted: {} has no open PR in {}",
+                lookup.head, lookup.repo
+            ),
+            Err(err) => format!("Not posted: couldn't look up {lookup}: {err}"),
+        };
+        self.back_from_confirm();
+        vec![Effect::Warn(why)]
     }
 
     /// `y` to the question: saves the box's text first, then posts.
     fn post_confirmed(&mut self) -> Vec<Effect> {
-        let Overlay::Confirm { back, .. } = std::mem::replace(&mut self.overlay, Overlay::None)
+        let Overlay::Confirm { back, to, .. } = std::mem::replace(&mut self.overlay, Overlay::None)
         else {
             return Vec::new();
+        };
+        let found = match to {
+            To::Found(found) => Some(*found),
+            To::Pr(_) | To::Finding { .. } => None,
         };
         let mut effects = Vec::new();
         let id = match back {
@@ -1681,7 +1754,14 @@ impl DiffScreen {
             Back::List { id, .. } => id,
         };
         let loaded = self.loaded.as_deref();
-        effects.extend(super::post::start(loaded, self.venue(), &self.review, id));
+        let venue = self.venue();
+        effects.extend(super::post::start(
+            loaded,
+            venue,
+            &self.review,
+            id,
+            found.as_ref(),
+        ));
         effects
     }
 
@@ -1909,9 +1989,17 @@ impl DiffScreen {
     }
 
     /// The question before posting to the PR `to` names.
-    fn draw_confirm(&self, frame: &mut Frame, area: Rect, to: &str, place: &str, body: &str) {
+    fn draw_confirm(&self, frame: &mut Frame, area: Rect, to: &To, place: &str, body: &str) {
+        let question = match to {
+            To::Pr(item) => format!(" Post this comment to {item}?"),
+            To::Finding { lookup, .. } => format!(" Finding {lookup}…"),
+            To::Found(found) => format!(
+                " Post this comment to {} “{}”?",
+                found.1.item, found.1.title
+            ),
+        };
         let mut lines = vec![
-            Line::from(format!(" Post this comment to {to}?")),
+            Line::from(question),
             Line::default(),
             Line::from(format!(" {place}").fg(Color::Blue)),
         ];
@@ -1923,12 +2011,17 @@ impl DiffScreen {
             lines.push(Line::from("   …".fg(Color::DarkGray)));
         }
         lines.push(Line::default());
-        lines.push(Line::from(vec![
+        let mut keys = vec![
             Span::styled(" y", Style::new().fg(Color::Green).bold()),
             Span::styled(" post    ", Style::new().fg(Color::DarkGray)),
             Span::styled("n", Style::new().fg(Color::Red).bold()),
             Span::styled(" back", Style::new().fg(Color::DarkGray)),
-        ]));
+        ];
+        if matches!(to, To::Finding { .. }) {
+            keys.drain(..2);
+            keys[0] = Span::styled(" n", Style::new().fg(Color::Red).bold());
+        }
+        lines.push(Line::from(keys));
         let rect = centered(area, 64, lines.len() as u16 + 2);
         frame.render_widget(Clear, rect);
         frame.render_widget(
@@ -2387,6 +2480,7 @@ impl Screen for DiffScreen {
                 self.save()
             }
             DiffDone::Posted { .. } | DiffDone::Delivered { .. } => Vec::new(),
+            DiffDone::FoundPr { asked, result } => self.found(asked, result),
             DiffDone::Unwatched { reason } => {
                 vec![Effect::Say(format!(
                     "Not watching for changes ({reason}); r reloads"
@@ -2483,6 +2577,13 @@ impl Screen for DiffScreen {
             (Overlay::Input { .. }, _) => {
                 " enter save · ctrl+enter send to the agent · ctrl+g post to the PR · alt+enter new line · esc cancel"
             }
+            (
+                Overlay::Confirm {
+                    to: To::Finding { .. },
+                    ..
+                },
+                _,
+            ) => " n back",
             (Overlay::Confirm { .. }, _) => " y post · n back",
             (Overlay::Files { .. }, _) => " type to filter · ↑↓ move · enter open · esc close",
             (Overlay::Comments { .. }, _) => {

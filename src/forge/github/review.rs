@@ -3,7 +3,7 @@
 
 use super::gh::Gh;
 use super::item_vars;
-use crate::forge::{Anchor, Blob, DiffSide, ForgeError, ItemRef, PrHead, RepoId};
+use crate::forge::{Anchor, Blob, DiffSide, ForgeError, HeadRef, ItemRef, OpenPr, PrHead, RepoId};
 use serde_json::{Value, json};
 
 /// Blobs per GraphQL call. Two whole files from cli/cli cost 1 point in
@@ -38,16 +38,12 @@ pub fn head(gh: &Gh, pr: &ItemRef) -> Result<PrHead, ForgeError> {
     })
 }
 
-/// The open PR in `repo` from its own branch `branch`, in one REST call,
-/// which costs no GraphQL points. GitHub's `head` filter names the
-/// branch's owner, so a fork's branch of the same name doesn't match.
-pub fn branch_pr(
-    gh: &Gh,
-    repo: &RepoId,
-    branch: &str,
-) -> Result<Option<(ItemRef, PrHead)>, ForgeError> {
+/// The open PR in `repo` from the branch `head` names, in one REST call,
+/// which costs no GraphQL points.
+pub fn branch_pr(gh: &Gh, repo: &RepoId, head: &HeadRef) -> Result<Option<OpenPr>, ForgeError> {
     let path = format!("repos/{repo}/pulls");
-    let head = format!("head={}:{branch}", repo.owner());
+    let branch = &head.branch;
+    let head = format!("head={head}");
     let text = gh.text(&[
         "api",
         "-X",
@@ -65,26 +61,27 @@ pub fn branch_pr(
     let Some(pr) = reply.as_array().and_then(|prs| prs.first()) else {
         return Ok(None);
     };
-    let field = |value: &Value| {
+    let field = |value: &Value, what: &str| {
         value
             .as_str()
             .map(str::to_owned)
-            .ok_or_else(|| ForgeError::Failed(format!("GitHub's PR for {branch} has no head")))
+            .ok_or_else(|| ForgeError::Failed(format!("GitHub's PR for {branch} has no {what}")))
     };
     let number = pr["number"]
         .as_u64()
         .ok_or_else(|| ForgeError::Failed(format!("GitHub's PR for {branch} has no number")))?;
-    Ok(Some((
-        ItemRef {
+    Ok(Some(OpenPr {
+        item: ItemRef {
             repo: repo.clone(),
             number,
         },
-        PrHead {
-            oid: field(&pr["head"]["sha"])?,
-            branch: field(&pr["head"]["ref"])?,
-            base: field(&pr["base"]["ref"])?,
+        head: PrHead {
+            oid: field(&pr["head"]["sha"], "head")?,
+            branch: field(&pr["head"]["ref"], "head")?,
+            base: field(&pr["base"]["ref"], "base")?,
         },
-    )))
+        title: field(&pr["title"], "title")?,
+    }))
 }
 
 pub fn blobs(
@@ -290,24 +287,30 @@ mod tests {
     }
 
     #[test]
-    fn a_branchs_open_pr_is_one_rest_call_filtered_by_the_repos_own_branch() {
+    fn a_branchs_open_pr_is_one_rest_call_filtered_by_its_head() {
         let reply = json!([{
             "number": 7,
-            "head": {"sha": "abc123", "ref": "feat/x", "repo": {"owner": {"login": "o"}}},
+            "title": "Tidy app.rs",
+            "head": {"sha": "abc123", "ref": "feat/x", "repo": {"owner": {"login": "me"}}},
             "base": {"ref": "main"},
         }]);
         let (one, fake) = github(|_| Value::Null, reply);
         let repo: RepoId = "o/r".parse().unwrap();
+        let head = |branch: &str| HeadRef {
+            owner: "me".into(),
+            branch: branch.into(),
+        };
         assert_eq!(
-            one.branch_pr(&repo, "feat/x").unwrap(),
-            Some((
-                pr(),
-                PrHead {
+            one.branch_pr(&repo, &head("feat/x")).unwrap(),
+            Some(OpenPr {
+                item: pr(),
+                head: PrHead {
                     oid: "abc123".into(),
                     branch: "feat/x".into(),
                     base: "main".into(),
-                }
-            ))
+                },
+                title: "Tidy app.rs".into(),
+            })
         );
         let calls = fake.calls.lock().unwrap();
         assert_eq!(
@@ -319,7 +322,7 @@ mod tests {
                 "GET",
                 "repos/o/r/pulls",
                 "-f",
-                "head=o:feat/x",
+                "head=me:feat/x",
                 "-f",
                 "state=open",
                 "-F",
@@ -330,7 +333,7 @@ mod tests {
         drop(calls);
 
         let (none, _) = github(|_| Value::Null, json!([]));
-        assert_eq!(none.branch_pr(&repo, "lonely").unwrap(), None);
+        assert_eq!(none.branch_pr(&repo, &head("lonely")).unwrap(), None);
     }
 
     #[test]

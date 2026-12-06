@@ -196,12 +196,8 @@ impl Forge for Metered {
         self.charge(|| self.inner.head(pr), |_| Call::Head)
     }
 
-    fn branch_pr(
-        &self,
-        repo: &RepoId,
-        branch: &str,
-    ) -> Result<Option<(ItemRef, PrHead)>, ForgeError> {
-        self.charge(|| self.inner.branch_pr(repo, branch), |_| Call::BranchPr)
+    fn branch_pr(&self, repo: &RepoId, head: &HeadRef) -> Result<Option<OpenPr>, ForgeError> {
+        self.charge(|| self.inner.branch_pr(repo, head), |_| Call::BranchPr)
     }
 
     fn blobs(

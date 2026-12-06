@@ -6,8 +6,9 @@
 
 use crate::forge::{
     Action, Anchor, Blob, CheckGroup, CheckJob, Ci, Depth, Detail, DetailKind, Forge, ForgeError,
-    Involvement, IssueRow, IssueState, ItemRef, ItemState, ItemThreads, JobAnswer, JobLog, JobRun,
-    Kind, Listing, Outcome, PrHead, PrRow, PrState, RepoId, Review, Rows, Scope, Size, Thread,
+    HeadRef, Involvement, IssueRow, IssueState, ItemRef, ItemState, ItemThreads, JobAnswer, JobLog,
+    JobRun, Kind, Listing, OpenPr, Outcome, PrHead, PrRow, PrState, RepoId, Review, Rows, Scope,
+    Size, Thread,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -375,7 +376,7 @@ impl Forge for SnapshotForge {
         read_only()
     }
 
-    fn branch_pr(&self, _: &RepoId, _: &str) -> Result<Option<(ItemRef, PrHead)>, ForgeError> {
+    fn branch_pr(&self, _: &RepoId, _: &HeadRef) -> Result<Option<OpenPr>, ForgeError> {
         read_only()
     }
 

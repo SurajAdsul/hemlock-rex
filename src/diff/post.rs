@@ -14,7 +14,7 @@ use super::comments::{CommentId, Quoted, Review, Side, State, Target};
 use super::patch;
 use super::screen::Standing;
 use super::{Job as DiffJob, Loaded};
-use crate::forge::{Anchor, DiffSide, Forge, ItemRef, RepoId};
+use crate::forge::{Anchor, DiffSide, Forge, HeadRef, ItemRef, OpenPr, RepoId};
 use crate::view::app::{Effect, Job};
 use std::path::Path;
 
@@ -26,8 +26,8 @@ pub enum Venue<'a> {
     /// A local diff of the worktree holding this folder: to the open PR
     /// of its branch.
     Local(&'a Path),
-    /// A patch file: nowhere.
-    Nowhere,
+    /// A patch file, a commit or a range: nowhere, for this reason.
+    Nowhere(&'static str),
 }
 
 /// Where a comment posts, as the viewer's post job takes it.
@@ -35,24 +35,52 @@ pub enum Venue<'a> {
 pub enum PostTo {
     /// A PR, at the head commit its current diff ends at.
     Pr { item: ItemRef, anchor: Anchor },
-    /// The open PR of `branch` in `repo`, at its head. A line comment
-    /// goes only if `shown`, its lines as the local diff shows them, are
-    /// in one hunk of that PR's diff at its head, the same.
+    /// A local diff's branch's open PR, as the question before posting
+    /// named it, at the head it had then. A line comment goes only if
+    /// `shown`, its lines as the local diff shows them, are in one hunk of
+    /// that PR's diff at that head, the same; a file note only if its
+    /// file is in that diff.
     Branch {
-        repo: RepoId,
-        branch: String,
+        pr: OpenPr,
         target: Target,
         shown: Vec<Quoted>,
     },
 }
 
 impl PostTo {
-    /// The PR, as the question before posting names it.
+    /// The PR, as the viewer names it while the post is out.
     pub fn label(&self) -> String {
         match self {
             PostTo::Pr { item, .. } => item.to_string(),
-            PostTo::Branch { repo, branch, .. } => format!("the open PR of {branch} in {repo}"),
+            PostTo::Branch { pr, .. } => pr.item.to_string(),
         }
+    }
+}
+
+/// Where a comment goes, as known before the question: a PR's diff knows
+/// its PR; a local diff's branch's PR is looked up first, so the question
+/// can name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Destination {
+    Ready(PostTo),
+    Find {
+        lookup: Lookup,
+        target: Target,
+        shown: Vec<Quoted>,
+    },
+}
+
+/// The open PR a local diff's comments post to: the one in `repo` from
+/// `head`, the branch's upstream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lookup {
+    pub repo: RepoId,
+    pub head: HeadRef,
+}
+
+impl std::fmt::Display for Lookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "the open PR of {} in {}", self.head, self.repo)
     }
 }
 
@@ -71,7 +99,7 @@ pub fn destination(
     target: &Target,
     written: Option<&[Quoted]>,
     posted: Option<&str>,
-) -> Result<PostTo, Vec<Effect>> {
+) -> Result<Destination, Vec<Effect>> {
     let Some(loaded) = loaded else {
         return Err(vec![Effect::Say("Still loading".into())]);
     };
@@ -111,18 +139,16 @@ pub fn destination(
     let (standing, pr) = match (venue, &loaded.patch.pr) {
         (Venue::Pr(standing), Some(pr)) => (standing, pr),
         (Venue::Local(cwd), _) => {
-            let (repo, branch) = branch_of(cwd).map_err(|why| vec![Effect::Warn(why)])?;
-            return Ok(PostTo::Branch {
-                repo,
-                branch,
+            let lookup = branch_of(cwd).map_err(|why| vec![Effect::Warn(why)])?;
+            return Ok(Destination::Find {
+                lookup,
                 target: target.clone(),
                 shown: lines("of this diff")?,
             });
         }
-        (Venue::Pr(_) | Venue::Nowhere, _) => {
-            return Err(vec![Effect::Say(
-                "A patch file's comments can't be posted: it has no PR".into(),
-            )]);
+        (Venue::Nowhere(why), _) => return Err(vec![Effect::Say(why.into())]),
+        (Venue::Pr(_), None) => {
+            return Err(vec![Effect::Say("This diff has no PR to post to".into())]);
         }
     };
     match standing {
@@ -141,15 +167,16 @@ pub fn destination(
         }
     }
     lines("of the PR's diff")?;
-    Ok(PostTo::Pr {
+    Ok(Destination::Ready(PostTo::Pr {
         item: pr.item.clone(),
         anchor: anchor(target, &pr.head),
-    })
+    }))
 }
 
-/// The GitHub repo and branch of the worktree holding `cwd`, whose open
-/// PR a local diff's comments post to; why there's none otherwise.
-fn branch_of(cwd: &Path) -> Result<(RepoId, String), String> {
+/// The open PR a local diff of the worktree holding `cwd` posts to: the
+/// one from its branch's upstream, in the repo PRs belong to, which a PR
+/// from a fork names as its base. Why there's none otherwise.
+fn branch_of(cwd: &Path) -> Result<Lookup, String> {
     let loc = crate::git::RepoLoc::find(cwd)
         .map_err(|err| format!("Not posted: couldn't read the repo ({err:#})"))?
         .ok_or("Not posted: this folder isn't in a git repo")?;
@@ -160,18 +187,56 @@ fn branch_of(cwd: &Path) -> Result<(RepoId, String), String> {
         "Not posted: HEAD is detached, so there's no branch whose PR to post to; \
          check out the PR's branch",
     )?;
-    Ok((repo, branch))
+    let (pushed_to, name) = crate::git::upstream(cwd, &branch)
+        .map_err(|err| format!("Not posted: couldn't read {branch}'s upstream ({err:#})"))?
+        .ok_or_else(|| {
+            format!(
+                "Not posted: {branch} has no upstream branch on GitHub, so HemLock can't tell \
+                 which PR is its; git push -u sets one"
+            )
+        })?;
+    Ok(Lookup {
+        repo,
+        head: HeadRef {
+            owner: pushed_to.owner().to_owned(),
+            branch: name,
+        },
+    })
 }
 
 /// The effects that post comment `id` of `review`, the review of the diff
-/// `loaded`, unless [`destination`] says why not.
-pub fn start(loaded: Option<&Loaded>, venue: Venue, review: &Review, id: CommentId) -> Vec<Effect> {
+/// `loaded`, unless [`destination`] says why not. From a local diff it
+/// posts to `found`, the PR the question named, found by that lookup.
+pub fn start(
+    loaded: Option<&Loaded>,
+    venue: Venue,
+    review: &Review,
+    id: CommentId,
+    found: Option<&(Lookup, OpenPr)>,
+) -> Vec<Effect> {
     let Some(comment) = review.get(id) else {
         return Vec::new();
     };
     let written = comment.lines.as_deref();
     let to = match destination(loaded, venue, &comment.target, written, comment.posted()) {
-        Ok(to) => to,
+        Ok(Destination::Ready(to)) => to,
+        Ok(Destination::Find {
+            lookup,
+            target,
+            shown,
+        }) => match found {
+            Some((asked, pr)) if *asked == lookup => PostTo::Branch {
+                pr: pr.clone(),
+                target,
+                shown,
+            },
+            _ => {
+                return vec![Effect::Warn(
+                    "Not posted: the branch's upstream changed since the question; post again"
+                        .into(),
+                )];
+            }
+        },
         Err(refusal) => return refusal,
     };
     vec![
@@ -185,42 +250,52 @@ pub fn start(loaded: Option<&Loaded>, venue: Venue, review: &Review, id: Comment
     ]
 }
 
+/// Looks up the open PR `lookup` names, for the question before posting.
+pub fn find(forge: &dyn Forge, lookup: &Lookup) -> Result<Option<OpenPr>, String> {
+    forge
+        .branch_pr(&lookup.repo, &lookup.head)
+        .map_err(|err| err.to_string())
+}
+
 /// Posts `body` where `to` says and returns its URL, or why it didn't:
-/// GitHub's error, or a refusal. From a local diff, the branch's open PR
-/// is looked up first, and a line comment's lines are checked in that
-/// PR's diff, paired with its head by a head read after it that agrees.
+/// GitHub's error, or a refusal. From a local diff, a line comment's
+/// lines, or a file note's file, are checked in the PR's diff, paired with
+/// the head the question named by a head read after it that agrees.
 pub fn send(forge: &dyn Forge, to: &PostTo, body: &str) -> Result<String, String> {
     let said = |err: crate::forge::ForgeError| err.to_string();
-    let (repo, branch, target, lines) = match to {
+    let (pr, target, lines) = match to {
         PostTo::Pr { item, anchor } => return forge.post_comment(item, anchor, body).map_err(said),
-        PostTo::Branch {
-            repo,
-            branch,
-            target,
-            shown,
-        } => (repo, branch, target, shown),
+        PostTo::Branch { pr, target, shown } => (pr, target, shown),
     };
-    let Some((item, head)) = forge.branch_pr(repo, branch).map_err(said)? else {
-        return Err(format!("{branch} has no open PR in {repo}"));
-    };
-    if let Target::Line { file, start, end } = target {
-        let diff = forge.diff(&item).map_err(said)?;
-        if forge.head(&item).map_err(said)?.oid != head.oid {
+    let item = &pr.item;
+    if let Target::Line { file, .. } | Target::File { file } = target {
+        let diff = forge.diff(item).map_err(said)?;
+        if forge.head(item).map_err(said)?.oid != pr.head.oid {
             return Err(format!(
-                "{item} got new commits while it was checked; post again"
+                "{item} got new commits since HemLock found it; post again"
             ));
         }
         let diff = patch::parse(&diff).map_err(|err| format!("reading {item}'s patch: {err:#}"))?;
         let there = diff.files.iter().find(|f| f.path() == file);
-        if there.and_then(|f| quoted(f, *start, *end)).as_ref() != Some(lines) {
-            return Err(format!(
-                "those lines aren't the same in {item} on GitHub; push first, \
-                 or open its diff (hl diff {item}) to post there"
-            ));
+        let push_first = format!("push first, or open its diff (hl diff {item}) to post there");
+        match target {
+            Target::Line { start, end, .. }
+                if there.and_then(|f| quoted(f, *start, *end)).as_ref() != Some(lines) =>
+            {
+                return Err(format!(
+                    "those lines aren't the same in {item} on GitHub; {push_first}"
+                ));
+            }
+            Target::File { .. } if there.is_none() => {
+                return Err(format!(
+                    "{file} isn't in {item}'s diff on GitHub; {push_first}"
+                ));
+            }
+            _ => {}
         }
     }
     forge
-        .post_comment(&item, &anchor(target, &head.oid), body)
+        .post_comment(item, &anchor(target, &pr.head.oid), body)
         .map_err(said)
 }
 

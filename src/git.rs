@@ -73,6 +73,19 @@ impl RepoLoc {
 /// rewritten by `url.<base>.insteadOf` as git does, and an ssh host that
 /// isn't GitHub's is looked up with `ssh_host`, for a `Host` alias.
 fn github_repo(config: &str, ssh_host: impl Fn(&str) -> Option<String>) -> Option<RepoId> {
+    let (base, url_of) = remotes(config, ssh_host);
+    base.and_then(&url_of)
+        .or_else(|| url_of("upstream"))
+        .or_else(|| url_of("origin"))
+}
+
+/// The remote `gh repo set-default` marked as the base, if any, and the
+/// GitHub repo of each remote by name, from `git config --get-regexp
+/// ^(remote|url)\.` output (see [`github_repo`]).
+fn remotes(
+    config: &str,
+    ssh_host: impl Fn(&str) -> Option<String>,
+) -> (Option<&str>, impl Fn(&str) -> Option<RepoId>) {
     let mut urls = Vec::new();
     let mut base = None;
     let mut instead_of = Vec::new();
@@ -98,7 +111,7 @@ fn github_repo(config: &str, ssh_host: impl Fn(&str) -> Option<String>) -> Optio
             base = Some(remote);
         }
     }
-    let url_of = |remote: &str| {
+    let url_of = move |remote: &str| {
         let (_, url) = urls.iter().find(|(name, _)| *name == remote)?;
         let url = rewrite(url, &instead_of);
         parse_github_url(&url).or_else(|| {
@@ -107,9 +120,37 @@ fn github_repo(config: &str, ssh_host: impl Fn(&str) -> Option<String>) -> Optio
             parse_github_url(&format!("{real}:{path}"))
         })
     };
-    base.and_then(url_of)
-        .or_else(|| url_of("upstream"))
-        .or_else(|| url_of("origin"))
+    (base, url_of)
+}
+
+/// The upstream of `branch` in the repo holding `dir`: the GitHub repo of
+/// the remote it tracks, and the branch's name there. `None` when it
+/// tracks nothing, or a remote that isn't on GitHub.
+pub fn upstream(dir: &Path, branch: &str) -> Result<Option<(RepoId, String)>> {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .context("running git")
+    };
+    let tracked = git(&[
+        "for-each-ref",
+        "--format=%(upstream:remotename)%00%(upstream:remoteref)",
+        &format!("refs/heads/{branch}"),
+    ])?;
+    let tracked = String::from_utf8_lossy(&tracked.stdout);
+    let Some((remote, name)) = tracked.trim_end().split_once('\0') else {
+        return Ok(None);
+    };
+    let Some(name) = name.strip_prefix("refs/heads/") else {
+        return Ok(None);
+    };
+    let config = git(&["config", "--get-regexp", r"^(remote|url)\."])?;
+    let config = String::from_utf8_lossy(&config.stdout);
+    let (_, url_of) = remotes(&config, |host| ssh_hostname(host, None));
+    Ok(url_of(remote).map(|repo| (repo, name.to_owned())))
 }
 
 /// `git@github.com:o/r.git`, `ssh://git@github.com/o/r`, and

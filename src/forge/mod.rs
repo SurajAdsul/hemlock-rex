@@ -349,14 +349,9 @@ pub trait Forge: Send + Sync {
     fn diff(&self, pr: &ItemRef) -> Result<String, ForgeError>;
     /// The PR's head commit and branches, one quick call.
     fn head(&self, pr: &ItemRef) -> Result<PrHead, ForgeError>;
-    /// The open PR in `repo` from its own branch `branch`, and that PR's
-    /// head, in one call; `None` when there's none. A PR from a fork's
-    /// branch of the same name isn't one.
-    fn branch_pr(
-        &self,
-        repo: &RepoId,
-        branch: &str,
-    ) -> Result<Option<(ItemRef, PrHead)>, ForgeError>;
+    /// The open PR in `repo` from the branch `head` names, its head and
+    /// its title, in one call; `None` when there's none.
+    fn branch_pr(&self, repo: &RepoId, head: &HeadRef) -> Result<Option<OpenPr>, ForgeError>;
     /// Each blob in `ids`, in order; `None` for an id that names no blob,
     /// or whose answer didn't say. An id may be abbreviated, as in a
     /// patch's `index` line.
@@ -377,6 +372,28 @@ pub trait Forge: Send + Sync {
 pub struct PrPatch {
     pub diff: String,
     pub head: PrHead,
+}
+
+/// A branch a PR can come from: `owner:branch`, as GitHub names a PR's
+/// head, so a fork's branch of the same name is another one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadRef {
+    pub owner: String,
+    pub branch: String,
+}
+
+impl std::fmt::Display for HeadRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}:{}", self.owner, self.branch)
+    }
+}
+
+/// A branch's open PR, as a lookup found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPr {
+    pub item: ItemRef,
+    pub head: PrHead,
+    pub title: String,
 }
 
 /// Where a PR's patch ends and what it's compared with.

@@ -1,5 +1,6 @@
-//! Posting from a local diff: to the open PR of its branch, at that PR's
-//! head, and only once the comment's lines are the same in that PR's diff.
+//! Posting from a local diff: to the open PR of its branch's upstream,
+//! named in the question, at the head it had then, and only once the
+//! comment's lines are the same in that PR's diff.
 
 use super::super::layout::Mode;
 use super::super::pr::tests::{head_at, pr_patch};
@@ -7,28 +8,36 @@ use super::super::screen::DiffScreen;
 use super::super::source::tests::TempRepo;
 use super::super::source::{Source, Spec};
 use super::super::theme::Theme;
-use super::super::{answer, load};
+use super::super::{Done as DiffDone, answer, load};
 use super::tests::{PATCH, answer_post, press};
 use super::*;
 use crate::diff::comments::LineNo;
 use crate::forge::fake::Fake;
-use crate::view::app::Screen;
+use crate::view::app::{Done, Screen};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use std::path::Path;
 
-/// A repo whose origin is `o/r` on GitHub, on branch `feature`, with
-/// `app.rs` changed from `a b c` to `a B c` and not committed, as `PATCH`
-/// has it; `setup` changes it further.
+/// A repo whose origin is `o/r` on GitHub, on branch `feature`, which
+/// tracks origin's `feature`, with `app.rs` changed from `a b c` to `a B c`
+/// and not committed, as `PATCH` has it; `setup` changes it further.
 fn repo(setup: impl FnOnce(&TempRepo)) -> TempRepo {
     let repo = TempRepo::new();
     repo.git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
     repo.git(&["checkout", "-q", "-b", "feature"]);
+    tracks(&repo, "origin", "feature");
     repo.write("app.rs", "a\nb\nc\n");
     repo.commit("init");
     repo.write("app.rs", "a\nB\nc\n");
     setup(&repo);
     repo
+}
+
+/// Makes `feature` track `branch` on `remote`, as `git push -u` does.
+fn tracks(repo: &TempRepo, remote: &str, branch: &str) {
+    repo.git(&["config", "branch.feature.remote", remote]);
+    let merge = format!("refs/heads/{branch}");
+    repo.git(&["config", "branch.feature.merge", &merge]);
 }
 
 /// `repo`'s uncommitted diff, open in `mode`, its reviews kept under
@@ -45,14 +54,44 @@ fn screen(repo: &TempRepo, state: &Path, mode: Mode) -> DiffScreen {
     screen
 }
 
-/// GitHub with PR o/r#7 open from `feature` at head `abc123`, its diff
-/// `diff` there.
+/// GitHub with PR o/r#7, "Tidy app.rs", open from `o:feature` at head
+/// `abc123`, its diff `diff` there.
 fn github(diff: &str) -> Fake {
     Fake {
         patch: Some(pr_patch(diff, "abc123")),
-        branch_prs: [("feature".to_owned(), 7)].into(),
+        branch_prs: open_prs("o:feature"),
         ..Fake::default()
     }
+}
+
+/// PR #7, "Tidy app.rs", open from `head`.
+fn open_prs(head: &str) -> std::collections::HashMap<String, (u64, String)> {
+    [(head.to_owned(), (7, "Tidy app.rs".to_owned()))].into()
+}
+
+/// Answers the PR lookup among `effects` from `github`, as the viewer
+/// does: what the screen says to it.
+fn find(screen: &mut DiffScreen, github: &Fake, effects: &[Effect]) -> Vec<Effect> {
+    let (lookup, asked) = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Fetch(Job::Diff(DiffJob::FindPr { lookup, asked })) => {
+                Some((lookup.clone(), asked.clone()))
+            }
+            _ => None,
+        })
+        .expect("a PR lookup");
+    let result = super::find(github, &lookup);
+    screen.done(&Done::Diff(DiffDone::FoundPr { asked, result }))
+}
+
+/// Presses `keys`, which end in asking to post, lets `github` answer the
+/// PR lookup, and answers the question yes: what that did.
+fn confirmed(screen: &mut DiffScreen, github: &Fake, keys: &str) -> Vec<Effect> {
+    let asking = press(screen, keys);
+    let found = find(screen, github, &asking);
+    assert!(found.is_empty(), "{found:?}");
+    press(screen, "y")
 }
 
 /// The post among `effects`: where it goes, its body, and its review key
@@ -124,9 +163,16 @@ fn a_line_comment_posts_to_the_branchs_open_pr_at_its_head() {
     let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
     let mut screen = screen(&repo, state.path(), Mode::Split);
     let github = github(PATCH);
-    assert!(press(&mut screen, "jjcwhy?\x07").is_empty());
+    let asking = press(&mut screen, "jjcwhy?\x07");
     assert!(
-        shown(&screen).contains("Post this comment to the open PR of feature in o/r?"),
+        shown(&screen).contains("Finding the open PR of o:feature in o/r…"),
+        "{}",
+        shown(&screen)
+    );
+    assert!(press(&mut screen, "y").is_empty(), "y waits for the PR");
+    assert!(find(&mut screen, &github, &asking).is_empty());
+    assert!(
+        shown(&screen).contains("Post this comment to o/r#7 “Tidy app.rs”?"),
         "{}",
         shown(&screen)
     );
@@ -153,8 +199,8 @@ fn a_line_comment_posts_to_the_branchs_open_pr_at_its_head() {
     );
     assert_eq!(
         *github.asked.lock().unwrap(),
-        ["branch_pr o/r feature"],
-        "looked up by the repo's own branch"
+        ["branch_pr o/r o:feature"],
+        "looked up by the branch's upstream"
     );
     assert!(
         matches!(said.last(), Some(Effect::Say(s)) if *s == format!("Posted the comment on app.rs:2: {url}")),
@@ -172,7 +218,7 @@ fn lines_that_differ_at_the_prs_head_are_refused_and_the_comment_kept() {
         let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
         let mut screen = screen(&repo, state.path(), Mode::Split);
         let github = github(&diff);
-        let effects = press(&mut screen, "jjcwhy?\x07y");
+        let effects = confirmed(&mut screen, &github, "jjcwhy?\x07");
         let (result, said) = post(&mut screen, state.path(), &github, &effects);
         assert!(result.is_err());
         assert!(github.posted.lock().unwrap().is_empty(), "{diff}");
@@ -195,15 +241,16 @@ fn a_selection_from_a_removed_to_an_added_line_needs_both_the_same() {
     let mut screen = screen(&repo, state.path(), Mode::Split);
     let github = github(&PATCH.replace("+B", "+X"));
     let (inline, to_removed_b, select_to_added_b) = ("i", "jj", "Vj");
-    let (comment, post_and_confirm) = ("cboth", "\x07y");
-    let effects = press(
+    let (comment, ask_to_post) = ("cboth", "\x07");
+    let effects = confirmed(
         &mut screen,
+        &github,
         &[
             inline,
             to_removed_b,
             select_to_added_b,
             comment,
-            post_and_confirm,
+            ask_to_post,
         ]
         .concat(),
     );
@@ -217,12 +264,7 @@ fn a_selection_from_a_removed_to_an_added_line_needs_both_the_same() {
     assert!(result.unwrap_err().contains("aren't the same"));
     assert!(github.posted.lock().unwrap().is_empty());
 
-    let same = super::super::pr::tests::pr_patch(PATCH, "abc123");
-    let github = Fake {
-        patch: Some(same),
-        branch_prs: [("feature".to_owned(), 7)].into(),
-        ..Fake::default()
-    };
+    let github = self::github(PATCH);
     send(&github, &to, "both").unwrap();
     assert_eq!(
         github.posted.lock().unwrap()[0].1,
@@ -238,21 +280,86 @@ fn a_selection_from_a_removed_to_an_added_line_needs_both_the_same() {
 }
 
 #[test]
-fn a_branch_with_no_open_pr_says_so_and_posts_nothing() {
+fn a_branch_with_no_open_pr_says_so_and_keeps_the_box() {
     let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
     let mut screen = screen(&repo, state.path(), Mode::Split);
     let github = Fake {
         patch: Some(pr_patch(PATCH, "abc123")),
         ..Fake::default()
     };
-    let effects = press(&mut screen, "jjcwhy?\x07y");
-    let (_, said) = post(&mut screen, state.path(), &github, &effects);
+    let asking = press(&mut screen, "jjcwhy?\x07");
+    let said = find(&mut screen, &github, &asking);
     assert_eq!(
         warned(&said),
-        ["Couldn't post the comment on app.rs:2: feature has no open PR in o/r"]
+        ["Not posted: o:feature has no open PR in o/r"]
+    );
+    let shown = shown(&screen);
+    assert!(
+        shown.contains("why?") && !shown.contains("Post this comment"),
+        "{shown}"
     );
     assert!(github.posted.lock().unwrap().is_empty());
     assert_eq!(*github.calls.lock().unwrap(), ["branch_pr"]);
+}
+
+#[test]
+fn a_fork_branch_finds_its_pr_by_the_owner_and_name_it_tracks() {
+    let repo = repo(|repo| {
+        repo.git(&["remote", "set-url", "origin", "https://github.com/me/r.git"]);
+        repo.git(&["remote", "add", "upstream", "https://github.com/o/r.git"]);
+        tracks(repo, "origin", "topic");
+    });
+    let state = tempfile::tempdir().unwrap();
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let github = Fake {
+        branch_prs: open_prs("me:topic"),
+        ..github(PATCH)
+    };
+    let effects = confirmed(&mut screen, &github, "jjcwhy?\x07");
+    post(&mut screen, state.path(), &github, &effects)
+        .0
+        .unwrap();
+    assert_eq!(*github.asked.lock().unwrap(), ["branch_pr o/r me:topic"]);
+    assert_eq!(github.posted.lock().unwrap()[0].0.to_string(), "o/r#7");
+}
+
+#[test]
+fn a_file_note_on_a_file_outside_the_prs_diff_isnt_posted() {
+    let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let github = github(&PATCH.replace("app.rs", "other.rs"));
+    let effects = confirmed(&mut screen, &github, "Fnote\x07");
+    let (result, _) = post(&mut screen, state.path(), &github, &effects);
+    assert_eq!(
+        result.unwrap_err(),
+        "app.rs isn't in o/r#7's diff on GitHub; push first, or open its diff (hl diff o/r#7) to post there"
+    );
+    assert!(github.posted.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_commit_diff_has_no_pr_to_post_to() {
+    let repo = repo(|repo| repo.commit("B"));
+    let state = tempfile::tempdir().unwrap();
+    let spec = Spec {
+        source: Source::Revision("HEAD".into()),
+        paths: Vec::new(),
+    };
+    let loaded = load(&spec, &repo.path()).unwrap();
+    let (mut screen, effects) = DiffScreen::new(
+        spec,
+        repo.path(),
+        state.path().into(),
+        Mode::Split,
+        Theme::default(),
+    );
+    screen.done(&answer(&effects, Ok(loaded)));
+    let effects = press(&mut screen, "jjcwhy?\x07");
+    assert!(
+        matches!(effects.as_slice(), [Effect::Say(s)]
+            if s.starts_with("A commit's or a range's comments can't be posted")),
+        "{effects:?}"
+    );
 }
 
 #[test]
@@ -260,26 +367,26 @@ fn a_pr_that_moves_while_its_lines_are_checked_isnt_posted_to() {
     let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
     let mut screen = screen(&repo, state.path(), Mode::Split);
     let github = github(PATCH);
+    let effects = confirmed(&mut screen, &github, "jjcwhy?\x07");
     github.heads.lock().unwrap().push_back(head_at("def456"));
-    let effects = press(&mut screen, "jjcwhy?\x07y");
     let (_, said) = post(&mut screen, state.path(), &github, &effects);
     assert_eq!(
         warned(&said),
         [
-            "Couldn't post the comment on app.rs:2: o/r#7 got new commits while it was checked; post again"
+            "Couldn't post the comment on app.rs:2: o/r#7 got new commits since HemLock found it; post again"
         ]
     );
     assert!(github.posted.lock().unwrap().is_empty());
 }
 
 #[test]
-fn notes_post_at_the_prs_head_without_reading_its_diff() {
+fn notes_post_at_the_head_the_question_named() {
     let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
     let mut screen = screen(&repo, state.path(), Mode::Split);
     let github = github(PATCH);
-    let file = press(&mut screen, "Fnote\x07y");
+    let file = confirmed(&mut screen, &github, "Fnote\x07");
     post(&mut screen, state.path(), &github, &file).0.unwrap();
-    let change = press(&mut screen, "Mall good\x07y");
+    let change = confirmed(&mut screen, &github, "Mall good\x07");
     post(&mut screen, state.path(), &github, &change).0.unwrap();
     let posted: Vec<Anchor> = github
         .posted
@@ -298,7 +405,11 @@ fn notes_post_at_the_prs_head_without_reading_its_diff() {
             Anchor::Pr
         ]
     );
-    assert_eq!(*github.calls.lock().unwrap(), ["branch_pr", "branch_pr"]);
+    assert_eq!(
+        *github.calls.lock().unwrap(),
+        ["branch_pr", "diff", "head", "branch_pr"],
+        "a file note checks its file is in the PR's diff; a note on the change needs nothing"
+    );
 }
 
 /// Pressing ctrl+g on a comment on app.rs:2 of `repo`'s diff: what was
@@ -315,7 +426,7 @@ fn refused(repo: &TempRepo) -> (Vec<String>, bool, bool) {
 }
 
 #[test]
-fn a_detached_head_or_a_repo_off_github_has_no_pr_to_post_to() {
+fn a_detached_head_a_branch_tracking_nothing_or_a_repo_off_github_has_no_pr_to_post_to() {
     let detached = repo(|repo| repo.git(&["checkout", "-q", "--detach"]));
     assert_eq!(
         refused(&detached),
@@ -328,6 +439,14 @@ fn a_detached_head_or_a_repo_off_github_has_no_pr_to_post_to() {
             false,
             true
         )
+    );
+    let untracked = repo(|repo| repo.git(&["config", "--unset", "branch.feature.remote"]));
+    assert_eq!(
+        refused(&untracked).0,
+        [
+            "Not posted: feature has no upstream branch on GitHub, so HemLock can't tell \
+          which PR is its; git push -u sets one"
+        ]
     );
     let off_github =
         repo(|repo| repo.git(&["remote", "set-url", "origin", "https://example.com/o/r.git"]));

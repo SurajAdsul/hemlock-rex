@@ -192,6 +192,13 @@ pub enum Job {
         to: post::PostTo,
         body: String,
     },
+    /// Look up the open PR `lookup` names, for the question before posting
+    /// a local diff's comment; only the screen holding `asked` takes the
+    /// answer.
+    FindPr {
+        lookup: post::Lookup,
+        asked: LoadRef,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,6 +227,11 @@ pub enum Done {
         key: String,
         id: CommentId,
         result: Result<String, String>,
+    },
+    /// The open PR a [`Job::FindPr`] found, if any.
+    FoundPr {
+        asked: LoadRef,
+        result: Result<Option<crate::forge::OpenPr>, String>,
     },
     /// Where comments `ids` of the review `key`, sent as `text` (one
     /// comment, or `what`), went: the viewer has recorded a delivery as
@@ -312,6 +324,21 @@ pub fn start(
                     crashed(Done::Posted {
                         key,
                         id,
+                        result: Err(crash),
+                    });
+                },
+            );
+        }
+        Job::FindPr { lookup, asked } => {
+            let (crashed, failed) = (send.clone(), asked.clone());
+            panics::spawn(
+                move || {
+                    let result = post::find(forge.as_ref(), &lookup);
+                    send(Done::FoundPr { asked, result });
+                },
+                move |crash| {
+                    crashed(Done::FoundPr {
+                        asked: failed,
                         result: Err(crash),
                     });
                 },
