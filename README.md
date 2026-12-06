@@ -88,6 +88,13 @@ hl pr https://github.com/cli/cli/pull/42
 
 HemLock reads GitHub through `gh`. If `gh` is missing or logged out, the list says so and shows the command that fixes it.
 
+`gh`'s login is shared with every other tool you run, and GitHub gives it 5,000 GraphQL points and 5,000 REST requests an hour, so HemLock spends little of them:
+
+- The PR or issue under the cursor is read ahead so Enter paints it at once, but a copy under 5 minutes old isn't read again. Opening a page always loads it fresh.
+- Once all your HemLock panes together have spent 1,000 GraphQL points in a clock hour, HemLock stops reading pages and diffs ahead and refreshes checks every 2 minutes until the hour ends, and the status line says so. What you ask for (opening a page, `R`, opening a check, posting, merging, re-running, the diff) always runs.
+- When a reply from GitHub shows fewer than 200 points or requests left, the status line warns. This costs no extra requests.
+- When GitHub's rate limit refuses, HemLock waits as long as GitHub asks, an hour at most, and only for the limit that refused: a spent REST limit doesn't stop GraphQL, or the other way round.
+
 ### Where ⇧⌘G opens
 
 `[pulls] open` in `config.toml` decides where ⇧⌘G opens `hl pr`:
@@ -177,7 +184,7 @@ A PR opens in five tabs: **Summary**, **Timeline**, **Comments**, **Checks**, an
 | R | Reload |
 | q, Esc | Go back to the list, or quit |
 
-**Checks** lists each workflow's checks under its name, failing ones first, with a tally on top. Enter opens a check as GitHub's checks page does: its steps, with the failed step open to its own part of the log, scrolled to its last error. While a check runs, the tab refreshes every 10 seconds, less often (up to every 2 minutes) while nothing changes. It stops after 15 minutes when the only checks left are queued or waiting, or after 2 hours, and pauses when GitHub's rate limit says so; `R` checks again. GitHub has a job's log only once the job finishes. A check from another service (a commit status or another app's check) has no log here, and `o` opens its page.
+**Checks** lists each workflow's checks under its name, failing ones first, with a tally on top. Enter opens a check as GitHub's checks page does: its steps, with the failed step open to its own part of the log, scrolled to its last error. While a check runs, the tab refreshes every 10 seconds, less often (up to every 2 minutes) while nothing changes. While a check is open, its steps refresh that way and the list of checks every 2 minutes. It stops after 15 minutes when the only checks left are queued or waiting, or after 2 hours, and pauses when GitHub's rate limit says so; `R` checks again. GitHub has a job's log only once the job finishes. A check from another service (a commit status or another app's check) has no log here, and `o` opens its page.
 
 | Key in an open check | Action |
 |---|---|
@@ -530,6 +537,7 @@ Doctor checks the managed block in `init.lua`, the `hemlock` binary it runs, the
 | `~/.local/state/hemlock/agent-cli` | The agent CLI that `hl agents` chose |
 | `~/.local/state/hemlock/agent-routes.json` | The pane that each place last sent to. Entries unused for 30 days are dropped. |
 | `~/.cache/hemlock/pulls/` | The last PR and issue listings, and the 300 PR and issue pages opened or read ahead last, shown while fresh ones load. Only you can read the folder. Safe to delete. |
+| `~/.cache/hemlock/spend/` | How many GitHub GraphQL points all your HemLock panes spent this clock hour, one byte per point. Safe to delete. |
 | `~/.cache/hemlock/diff/` | PR patches at their head commits and file contents by blob id, so a PR diff you've opened before paints at once. 64 MiB of patches and 256 MiB of contents at most; the least recently used go first. Only you can read the folder. Safe to delete. |
 | `/tmp/hemlock-<uid>/<block>.sock` | A running viewer's control socket |
 
