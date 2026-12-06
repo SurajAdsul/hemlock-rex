@@ -422,7 +422,13 @@ fn at_head(
             .patch(item)
             .is_some_and(|k| usable(&k.patch) && k.pairing == Pairing::Confirmed)
     });
-    kept(item, cache, Some(&head.oid)).filter(|kept| usable(&kept.raw))
+    // An unconfirmed patch is checked by a head read after it only while
+    // its prefetch runs: that prefetch read the head before its diff, so
+    // the two reads bracket it. One left by a viewer that closed first has
+    // no such read before it, so only a confirmed one is used then.
+    let running = prefetching().contains(&prefetch_key(item));
+    kept(item, cache, Some(&head.oid))
+        .filter(|kept| usable(&kept.raw) && (running || kept.pairing == Pairing::Confirmed))
 }
 
 /// Sends `fetched` with its files' contents, unless the viewer has gone,
@@ -1119,6 +1125,35 @@ pub mod tests {
                 Stage::Failed(err) => format!("error: {err}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_patch_closed_before_its_head_was_confirmed_is_fetched_again_from_another_head() {
+        let home = tempfile::tempdir().unwrap();
+        let mut pushed = github("new");
+        pushed.patch = Some(pr_patch(&PATCH.replace("+fresh", "+newer"), "new"));
+        pushed.heads.lock().unwrap().extend([head_at("old")]);
+        let open = Cell::new(true);
+        load(
+            &item(),
+            &pushed,
+            &Cache::new(home.path()),
+            &Reuse::Fresh,
+            &mut |_| open.set(false),
+            &|| open.get(),
+        );
+        // Forced back to the old head, opened from a page that knew another:
+        // the unconfirmed pair kept at GitHub's head is read again, never
+        // taken as current on the head check alone.
+        let back = github("old");
+        let sent = stages(&back, home.path(), Reuse::Cached(Some("other".into())));
+        let shown = shown(&sent);
+        assert!(calls(&back).contains(&"diff"), "{shown:?}");
+        let at = shown
+            .iter()
+            .position(|s| s == "current")
+            .expect("ends current");
+        assert!(shown[at - 1].starts_with("old fresh"), "{shown:?}");
     }
 
     #[test]

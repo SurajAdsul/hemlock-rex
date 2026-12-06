@@ -112,8 +112,9 @@ mod tests {
     /// `std::thread::spawn` but [`spawn`] and a thread its starter joins.
     #[test]
     fn every_thread_starts_through_spawn() {
-        // Joined where they're started, so their panic reaches the joiner.
-        let joined = ["src/diff/blobs.rs"];
+        // Joined where they're started, so their panic reaches the joiner:
+        // a file and how many raw starts it may have.
+        let joined = [("src/diff/blobs.rs", 1)];
         let mut raw = Vec::new();
         let mut dirs = vec![std::path::PathBuf::from("src")];
         while let Some(dir) = dirs.pop() {
@@ -129,8 +130,28 @@ mod tests {
                 let end = tests.iter().filter_map(|t| text.find(t)).min();
                 let code = &text[..end.unwrap_or(text.len())];
                 let name = path.to_string_lossy().into_owned();
-                let allowed = name == "src/panics.rs" || joined.contains(&name.as_str());
-                if code.contains("thread::spawn(") && !allowed {
+                // Every way to start an unscoped thread, spaces dropped so
+                // a call split across lines still counts.
+                let flat: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+                let starts = ["thread::spawn(", "thread::spawn::<", "thread::Builder"]
+                    .iter()
+                    .map(|start| flat.matches(start).count())
+                    .sum::<usize>()
+                    + usize::from(flat.contains("usestd::thread::spawn;"))
+                    + flat
+                        .split("usestd::thread::{")
+                        .skip(1)
+                        .filter(|rest| {
+                            let group = rest.split('}').next().unwrap_or("");
+                            group.split(',').any(|name| name == "spawn")
+                        })
+                        .count();
+                let allowed = match joined.iter().find(|(file, _)| *file == name) {
+                    Some((_, count)) => *count,
+                    None if name == "src/panics.rs" => usize::MAX,
+                    None => 0,
+                };
+                if starts > allowed {
                     raw.push(name);
                 }
             }

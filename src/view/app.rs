@@ -393,6 +393,10 @@ struct App {
     /// comment id, so one isn't posted again even when its review's file
     /// couldn't record it.
     posted: HashMap<(String, u64), String>,
+    /// Posts given up on that may still answer, by review key and comment
+    /// id. Answers carry no attempt, so while one is out a failure is
+    /// taken as its answer and leaves a later attempt's guard standing.
+    abandoned: HashMap<(String, u64), usize>,
 }
 
 /// A diff comment on its way to the forge.
@@ -546,6 +550,7 @@ impl App {
             ahead: ReadAhead::default(),
             patches: PatchPrefetch::default(),
             posting: HashMap::new(),
+            abandoned: HashMap::new(),
             posted: HashMap::new(),
         }
     }
@@ -891,9 +896,24 @@ impl App {
                 Vec::new()
             }
             Done::Diff(crate::diff::Done::Posted { key, id, result }) => {
-                self.posting.remove(&(key.clone(), *id));
+                let at = (key.clone(), *id);
+                let late = match self.abandoned.get_mut(&at) {
+                    Some(n) => {
+                        *n -= 1;
+                        if *n == 0 {
+                            self.abandoned.remove(&at);
+                        }
+                        true
+                    }
+                    None => false,
+                };
+                // A failure that may be a given-up post's late answer
+                // leaves the guard of an attempt still out in place.
+                if result.is_ok() || !late {
+                    self.posting.remove(&at);
+                }
                 if let Ok(url) = result {
-                    self.posted.insert((key.clone(), *id), url.clone());
+                    self.posted.insert(at, url.clone());
                 }
                 crate::diff::post::record(&self.env.dirs.state, key, *id, result)
             }
@@ -1003,10 +1023,11 @@ impl App {
             self.prefetch_next();
         }
         let mut hung = Vec::new();
-        self.posting.retain(|_, posting| {
+        self.posting.retain(|at, posting| {
             let given_up = past(posting.since, POST_GIVE_UP);
             if given_up {
                 hung.push(posting.item.clone());
+                *self.abandoned.entry(at.clone()).or_default() += 1;
             }
             !given_up
         });
@@ -2307,6 +2328,24 @@ mod tests {
         assert!(!posts_reach_soon(&fake, 2), "never posted again by itself");
         press(&mut app, 'p');
         assert!(posts_reach(&fake, 2), "p posts it again");
+        // The given-up post fails late. It can't be told from the second
+        // attempt's answer, so that attempt's guard stays: p doesn't post a
+        // third copy while the second may be on its way.
+        let (key, id) = app
+            .posting
+            .keys()
+            .next()
+            .cloned()
+            .expect("the second is out");
+        let late = Done::Diff(crate::diff::Done::Posted {
+            key,
+            id,
+            result: Err("timed out".into()),
+        });
+        let effects = app.handle(Msg::Done(Box::new(late)));
+        assert!(app.run_effects(effects).unwrap());
+        press(&mut app, 'p');
+        assert!(!posts_reach_soon(&fake, 3), "no third copy");
         drop(gh);
         pump(&mut app, &rx, 2);
     }
