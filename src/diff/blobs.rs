@@ -80,10 +80,40 @@ pub struct PrContents {
 
 /// The contents of every file in a PR's `patch`, in its order, by the blob
 /// ids in its `index` lines, so they're the blobs GitHub diffed: the ones
-/// in `kept` from disk, the rest from the forge in one batch. An id is
-/// abbreviated, so a kept blob it names is used only if it holds every
-/// line the patch shows of it; another blob sharing the prefix doesn't.
+/// in `kept` from disk, the rest from the forge in one batch.
 pub fn load_pr(patch: &Patch, repo: &RepoId, forge: &dyn Forge, kept: &Blobs) -> PrContents {
+    let (mut found, missing) = from_disk(patch, kept);
+    let (fetched, failed) = if missing.is_empty() {
+        (Vec::new(), None)
+    } else {
+        match forge.blobs(repo, &missing, MAX_BLOB_BYTES) {
+            Ok(fetched) => (fetched, None),
+            Err(err) => (Vec::new(), Some(err.to_string())),
+        }
+    };
+    for (id, blob) in missing.iter().zip(&fetched) {
+        if let Some(text) = blob.as_ref().and_then(|b| b.text.as_deref()) {
+            found.insert(id, lines(text.as_bytes()));
+        }
+    }
+    PrContents {
+        contents: assemble(patch, &found),
+        fetched: fetched.into_iter().flatten().collect(),
+        failed,
+    }
+}
+
+/// Like [`load_pr`] with no call: the contents when every blob is kept.
+pub fn kept_pr(patch: &Patch, kept: &Blobs) -> Option<Vec<Contents>> {
+    let (found, missing) = from_disk(patch, kept);
+    missing.is_empty().then(|| assemble(patch, &found))
+}
+
+/// The lines of each blob `patch` names that `kept` holds, by id, and the
+/// ids it doesn't. An id is abbreviated, so a kept blob it names is used
+/// only if it holds every line the patch shows of it; another blob sharing
+/// the prefix doesn't.
+fn from_disk<'p>(patch: &'p Patch, kept: &Blobs) -> (HashMap<&'p str, Vec<String>>, Vec<&'p str>) {
     let text = |f: &&FileDiff| matches!(f.body, Body::Text(_));
     let mut ids: Vec<&str> = patch
         .diff
@@ -95,7 +125,7 @@ pub fn load_pr(patch: &Patch, repo: &RepoId, forge: &dyn Forge, kept: &Blobs) ->
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    let mut found: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut found = HashMap::new();
     let mut missing = Vec::new();
     for id in ids {
         // A kept blob that can't be shown has no lines to check it by.
@@ -110,21 +140,13 @@ pub fn load_pr(patch: &Patch, repo: &RepoId, forge: &dyn Forge, kept: &Blobs) ->
             _ => missing.push(id),
         }
     }
-    let (fetched, failed) = if missing.is_empty() {
-        (Vec::new(), None)
-    } else {
-        match forge.blobs(repo, &missing, MAX_BLOB_BYTES) {
-            Ok(fetched) => (fetched, None),
-            Err(err) => (Vec::new(), Some(err.to_string())),
-        }
-    };
-    for (id, blob) in missing.iter().zip(&fetched) {
-        if let Some(text) = blob.as_ref().and_then(|b| b.text.as_deref()) {
-            found.insert(id, lines(text.as_bytes()));
-        }
-    }
+    (found, missing)
+}
+
+/// Each file's contents from the blob lines `found`.
+fn assemble(patch: &Patch, found: &HashMap<&str, Vec<String>>) -> Vec<Contents> {
     let blob = |id: &Option<String>| found.get(id.as_deref()?).cloned();
-    let contents = patch
+    patch
         .diff
         .files
         .iter()
@@ -135,12 +157,7 @@ pub fn load_pr(patch: &Patch, repo: &RepoId, forge: &dyn Forge, kept: &Blobs) ->
             },
             _ => Contents::default(),
         })
-        .collect();
-    PrContents {
-        contents,
-        fetched: fetched.into_iter().flatten().collect(),
-        failed,
-    }
+        .collect()
 }
 
 /// Whether `lines` hold every line the patch shows of blob `id`, at its

@@ -3,10 +3,11 @@
 //! kept blobs from disk and the rest from GitHub.
 //!
 //! GitHub's diff names no commit. A patch is paired with a head read
-//! before the diff was asked for, and kept only once a head read after it
-//! agrees, so a push landing in between can't leave an old diff kept under
-//! the new head. A kept patch paints first, and GitHub's head, read
-//! meanwhile, decides whether its blobs load or the PR's new patch does.
+//! before the diff was asked for, so a commit landing in between leaves a
+//! diff newer than its head, never older. A head read after the diff
+//! catches that and reads the diff again; a kept patch is never trusted
+//! without one either: it paints first, and GitHub's head, read meanwhile,
+//! decides whether its blobs load or the PR's new patch does.
 
 use super::Loaded;
 use super::blobs;
@@ -109,14 +110,26 @@ pub fn load(
             if !emit(Ok(kept.stage(None))) {
                 return;
             }
+            // Blobs all on disk cost no call, so they show before the check
+            // is back; any GitHub would have to send wait for it.
+            let on_disk = blobs::kept_pr(&kept.patch, &cache.blobs(&item.repo));
+            let shown = on_disk.is_some();
+            if let Some(contents) = on_disk
+                && !emit(Ok(kept.stage(Some(contents))))
+            {
+                return;
+            }
+            let shown = |emit: &mut dyn FnMut(Result<Loaded, String>) -> bool| {
+                shown || contents(item, &kept, forge, cache, emit, wanted)
+            };
             match check.join().expect("a head check doesn't panic") {
                 Ok(head) if head == kept.raw.head => {
-                    contents(item, &kept, forge, cache, &mut emit, wanted);
+                    shown(&mut emit);
                     return;
                 }
                 Ok(head) => before = Some(head),
                 Err(err) => {
-                    if contents(item, &kept, forge, cache, &mut emit, wanted) {
+                    if shown(&mut emit) {
                         emit(Err(unchecked(err)));
                     }
                     return;
@@ -150,16 +163,17 @@ pub fn load(
                 }
             };
             let after = s.spawn(|| forge.head(item));
-            if !emit(Ok(fetched.stage(None)))
-                || !contents(item, &fetched, forge, cache, &mut emit, wanted)
-            {
+            let listening = emit(Ok(fetched.stage(None)));
+            // Kept now, so a diff closed at once still opens warm. Its head
+            // was read before the diff, so if a commit landed in between,
+            // GitHub's head differs from the kept one at every later check:
+            // the read below replaces it now, and each open checks it.
+            let _ = cache.store_patch(item, &fetched.raw);
+            if !listening || !contents(item, &fetched, forge, cache, &mut emit, wanted) {
                 return;
             }
             match after.join().expect("a head check doesn't panic") {
-                Ok(head) if head == fetched.raw.head => {
-                    let _ = cache.store_patch(item, &fetched.raw);
-                    return;
-                }
+                Ok(head) if head == fetched.raw.head => return,
                 Ok(head) => before = Some(head),
                 Err(err) => {
                     emit(Err(unchecked(err)));
@@ -418,20 +432,42 @@ pub mod tests {
     #[test]
     fn a_kept_patch_at_an_old_head_gives_way_to_the_new_head_before_its_blobs_load() {
         let home = tempfile::tempdir().unwrap();
-        stages(&github("old"), home.path(), Reuse::Cached(None));
+        // The old head's patch is kept, its blobs aren't.
+        let cache = Cache::new(home.path());
+        cache.store_patch(&item(), &pr_patch(PATCH, "old")).unwrap();
         let moved = github("new");
         let sent = stages(&moved, home.path(), Reuse::Cached(None));
         assert_eq!(
             summary(&sent),
             ["pr o/r#7 old", "pr o/r#7 new", "pr o/r#7 new with contents"]
         );
+        let mut calls = calls(&moved);
+        calls[2..].sort_unstable();
         assert_eq!(
-            calls(&moved),
-            ["head", "diff", "head"],
-            "the check's head pairs the new diff; its blobs came from disk"
+            calls,
+            ["head", "diff", "blobs", "head"],
+            "the check's head pairs the new diff; only its blobs are fetched"
         );
         let next = stages(&Fake::default(), home.path(), Reuse::Cached(None));
         assert_eq!(summary(&next)[0], "pr o/r#7 new", "the new head is kept");
+    }
+
+    #[test]
+    fn kept_blobs_show_before_the_head_check_and_the_new_head_follows() {
+        let home = tempfile::tempdir().unwrap();
+        stages(&github("old"), home.path(), Reuse::Cached(None));
+        let moved = github("new");
+        let sent = stages(&moved, home.path(), Reuse::Cached(None));
+        assert_eq!(
+            summary(&sent),
+            [
+                "pr o/r#7 old",
+                "pr o/r#7 old with contents",
+                "pr o/r#7 new",
+                "pr o/r#7 new with contents",
+            ]
+        );
+        assert_eq!(calls(&moved), ["head", "diff", "head"], "no blob asked for");
     }
 
     #[test]
@@ -660,9 +696,27 @@ pub mod tests {
             summary(&sent),
             [
                 "pr o/r#7 old",
+                "pr o/r#7 old with contents",
                 "error: o/r#7 has new commits, but they couldn't be loaded \
                  (the fake forge has no patch); r tries again",
             ]
         );
+    }
+
+    #[test]
+    fn a_diff_closed_as_soon_as_it_paints_still_opens_warm() {
+        let home = tempfile::tempdir().unwrap();
+        let open = Cell::new(true);
+        load(
+            &item(),
+            &github("abc"),
+            &Cache::new(home.path()),
+            &Reuse::Fresh,
+            &mut |_| open.set(false),
+            &|| open.get(),
+        );
+        let offline = Fake::default();
+        let sent = stages(&offline, home.path(), Reuse::Cached(None));
+        assert_eq!(summary(&sent)[0], "pr o/r#7 abc", "painted with no call");
     }
 }
