@@ -8,8 +8,8 @@
 use super::control::{self, Incoming, Request};
 use super::line;
 use crate::forge::{
-    Action, CheckGroup, Depth, Detail, Forge, ForgeError, ItemRef, ItemState, Kind, Listing, Scope,
-    Thread,
+    Action, CheckGroup, Depth, Detail, DetailKind, Forge, ForgeError, ItemRef, ItemState, Kind,
+    Listing, PrHead, Scope, Thread,
 };
 use crate::paths::Dirs;
 use crate::pulls::cache::{self, Epoch, Part, PartData, Saved};
@@ -25,7 +25,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Stylize};
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -351,6 +351,9 @@ enum Msg {
         epoch: Epoch,
         done: Box<Done>,
     },
+    /// The patch prefetch that started at this instant has finished, done
+    /// or not.
+    Prefetched(Instant),
     Control(Incoming),
 }
 
@@ -377,6 +380,7 @@ struct App {
     /// Asking for one again in the same epoch joins the fetch.
     fetching: HashMap<(ItemRef, Part), Epoch>,
     ahead: ReadAhead,
+    patches: PatchPrefetch,
 }
 
 /// Read-ahead runs one item at a time, so resting on row after row costs
@@ -387,6 +391,25 @@ struct ReadAhead {
     running: Option<(ItemRef, Instant)>,
     next: Option<(ItemRef, Kind)>,
 }
+
+/// A PR's patch is fetched ahead once its page's `Detail` is, so its Code
+/// tab paints with no network. One runs at a time, so reading pages ahead
+/// row after row costs one at once, and the latest asked waits for it,
+/// replacing any earlier one waiting. None runs twice for an item at one
+/// head in a run, whether it kept the patch or failed: a failure says
+/// nothing, and the diff fetches its patch itself when opened.
+#[derive(Default)]
+struct PatchPrefetch {
+    /// When the running one started.
+    running: Option<Instant>,
+    next: Option<(ItemRef, PrHead)>,
+    /// Each item and head oid started this run.
+    started: HashSet<(ItemRef, String)>,
+}
+
+/// A prefetch running this long no longer holds up the next, as with
+/// `READ_AHEAD_GIVE_UP`. A 252-file PR's patch takes about 2 s to come.
+const PREFETCH_GIVE_UP: Duration = Duration::from_secs(30);
 
 /// gh has no timeout of its own, so a call can hang on a stalled network.
 /// A read-ahead running this long no longer holds up the next one; a
@@ -487,6 +510,7 @@ impl App {
             env,
             fetching: HashMap::new(),
             ahead: ReadAhead::default(),
+            patches: PatchPrefetch::default(),
         }
     }
 
@@ -585,6 +609,13 @@ impl App {
                     Vec::new()
                 }
             }
+            Msg::Prefetched(started) => {
+                if self.patches.running == Some(started) {
+                    self.patches.running = None;
+                }
+                self.prefetch_next();
+                Vec::new()
+            }
             Msg::Control(Incoming { request, reply }) => {
                 let answer = match request {
                     Request::Open(args) => (self.env.open)(&args).map_err(|err| format!("{err:#}")),
@@ -682,7 +713,6 @@ impl App {
                     item: item.clone(),
                     saved,
                 };
-                self.landed(&done);
                 effects.extend(self.deliver(&done));
             }
             self.fetch_page(job, item, part);
@@ -781,23 +811,16 @@ impl App {
     /// Keeps the app's own books on a finished job, before any screen sees
     /// it.
     fn landed(&mut self, done: &Done) {
-        match done {
-            Done::Acted {
-                item,
-                result: Ok(()),
-                ..
-            } => {
-                // The item changed: no copy of it is current, and what a
-                // fetch already running brings is stale.
-                self.pages.forget(item);
-                self.read_ahead_next();
-            }
-            Done::Saved { saved, .. } => {
-                if let PartData::Detail(detail) = &saved.data {
-                    self.detail_known(detail);
-                }
-            }
-            _ => {}
+        if let Done::Acted {
+            item,
+            result: Ok(()),
+            ..
+        } = done
+        {
+            // The item changed: no copy of it is current, and what a fetch
+            // already running brings is stale.
+            self.pages.forget(item);
+            self.read_ahead_next();
         }
     }
 
@@ -815,7 +838,7 @@ impl App {
         let current = self.pages.epoch(item) == epoch;
         if current && let Some(data) = data {
             if let PartData::Detail(detail) = &data {
-                self.detail_known(detail);
+                self.prefetch_patch(item, detail);
             }
             self.pages.remember(item, jiff::Timestamp::now(), data);
         }
@@ -823,11 +846,66 @@ impl App {
         current
     }
 
-    /// Every PR or issue page's `Detail` passes here as it lands, saved or
-    /// fresh, opened or read ahead, so this is where its head commit
-    /// (`PrDetail::head_oid`) is first known. A prefetch keyed by the head,
-    /// such as the PR's patch for its diff, starts here.
-    fn detail_known(&mut self, _detail: &Detail) {}
+    /// Fetches the patch of `item`, a PR whose page's `Detail` was just
+    /// fetched, opened or read ahead, at the head it names, unless that's
+    /// been done this run. Only a fetched `Detail`: a saved copy's head may
+    /// be a commit or more behind, which costs a second diff to put right,
+    /// and showing a saved copy always fetches the page, which then comes
+    /// here.
+    fn prefetch_patch(&mut self, item: &ItemRef, detail: &Detail) {
+        let DetailKind::Pr(pr) = &detail.kind else {
+            return;
+        };
+        if self
+            .patches
+            .started
+            .contains(&(item.clone(), pr.head_oid.clone()))
+        {
+            return;
+        }
+        let head = PrHead {
+            oid: pr.head_oid.clone(),
+            branch: pr.head.clone(),
+            base: pr.base.clone(),
+        };
+        self.patches.next = Some((item.clone(), head));
+        self.prefetch_next();
+    }
+
+    /// Starts the waiting patch prefetch, unless one runs. It writes only
+    /// to the diff cache, where a patch is kept with its head and found by
+    /// the head a caller knows, never to the page cache, so it can't undo
+    /// an action or `R` the way a page fetch from an earlier epoch could.
+    fn prefetch_next(&mut self) {
+        let busy = self
+            .patches
+            .running
+            .is_some_and(|since| since.elapsed() < PREFETCH_GIVE_UP);
+        if busy {
+            return;
+        }
+        let Some((item, head)) = self.patches.next.take() else {
+            return;
+        };
+        self.patches
+            .started
+            .insert((item.clone(), head.oid.clone()));
+        let started = Instant::now();
+        self.patches.running = Some(started);
+        let forge = self.env.forge.clone();
+        let cache_dir = self.env.dirs.cache.clone();
+        let tx = self.tx.clone();
+        let run = move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::diff::pr::prefetch_pr_patch(&item, head, forge.as_ref(), &cache_dir)
+            }));
+            let _ = tx.send(Msg::Prefetched(started));
+        };
+        std::thread::Builder::new()
+            .name(JOB_THREAD.to_owned())
+            .spawn(run)
+            .expect("starting a job's thread");
+    }
 
     /// Fetches `item`'s page parts into the cache, unless the copy in
     /// memory is fresh. While another item is read ahead, `item` waits
@@ -1081,19 +1159,32 @@ mod tests {
         assert!(app.run_effects(all).unwrap());
     }
 
-    /// Hands the app the next `count` finished jobs, as the loop does.
+    /// Hands the app the next `count` finished jobs, as the loop does,
+    /// and any patch prefetch that finishes meanwhile, which isn't counted.
     fn pump(app: &mut App, rx: &Receiver<Msg>, count: usize) {
-        for _ in 0..count {
+        let mut handed = 0;
+        while handed < count {
             let msg = rx
                 .recv_timeout(Duration::from_secs(5))
                 .expect("a job finished");
+            handed += usize::from(!matches!(msg, Msg::Prefetched(_)));
             let effects = app.handle(msg);
             assert!(app.run_effects(effects).unwrap());
         }
     }
 
-    fn nothing_more(rx: &Receiver<Msg>) -> bool {
-        rx.recv_timeout(Duration::from_millis(200)).is_err()
+    /// No job but a patch prefetch finishes for a while; those that do
+    /// are handed to the app.
+    fn nothing_more(app: &mut App, rx: &Receiver<Msg>) -> bool {
+        let until = Instant::now() + Duration::from_millis(200);
+        while let Ok(msg) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            if !matches!(msg, Msg::Prefetched(_)) {
+                return false;
+            }
+            let effects = app.handle(msg);
+            assert!(app.run_effects(effects).unwrap());
+        }
+        true
     }
 
     fn shown(app: &App) -> String {
@@ -1200,7 +1291,7 @@ mod tests {
         assert_eq!(asked(&fake), ["checks #7", "detail #7", "threads #7"]);
 
         app.run_effects(read_ahead(7)).unwrap();
-        assert!(nothing_more(&rx), "a fresh copy isn't read again");
+        assert!(nothing_more(&mut app, &rx), "a fresh copy isn't read again");
 
         open(&mut app, 7);
         let first = shown(&app);
@@ -1224,7 +1315,7 @@ mod tests {
             .unwrap();
         }
         pump(&mut app, &rx, 6);
-        assert!(nothing_more(&rx));
+        assert!(nothing_more(&mut app, &rx));
         let order: Vec<String> = fake.asked.lock().unwrap().clone();
         let numbers: Vec<&str> = order.iter().map(|a| &a[a.len() - 2..]).collect();
         assert_eq!(
@@ -1249,7 +1340,7 @@ mod tests {
         .unwrap();
         open(&mut app, 7);
         pump(&mut app, &rx, 3);
-        assert!(nothing_more(&rx), "no second fetch");
+        assert!(nothing_more(&mut app, &rx), "no second fetch");
         assert_eq!(asked(&fake).len(), 3);
         let page = shown(&app);
         assert!(page.contains("Mention existing branch") && !page.contains("Loading"));
@@ -1386,7 +1477,7 @@ mod tests {
         );
         open(&mut app, 7);
         assert!(
-            nothing_more(&rx),
+            nothing_more(&mut app, &rx),
             "opening it again joins the fetch under way"
         );
         assert_eq!(asked(&fake).len(), 6);
@@ -1445,7 +1536,7 @@ mod tests {
         assert!(asked_reaches(&fake, 6), "R asks gh again");
         drop(gh);
         pump(&mut app, &rx, 6);
-        assert!(nothing_more(&rx));
+        assert!(nothing_more(&mut app, &rx));
         let page = shown(&app);
         assert!(page.contains("Mention existing branch"), "{page}");
         assert!(
@@ -1568,12 +1659,271 @@ mod tests {
         let later = Instant::now() + Duration::from_secs(1);
         let woken = app.wake_due(later);
         app.run_effects(woken).unwrap();
-        assert!(nothing_more(&rx), "nothing is read ahead under a page");
+        assert!(
+            nothing_more(&mut app, &rx),
+            "nothing is read ahead under a page"
+        );
 
         app.run_effects(vec![Effect::Pop]).unwrap();
         let woken = app.wake_due(later);
         app.run_effects(woken).unwrap();
         pump(&mut app, &rx, 3);
         assert!(asked(&fake).contains(&"detail #2".to_owned()));
+    }
+
+    const PATCH: &str = "diff --git a/app.rs b/app.rs\nindex 1111111..2222222 100644\n\
+        --- a/app.rs\n+++ b/app.rs\n@@ -2 +2 @@\n-b\n+B\n\
+        diff --git a/new.rs b/new.rs\nnew file mode 100644\nindex 0000000..3333333\n\
+        --- /dev/null\n+++ b/new.rs\n@@ -0,0 +1 @@\n+a freshly added line\n";
+
+    /// The head a page names, as GitHub's head read answers it.
+    fn head_of(detail: &Detail) -> PrHead {
+        let DetailKind::Pr(pr) = &detail.kind else {
+            panic!("a PR page")
+        };
+        PrHead {
+            oid: pr.head_oid.clone(),
+            branch: pr.head.clone(),
+            base: pr.base.clone(),
+        }
+    }
+
+    /// GitHub with `detail()` as every PR's page, and the PR's patch and
+    /// blobs at the head that page names.
+    fn github() -> Fake {
+        let detail = detail();
+        Fake {
+            patch: Some(crate::forge::PrPatch {
+                diff: PATCH.into(),
+                head: head_of(&detail),
+            }),
+            blobs: [
+                ("1111111", "a\nb\nc\n"),
+                ("2222222", "a\nB\nc\n"),
+                ("3333333", "a freshly added line\n"),
+            ]
+            .map(|(id, text)| (id.to_owned(), text.to_owned()))
+            .into(),
+            detail: Some(detail),
+            ..Fake::default()
+        }
+    }
+
+    /// Each diff, head and blob call gh was asked, in order.
+    fn calls(fake: &Fake) -> Vec<&'static str> {
+        fake.calls.lock().unwrap().clone()
+    }
+
+    /// Hands the app every finished job until none comes for a while.
+    fn settle(app: &mut App, rx: &Receiver<Msg>) {
+        while let Ok(msg) = rx.recv_timeout(Duration::from_millis(300)) {
+            let effects = app.handle(msg);
+            assert!(app.run_effects(effects).unwrap());
+        }
+    }
+
+    /// The head of the patch kept for `number`, if one is.
+    fn kept(home: &Path, number: u64) -> Option<String> {
+        crate::diff::cache::Cache::new(&home.join("cache"))
+            .patch(&item(number))
+            .map(|patch| patch.head.oid)
+    }
+
+    /// `detail` landing as a page fetch of `number` brings it.
+    fn land(app: &mut App, number: u64, detail: Detail) {
+        let epoch = app.pages.epoch(&item(number));
+        let effects = app.handle(Msg::Page {
+            epoch,
+            done: Box::new(Done::Detail {
+                item: item(number),
+                result: Ok(detail),
+            }),
+        });
+        assert!(app.run_effects(effects).unwrap());
+    }
+
+    fn calls_reach(fake: &Fake, count: usize, within: Duration) -> bool {
+        let until = Instant::now() + within;
+        while Instant::now() < until {
+            if fake.calls.lock().unwrap().len() >= count {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    fn key(app: &mut App, code: ratatui::crossterm::event::KeyCode) {
+        let effects = app.handle(Msg::Input(Event::Key(KeyEvent::from(code))));
+        assert!(app.run_effects(effects).unwrap());
+    }
+
+    /// The Code tab's diff, opened while gh holds every head read: what
+    /// it paints comes from the cache alone.
+    fn code_tab_while_gh_waits(app: &mut App, rx: &Receiver<Msg>, fake: &Fake) -> String {
+        let before = calls(fake).len();
+        let gh = fake.gate.lock().unwrap();
+        press(app, '5');
+        key(app, ratatui::crossterm::event::KeyCode::Enter);
+        // The kept patch, then its kept blobs.
+        let mut stages = 0;
+        while stages < 2 {
+            let msg = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the diff painted");
+            stages +=
+                usize::from(matches!(&msg, Msg::Done(done) if matches!(**done, Done::Diff(_))));
+            let effects = app.handle(msg);
+            assert!(app.run_effects(effects).unwrap());
+        }
+        let diff = shown(app);
+        assert_eq!(
+            calls(fake)[before..],
+            ["head"],
+            "only the check that it's current, which gh hasn't answered"
+        );
+        drop(gh);
+        settle(app, rx);
+        assert_eq!(calls(fake).len(), before + 1, "and nothing after it");
+        diff
+    }
+
+    #[test]
+    fn a_pr_pages_patch_is_fetched_ahead_so_its_code_tab_paints_before_gh_answers() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(github());
+        let (mut app, rx) = app(home.path(), &fake);
+        open(&mut app, 7);
+        settle(&mut app, &rx);
+        assert_eq!(
+            calls(&fake),
+            ["diff", "head", "blobs"],
+            "the page's head pairs the diff, so no head is read before it"
+        );
+
+        let diff = code_tab_while_gh_waits(&mut app, &rx, &fake);
+        assert!(diff.contains("a freshly added line"), "{diff}");
+        assert!(!diff.contains("loading"), "its files are kept too: {diff}");
+    }
+
+    #[test]
+    fn resting_on_a_list_row_reads_its_page_then_its_patch_ahead() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(github());
+        let (list, _) = crate::pulls::list::List::new(
+            Some("cli/cli".parse().unwrap()),
+            &crate::config::PullsConfig::default(),
+        );
+        let (mut app, rx) = app(home.path(), &fake);
+        app.stack = vec![Slot::new(Box::new(list))];
+        hand(&mut app, vec![prs(&[7], 1)]);
+        let woken = app.wake_due(Instant::now() + Duration::from_secs(1));
+        app.run_effects(woken).unwrap();
+        settle(&mut app, &rx);
+        assert_eq!(asked(&fake), ["checks #7", "detail #7", "threads #7"]);
+        assert_eq!(calls(&fake), ["diff", "head", "blobs"]);
+
+        key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        settle(&mut app, &rx);
+        let diff = code_tab_while_gh_waits(&mut app, &rx, &fake);
+        assert!(diff.contains("a freshly added line"), "{diff}");
+    }
+
+    #[test]
+    fn one_patch_prefetch_runs_at_a_time_and_the_latest_goes_next() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(github());
+        let (mut app, rx) = app(home.path(), &fake);
+        let head = head_of(&detail()).oid;
+        let gh = fake.gate.lock().unwrap();
+        for number in [1, 2, 3] {
+            land(&mut app, number, detail());
+        }
+        // 1's diff, then its head check, held by gh.
+        assert!(calls_reach(&fake, 2, Duration::from_secs(5)));
+        assert!(
+            !calls_reach(&fake, 3, Duration::from_millis(100)),
+            "2 and 3 wait for 1"
+        );
+        drop(gh);
+        settle(&mut app, &rx);
+        assert_eq!(kept(home.path(), 1), Some(head.clone()));
+        assert_eq!(kept(home.path(), 2), None, "passed over while 1 ran");
+        assert_eq!(kept(home.path(), 3), Some(head));
+        assert_eq!(
+            calls(&fake),
+            ["diff", "head", "blobs", "diff", "head"],
+            "3's blobs were kept with 1's"
+        );
+    }
+
+    #[test]
+    fn a_patch_is_prefetched_once_per_head() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(github());
+        let (mut app, rx) = app(home.path(), &fake);
+        open(&mut app, 7);
+        settle(&mut app, &rx);
+        press(&mut app, 'R');
+        settle(&mut app, &rx);
+        land(&mut app, 7, detail());
+        settle(&mut app, &rx);
+        assert_eq!(asked(&fake).len(), 6, "the page was fetched twice");
+        assert_eq!(calls(&fake), ["diff", "head", "blobs"], "its patch once");
+
+        let mut moved = detail();
+        if let DetailKind::Pr(pr) = &mut moved.kind {
+            pr.head_oid = "f00d".into();
+        }
+        land(&mut app, 7, moved);
+        settle(&mut app, &rx);
+        assert!(
+            calls(&fake)[3..].contains(&"diff"),
+            "a new head is fetched: {:?}",
+            calls(&fake)
+        );
+    }
+
+    #[test]
+    fn an_issue_page_prefetches_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(github());
+        let (mut app, rx) = app(home.path(), &fake);
+        let mut issue = detail();
+        issue.kind = DetailKind::Issue(crate::forge::IssueState::Open);
+        land(&mut app, 7, issue);
+        assert!(nothing_more(&mut app, &rx));
+        assert!(calls(&fake).is_empty());
+    }
+
+    #[test]
+    fn a_failing_or_crashing_prefetch_says_nothing_and_the_next_still_runs() {
+        for fake in [
+            Fake {
+                detail: Some(detail()),
+                ..Fake::default()
+            },
+            Fake {
+                diff_crash: true,
+                ..github()
+            },
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let fake = Arc::new(fake);
+            let (mut app, rx) = app(home.path(), &fake);
+            open(&mut app, 7);
+            settle(&mut app, &rx);
+            assert_eq!(calls(&fake), ["diff"]);
+            let page = shown(&app);
+            assert!(page.contains("Mention existing branch"), "{page}");
+            assert!(app.message.is_none(), "{page}");
+            assert!(!page.contains("patch") && !page.contains("bug"), "{page}");
+            press(&mut app, 'R');
+            settle(&mut app, &rx);
+            assert_eq!(calls(&fake), ["diff"], "not tried again at that head");
+            land(&mut app, 8, detail());
+            settle(&mut app, &rx);
+            assert_eq!(calls(&fake), ["diff", "diff"], "8's ran");
+        }
     }
 }

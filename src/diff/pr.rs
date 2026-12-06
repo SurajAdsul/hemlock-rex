@@ -18,13 +18,6 @@ use anyhow::{Result, anyhow, bail};
 use std::path::Path;
 
 /// Blobs a prefetch keeps at most: one GraphQL call's worth.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the PR page and list read-ahead will call prefetch"
-    )
-)]
 const PREFETCH_BLOBS: usize = 50;
 /// Patches fetched at most for one load, while the PR keeps moving.
 const ATTEMPTS: usize = 3;
@@ -214,28 +207,26 @@ fn contents(
 }
 
 /// Keeps `item`'s patch at `head` in the cache under `cache_dir`, so its
-/// diff paints with no network when opened. For the PR page and the list's
-/// read-ahead to call in the background.
+/// diff paints with no network when opened. The viewer calls it in the
+/// background once a PR page's `Detail` is fetched, opened or read ahead.
 ///
-/// Makes no call when that patch is already kept. Otherwise the patch is
-/// kept at GitHub's head, between two head reads that agree, whether or
-/// not that's `head` (the caller's view may be stale). A small PR's blobs,
-/// at most one call's worth, are kept too, so its diff opens with colours
-/// and expandable folds; a larger PR's blobs load when its diff opens.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the PR page and list read-ahead will call it")
-)]
+/// `head` is GitHub's, read before this call (a fetched page's, never a
+/// saved copy's), so it pairs the diff asked for next. Makes no call when
+/// the patch at `head` is already kept. Otherwise the patch is kept once a
+/// head read after the diff agrees; when it doesn't, the diff is read
+/// again under that head. A small PR's blobs, at most one call's worth,
+/// are kept too, so its diff opens with colours and expandable folds; a
+/// larger PR's blobs load when its diff opens.
 pub fn prefetch_pr_patch(
     item: &ItemRef,
-    head: &str,
+    head: PrHead,
     forge: &dyn Forge,
     cache_dir: &Path,
 ) -> Result<()> {
     let cache = Cache::new(cache_dir);
-    let fetched = match kept(item, &cache, Some(head)) {
+    let fetched = match kept(item, &cache, Some(&head.oid)) {
         Some(kept) => kept,
-        None => fetch_confirmed(item, forge, &cache)?,
+        None => fetch_confirmed(item, forge, &cache, head)?,
     };
     let blobs = fetched
         .patch
@@ -256,13 +247,14 @@ pub fn prefetch_pr_patch(
     Ok(())
 }
 
-/// GitHub's patch, read between two heads that agree, and kept.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the PR page and list read-ahead will call it")
-)]
-fn fetch_confirmed(item: &ItemRef, forge: &dyn Forge, cache: &Cache) -> Result<Fetched> {
-    let mut head = forge.head(item)?;
+/// GitHub's patch, paired with `head` (read before it) and kept once a
+/// head read after it agrees.
+fn fetch_confirmed(
+    item: &ItemRef,
+    forge: &dyn Forge,
+    cache: &Cache,
+    mut head: PrHead,
+) -> Result<Fetched> {
     for _ in 0..ATTEMPTS {
         let fetched = fetch(item, forge, head).map_err(|err| anyhow!(err))?;
         let after = forge.head(item)?;
@@ -499,16 +491,15 @@ pub mod tests {
     fn a_prefetch_keeps_a_patch_only_between_heads_that_agree() {
         let home = tempfile::tempdir().unwrap();
         let forge = github("new");
-        forge.heads.lock().unwrap().extend([head_at("old")]);
-        prefetch_pr_patch(&item(), "old", &forge, home.path()).unwrap();
+        prefetch_pr_patch(&item(), head_at("old"), &forge, home.path()).unwrap();
         assert_eq!(
             Cache::new(home.path()).patch(&item()),
             Some(pr_patch(PATCH, "new"))
         );
         assert_eq!(
-            calls(&forge)[..5],
-            ["head", "diff", "head", "diff", "head"],
-            "read again once the heads disagreed"
+            calls(&forge)[..4],
+            ["diff", "head", "diff", "head"],
+            "the caller's head pairs the first diff, and it's read again once the heads disagreed"
         );
     }
 
@@ -540,7 +531,7 @@ pub mod tests {
         assert_eq!(sent.len(), 1);
         assert!(sent[0].is_err());
         assert_eq!(Cache::new(home.path()).patch(&item()), None);
-        assert!(prefetch_pr_patch(&item(), "abc", &forge, home.path()).is_err());
+        assert!(prefetch_pr_patch(&item(), head_at("abc"), &forge, home.path()).is_err());
         assert_eq!(Cache::new(home.path()).patch(&item()), None);
     }
 
@@ -633,9 +624,9 @@ pub mod tests {
     #[test]
     fn a_prefetch_keeps_the_patch_and_a_small_prs_blobs() {
         let home = tempfile::tempdir().unwrap();
-        prefetch_pr_patch(&item(), "abc123", &github("abc123"), home.path()).unwrap();
+        prefetch_pr_patch(&item(), head_at("abc123"), &github("abc123"), home.path()).unwrap();
         let offline = Fake::default();
-        prefetch_pr_patch(&item(), "abc123", &offline, home.path())
+        prefetch_pr_patch(&item(), head_at("abc123"), &offline, home.path())
             .expect("nothing to fetch when it's kept");
         let sent = stages(&offline, home.path(), Reuse::Cached(Some("abc123".into())));
         let contents = sent[1].as_ref().unwrap().contents.as_ref().unwrap();
@@ -659,7 +650,7 @@ pub mod tests {
             patch: Some(pr_patch(&diff, "big")),
             ..Default::default()
         };
-        prefetch_pr_patch(&item(), "big", &forge, home.path()).unwrap();
+        prefetch_pr_patch(&item(), head_at("big"), &forge, home.path()).unwrap();
         assert!(
             forge.blob_asks.lock().unwrap().is_empty(),
             "60 blobs: none asked for"

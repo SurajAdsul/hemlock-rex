@@ -28,11 +28,13 @@ pub struct Fake {
     pub asked: Mutex<Vec<String>>,
     /// Comments posted with `act`, which `detail` shows from then on.
     pub comments: Mutex<Vec<String>>,
-    /// A page part's fetch waits while a test holds this, as gh does on a
-    /// slow network; it's counted as asked before it waits.
+    /// A page part's fetch or a head read waits while a test holds this,
+    /// as gh does on a slow network; it's counted as asked before it waits.
     pub gate: Mutex<()>,
     /// `detail` panics, as a bug in parsing gh's answer would.
     pub crash: bool,
+    /// `diff` panics.
+    pub diff_crash: bool,
     /// How many ids each `blobs` call asked for.
     pub blob_asks: Mutex<Vec<usize>>,
 }
@@ -87,6 +89,7 @@ impl Forge for Fake {
 
     fn diff(&self, _: &ItemRef) -> Result<String, ForgeError> {
         self.calls.lock().unwrap().push("diff");
+        assert!(!self.diff_crash, "the fake forge crashed");
         self.patch
             .as_ref()
             .map_or_else(|| none("patch"), |p| Ok(p.diff.clone()))
@@ -94,6 +97,7 @@ impl Forge for Fake {
 
     fn head(&self, _: &ItemRef) -> Result<PrHead, ForgeError> {
         self.calls.lock().unwrap().push("head");
+        drop(self.gate.lock());
         if let Some(head) = self.heads.lock().unwrap().pop_front() {
             return Ok(head);
         }
