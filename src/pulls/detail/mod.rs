@@ -294,6 +294,21 @@ impl Detail {
         }
     }
 
+    /// An issue has no threads or checks tab.
+    fn drop_pr_parts_of_an_issue(&mut self) {
+        let issue = matches!(
+            &self.detail.value,
+            Some(d) if matches!(d.kind, DetailKind::Issue(_))
+        );
+        if issue {
+            self.threads = Load::default();
+            self.checks = Load::default();
+            if !self.tabs().contains(&self.tab) {
+                self.tab = Tab::Summary;
+            }
+        }
+    }
+
     fn pr(&self) -> Option<&forge::PrDetail> {
         match &self.detail.value.as_ref()?.kind {
             DetailKind::Pr(pr) => Some(pr),
@@ -535,18 +550,17 @@ impl Detail {
     /// Why an action must wait for `load`, if it must: it's loading, or
     /// it's a saved copy whose refresh failed.
     fn stale<T>(&self, load: &Load<T>) -> Option<String> {
-        match (load.current(), load.value.is_some(), load.loading) {
-            (true, ..) => None,
-            (false, false, _) => Some("Still loading…".to_owned()),
-            (false, true, true) => Some(format!(
-                "Refreshing {}… actions wait for the current copy",
-                self.number()
-            )),
-            (false, true, false) => Some(format!(
-                "{} shows a saved copy; R loads the current one before acting",
-                self.number()
-            )),
+        if load.current() {
+            return None;
         }
+        let n = self.number();
+        Some(match (&load.value, load.loading) {
+            (None, _) => "Still loading…".to_owned(),
+            (Some(_), true) => format!("Refreshing {n}… actions wait for the current copy"),
+            (Some(_), false) => {
+                format!("{n} shows a saved copy; R loads the current one before acting")
+            }
+        })
     }
 
     /// Re-runs the failed jobs of the picked job's workflow run, if it ran
@@ -823,23 +837,6 @@ impl Detail {
             }
         };
         self.act(action)
-    }
-}
-
-impl Detail {
-    /// An issue has no threads or checks tab.
-    fn drop_pr_parts_of_an_issue(&mut self) {
-        let issue = matches!(
-            &self.detail.value,
-            Some(d) if matches!(d.kind, DetailKind::Issue(_))
-        );
-        if issue {
-            self.threads = Load::default();
-            self.checks = Load::default();
-            if !self.tabs().contains(&self.tab) {
-                self.tab = Tab::Summary;
-            }
-        }
     }
 }
 
