@@ -303,20 +303,23 @@ mod tests {
         let mut wrapper = leader("sleep 5; true");
         let mut alone = leader("exec sleep 5");
         let ids = [wrapper.id(), alone.id()];
+        let started = |jobs: &HashMap<u32, Job>| -> Vec<String> {
+            jobs.get(&ids[0]).map_or_else(Vec::new, |job| {
+                job.started_by_leader()
+                    .iter()
+                    .map(|m| m.argv0().to_owned())
+                    .collect()
+            })
+        };
+        // sh forks before the child execs sleep, and ps names a child
+        // caught between the two `(bash)`, so wait for the exec.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let mut jobs = Job::read(&ids);
-        while jobs.get(&ids[0]).is_none_or(|j| j.members.len() < 2)
-            && std::time::Instant::now() < deadline
-        {
+        while started(&jobs) != ["sleep"] && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
             jobs = Job::read(&ids);
         }
-        let started: Vec<&str> = jobs[&ids[0]]
-            .started_by_leader()
-            .iter()
-            .map(|m| m.argv0())
-            .collect();
-        assert_eq!(started, ["sleep"], "sh waits on sleep");
+        assert_eq!(started(&jobs), ["sleep"], "sh waits on sleep");
         assert!(jobs[&ids[1]].alone(), "sleep alone in its job");
         for child in [&mut wrapper, &mut alone] {
             let group = -i32::try_from(child.id()).unwrap();
