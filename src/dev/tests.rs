@@ -434,3 +434,53 @@ fn show() {
         );
     }
 }
+
+#[test]
+fn the_scratch_folder_is_private_named_anew_and_gone_after_a_panic() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let first = super::scratch(temp.path()).unwrap();
+    let second = super::scratch(temp.path()).unwrap();
+    assert_ne!(first.path(), second.path());
+    let name = first.path().file_name().unwrap().to_string_lossy();
+    assert!(name.starts_with("hemlock-preview-"), "{name}");
+    let mode = std::fs::metadata(first.path())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let path = std::sync::Mutex::new(None);
+    let crashed = std::panic::catch_unwind(|| {
+        let scratch = super::scratch(temp.path()).unwrap();
+        std::fs::write(scratch.path().join("page.json"), "{}").unwrap();
+        *path.lock().unwrap() = Some(scratch.path().to_owned());
+        panic!("the viewer hit a bug");
+    });
+    assert!(crashed.is_err());
+    let path = path.into_inner().unwrap().unwrap();
+    assert!(!path.exists(), "{} is left", path.display());
+}
+
+#[test]
+fn a_killed_previews_scratch_folder_goes_once_a_day_old_and_nothing_else_does() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("hemlock-preview-killed");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("page.json"), "{}").unwrap();
+    let other = temp.path().join("someone-else");
+    std::fs::create_dir(&other).unwrap();
+    let target = temp.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("keep"), "").unwrap();
+    std::os::unix::fs::symlink(&target, temp.path().join("hemlock-preview-link")).unwrap();
+    let hour = std::time::Duration::from_secs(60 * 60);
+
+    super::prune_scratch(temp.path(), std::time::SystemTime::now() + 23 * hour);
+    assert!(old.exists(), "a running preview's folder stays");
+
+    super::prune_scratch(temp.path(), std::time::SystemTime::now() + 25 * hour);
+    assert!(!old.exists());
+    assert!(other.exists());
+    assert!(temp.path().join("hemlock-preview-link").exists());
+    assert!(target.join("keep").exists());
+}

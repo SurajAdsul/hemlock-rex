@@ -32,6 +32,7 @@ unicode-width = "0.2"
 similar = { version = "3.2", features = ["unicode"] }
 notify-debouncer-mini = "0.7"
 libc = "0.2"
+tempfile = "3"
 tree-sitter = "0.26"
 tree-sitter-highlight = "0.26"
 tree-sitter-typescript = "0.23.2"
@@ -50,9 +51,6 @@ tree-sitter-c = "0.24.2"
 tree-sitter-yaml = "0.7.2"
 tree-sitter-php = "0.25.2"
 tree-sitter-language = "0.1.7"
-
-[dev-dependencies]
-tempfile = "3"
 
 # The profile that 'dist' will build with
 [profile.dist]

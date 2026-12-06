@@ -12,7 +12,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use preview::{Preview, View};
 use snapshot::{Snapshot, SnapshotForge};
+use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
+use tempfile::TempDir;
 
 #[derive(Subcommand)]
 pub enum Cmd {
@@ -67,9 +70,10 @@ fn preview(args: PreviewArgs) -> Result<()> {
     // The viewer keeps pages, patches and comments as it goes: in a
     // folder of the preview's own, so none of the snapshot's lands in the
     // real caches.
-    let scratch = std::env::temp_dir().join(format!("hemlock-preview-{}", std::process::id()));
-    snapshot::private_dir(&scratch)?;
-    let mut scratch_dirs = Dirs::under(&scratch);
+    let temp = std::env::temp_dir();
+    prune_scratch(&temp, SystemTime::now());
+    let scratch = scratch(&temp)?;
+    let mut scratch_dirs = Dirs::under(scratch.path());
     scratch_dirs.config_file = dirs.config_file.clone();
     let ui = dirs.config_file.with_file_name("ui.toml");
     let preview = Preview::new(args.preset, ui, args.view, Arc::new(snap.clone()), source);
@@ -84,9 +88,48 @@ fn preview(args: PreviewArgs) -> Result<()> {
         block: None,
     };
     crate::diff::theme::detect();
-    let outcome = app::run_preview(screen, effects, env, preview);
-    let _ = std::fs::remove_dir_all(&scratch);
-    outcome
+    app::run_preview(screen, effects, env, preview)
+}
+
+const SCRATCH_PREFIX: &str = "hemlock-preview-";
+
+/// A scratch folder under `temp` with a name of its own, only the user's
+/// (0700), made new so nothing already there is followed. It's removed
+/// when dropped, as a panic unwinds too.
+fn scratch(temp: &Path) -> Result<TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .prefix(SCRATCH_PREFIX)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(temp)
+        .with_context(|| format!("making a scratch folder in {}", temp.display()))
+}
+
+/// Removes scratch folders under `temp` a day old by `now`: a preview
+/// that was killed (its pane closed) leaves its folder behind. Only the
+/// user's own folders, never a link.
+fn prune_scratch(temp: &Path, now: SystemTime) {
+    use std::os::unix::fs::MetadataExt;
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    let uid = unsafe { libc::geteuid() };
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(SCRATCH_PREFIX)
+        {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        let stale = meta
+            .modified()
+            .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > day));
+        if meta.is_dir() && meta.uid() == uid && stale {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The snapshot `which` names, and where it came from.
