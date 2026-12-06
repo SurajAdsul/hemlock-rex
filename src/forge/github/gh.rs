@@ -257,10 +257,12 @@ impl Gh {
                         reply.code == Some(0)
                     };
                 if priced && let Some(ledger) = &self.ledger {
+                    // gh's subcommands (`gh pr ready`) look the PR up, then
+                    // change it: two requests.
                     let points = if with_head {
                         crate::forge::github::points(&record::graphql_operation(stdin))
                     } else {
-                        1
+                        2
                     };
                     ledger.charge(points, crate::clock::now());
                 }
@@ -276,6 +278,9 @@ impl Gh {
         let (Some(budget), Some(remaining)) = (&counters.budget, counters.remaining) else {
             return;
         };
+        if !matches!(budget.as_str(), "core" | "graphql") {
+            return;
+        }
         let mut low = self.low.lock().unwrap_or_else(PoisonError::into_inner);
         if remaining < spend::LOW {
             let reset = counters
@@ -416,10 +421,19 @@ fn limit(head: &str, reply: &Reply, now: Timestamp) -> Option<Limit> {
         _ if refused => body_said(reply).unwrap_or_else(|| first_line(&reply.stderr)),
         _ => return None,
     };
-    let secondary = retry_after.is_some() || counters.status == Some(429) || is_secondary(&why);
+    // GitHub answers a spent primary budget with 403 or 429, so the status
+    // alone doesn't say secondary: nothing left on a named budget does
+    // say primary, unless GitHub's words or `Retry-After` say otherwise.
+    let secondary = retry_after.is_some() || is_secondary(&why);
     let (hold, until) = match (retry_after, counters.budget) {
         (Some(wait), _) => (Hold::All, Some(now + wait.min(LONGEST_HOLD))),
-        (None, Some(budget)) if !secondary && counters.remaining == Some(0) => {
+        // Only the budgets a run can pay from ([`budget`]) are held alone:
+        // a hold under any other name would never be looked up.
+        (None, Some(budget))
+            if !secondary
+                && counters.remaining == Some(0)
+                && matches!(budget.as_str(), "core" | "graphql") =>
+        {
             let reset = counters
                 .reset
                 .and_then(|at| Timestamp::from_second(at).ok())
@@ -949,6 +963,49 @@ mod tests {
         }
     }
 
+    /// A spent primary budget as GitHub may also send it: HTTP 429 with
+    /// nothing left and a reset, no `Retry-After`.
+    fn spent_429(budget: &str, reset: Timestamp) -> Replay {
+        let said = "API rate limit exceeded for user ID 1.";
+        Replay::exit(
+            Some(1),
+            format!(
+                "HTTP/2.0 429 Too Many Requests\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: {}\r\nX-Ratelimit-Resource: {budget}\r\n\r\n{{\"message\":\"{said}\"}}",
+                reset.as_second()
+            ),
+            &format!("gh: {said} (HTTP 429)\n"),
+        )
+    }
+
+    /// A 429 that names a spent budget waits for that budget's reset, and
+    /// holds only it; a budget no run pays from, or a 429 naming none,
+    /// holds every run.
+    #[test]
+    fn a_429_for_a_spent_budget_waits_for_its_reset() {
+        crate::clock::set(at(0));
+        let replies = turns([spent_429("core", at(1800)), graphql_ok()]);
+        let gh = Gh::with(Box::new(replies.clone()));
+        assert!(gh.rest("GET", "repos/o/r/pulls/7", None).is_err());
+        crate::clock::set(at(1000));
+        assert!(matches!(
+            gh.rest("GET", "repos/o/r/pulls/7", None),
+            Err(ForgeError::RateLimited(why)) if why.contains(&until(at(1800)))
+        ));
+        assert_eq!(gh.graphql("q", json!({})), Ok(json!({"a": 1})));
+        assert!(replies.replies.lock().unwrap().is_empty());
+
+        crate::clock::set(at(0));
+        let replies = turns([spent_429("search", at(1800))]);
+        let gh = Gh::with(Box::new(replies.clone()));
+        assert!(gh.rest("GET", "repos/o/r/pulls/7", None).is_err());
+        crate::clock::set(at(30));
+        assert!(matches!(
+            gh.graphql("q", json!({})),
+            Err(ForgeError::RateLimited(_))
+        ));
+        assert!(replies.replies.lock().unwrap().is_empty());
+    }
+
     fn turns(replies: impl IntoIterator<Item = Replay>) -> Arc<Turns> {
         Arc::new(Turns {
             replies: Mutex::new(replies.into_iter().collect()),
@@ -1025,7 +1082,7 @@ mod tests {
         assert!(gh.graphql("query Checks { x }", json!({})).is_err());
         assert!(replies.replies.lock().unwrap().is_empty());
         let spent = crate::forge::spend::Ledger::new(dir.path()).spent(at(0));
-        assert_eq!(spent, 3 + 1 + 1, "RepoPrs, Detail and gh pr ready");
+        assert_eq!(spent, 3 + 1 + 2, "RepoPrs, Detail and gh pr ready");
     }
 
     /// A reply under 200 left on either budget is kept to warn of, from

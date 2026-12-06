@@ -91,7 +91,7 @@ HemLock reads GitHub through `gh`. If `gh` is missing or logged out, the list sa
 `gh`'s login is shared with every other tool you run, and GitHub gives it 5,000 GraphQL points and 5,000 REST requests an hour, so HemLock spends little of them:
 
 - The PR or issue under the cursor is read ahead so Enter paints it at once, but a copy under 5 minutes old isn't read again. Opening a page always loads it fresh.
-- Once all your HemLock panes together have spent 1,000 GraphQL points in a clock hour, HemLock stops reading pages and diffs ahead and refreshes checks every 2 minutes until the hour ends, and the status line says so. What you ask for (opening a page, `R`, opening a check, posting, merging, re-running, the diff) always runs.
+- Once all your HemLock panes together have spent 1,000 GraphQL points in an hour (hours start on the hour in UTC), HemLock stops reading pages and diffs ahead and refreshes checks every 2 minutes until the hour ends, and the status line says so. What you ask for (opening a page, `R`, opening a check, posting, merging, re-running, the diff) always runs.
 - When a reply from GitHub shows fewer than 200 points or requests left, the status line warns. This costs no extra requests.
 - When GitHub's rate limit refuses, HemLock waits as long as GitHub asks, an hour at most, and only for the limit that refused: a spent REST limit doesn't stop GraphQL, or the other way round.
 
@@ -537,7 +537,7 @@ Doctor checks the managed block in `init.lua`, the `hemlock` binary it runs, the
 | `~/.local/state/hemlock/agent-cli` | The agent CLI that `hl agents` chose |
 | `~/.local/state/hemlock/agent-routes.json` | The pane that each place last sent to. Entries unused for 30 days are dropped. |
 | `~/.cache/hemlock/pulls/` | The last PR and issue listings, and the 300 PR and issue pages opened or read ahead last, shown while fresh ones load. Only you can read the folder. Safe to delete. |
-| `~/.cache/hemlock/spend/` | How many GitHub GraphQL points all your HemLock panes spent this clock hour, one byte per point. Safe to delete. |
+| `~/.cache/hemlock/spend/` | How many GitHub GraphQL points all your HemLock panes spent this hour (UTC), one byte per point. Safe to delete. |
 | `~/.cache/hemlock/diff/` | PR patches at their head commits and file contents by blob id, so a PR diff you've opened before paints at once. 64 MiB of patches and 256 MiB of contents at most; the least recently used go first. Only you can read the folder. Safe to delete. |
 | `/tmp/hemlock-<uid>/<block>.sock` | A running viewer's control socket |
 

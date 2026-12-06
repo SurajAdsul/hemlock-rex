@@ -5,7 +5,7 @@
 //! tab's refreshes stretch to their longest, until the hour turns; what
 //! the person asks for is never held.
 //!
-//! The count is a file per clock hour under the cache folder, one byte
+//! The count is a file per UTC hour under the cache folder, one byte
 //! per point: each GraphQL request appends its price
 //! (`github::points`), and the hour's spend is the file's length. An
 //! append of a few bytes to a file opened for appending lands whole,
@@ -86,7 +86,7 @@ impl Ledger {
     }
 }
 
-/// The start of the clock hour after `now`'s.
+/// The start of the UTC hour after `now`'s.
 fn next_hour(now: Timestamp) -> Timestamp {
     let hour = now.as_second().div_euclid(3600) + 1;
     Timestamp::from_second(hour * 3600).unwrap_or(now + SignedDuration::from_hours(1))
