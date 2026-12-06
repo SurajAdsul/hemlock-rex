@@ -308,6 +308,17 @@ impl Renderer {
         }
     }
 
+    /// Closes the nearest open `<details>`, as HTML's end tag does, even
+    /// from inside a list item or quote opened after it; those stay until
+    /// Markdown ends them, so their own ends still pair. With none open,
+    /// the tag is stray and does nothing.
+    fn close_details(&mut self) {
+        let details = |c: &Container| matches!(c, Container::Details { .. });
+        if let Some(at) = self.containers.iter().rposition(details) {
+            self.containers.remove(at);
+        }
+    }
+
     /// The innermost `<details>` open in the current quote or list item.
     fn open_details(&mut self) -> Option<&mut bool> {
         match self.containers.last_mut() {
@@ -448,8 +459,8 @@ impl Renderer {
                 if !closing {
                     self.containers
                         .push(Container::Details { summarised: false });
-                } else if self.open_details().is_some() {
-                    self.containers.pop();
+                } else {
+                    self.close_details();
                 }
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
@@ -1339,6 +1350,19 @@ mod tests {
         assert_eq!(
             text(closed_outside, 40),
             ["• ▾ S", "", "    body", "", "after", "", "• next"]
+        );
+    }
+
+    #[test]
+    fn a_details_end_inside_a_list_item_or_quote_closes_it_there() {
+        let listed = "<details><summary>S</summary>\n\n- a\n- b\n  </details>\n\nafter";
+        assert_eq!(text(listed, 40), ["▾ S", "", "  • a", "  • b", "", "after"]);
+        let quoted = "<details><summary>S</summary>\n\nbody\n\n> </details>\n\nafter";
+        assert_eq!(text(quoted, 40), ["▾ S", "", "  body", "", "after"]);
+        let nested = "<details><summary>A</summary>\n\n<details><summary>B</summary>\n\n- b\n  </details>\n\nin A\n\n</details>\n\nafter";
+        assert_eq!(
+            text(nested, 40),
+            ["▾ A", "", "  ▾ B", "", "    • b", "", "  in A", "", "after"]
         );
     }
 
