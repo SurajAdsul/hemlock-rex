@@ -1297,3 +1297,37 @@ fn a_poll_while_the_log_downloads_doesnt_ask_for_it_again() {
         "lint still runs"
     );
 }
+
+#[test]
+fn a_finished_jobs_log_that_failed_to_load_is_asked_for_again_a_few_times() {
+    let mut d = pr();
+    press(&mut d, "4\r");
+    let job = govulncheck(&d);
+    let log = Job::Log {
+        item: item(15111),
+        job,
+    };
+    let failed = |d: &mut Detail| {
+        d.done(&Done::Log {
+            item: item(15111),
+            job,
+            result: Err(ForgeError::Failed("HTTP 404: Not Found".into())),
+        })
+    };
+    for _ in 0..3 {
+        let effects = failed(&mut d);
+        assert!(
+            matches!(effects.as_slice(), [Effect::WakeIn(t)] if *t == POLL),
+            "not uploaded yet, perhaps: {effects:?}"
+        );
+        assert_eq!(fetches(&d.wake()), std::slice::from_ref(&log));
+    }
+    assert!(failed(&mut d).is_empty(), "a log that isn't there stops");
+    assert!(fetches(&d.wake()).is_empty());
+    assert!(screen(&d, 100, 40).contains("Couldn't load the log: HTTP 404"));
+    assert_eq!(
+        fetches(&press(&mut d, "R")).last(),
+        Some(&log),
+        "R still does"
+    );
+}

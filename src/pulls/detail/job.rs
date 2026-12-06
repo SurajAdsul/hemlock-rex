@@ -90,6 +90,9 @@ pub struct JobView {
     pick: Fold,
     /// The error `n` and `N` count from.
     error: Option<ErrorAt>,
+    /// How many times a log that failed to load was asked for again
+    /// without the person asking.
+    retried: u32,
     /// Bumped when the job or its log changes, so the layout is redone.
     generation: u64,
     scroll: Cell<usize>,
@@ -99,6 +102,11 @@ pub struct JobView {
 
 /// The step a job with no steps from GitHub shows its whole log under.
 const WHOLE_LOG: u32 = 0;
+
+/// How many times a log that failed to load is asked for again by itself:
+/// GitHub may not have it just after the job finishes, but one that isn't
+/// there at all stays a failure.
+const LOG_RETRIES: u32 = 3;
 
 impl JobView {
     /// The job's steps paint at once from the checks; `wants_log` says
@@ -121,6 +129,7 @@ impl JobView {
             open: BTreeSet::new(),
             pick: Fold::Step(WHOLE_LOG),
             error: None,
+            retried: 0,
             generation: 0,
             scroll: Cell::new(0),
             follow: Cell::new(Follow::Pick),
@@ -145,6 +154,21 @@ impl JobView {
             self.generation += 1;
         }
         self.wants_log()
+    }
+
+    /// Whether a log that failed to load will be asked for again by
+    /// itself.
+    pub fn retries_left(&self) -> bool {
+        matches!(self.log, LogState::Failed(_)) && self.retried < LOG_RETRIES
+    }
+
+    /// Asks again by itself for a log that failed to load, a few times.
+    pub fn retry_by_itself(&mut self) -> Option<u64> {
+        if !self.retries_left() {
+            return None;
+        }
+        self.retried += 1;
+        self.retry()
     }
 
     /// Whether the job is still running or queued, so it has no log yet.

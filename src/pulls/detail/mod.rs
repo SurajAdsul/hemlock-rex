@@ -1065,6 +1065,9 @@ impl Screen for Detail {
                     && view.job.id == Some(*job)
                 {
                     view.arrive(result);
+                    if view.retries_left() {
+                        return vec![Effect::WakeIn(POLL)];
+                    }
                 }
             }
             Done::Acted {
@@ -1095,15 +1098,20 @@ impl Screen for Detail {
     }
 
     /// While a check runs, the Checks tab asks for them again every
-    /// [`POLL`]; on another tab it only keeps time until it's back.
+    /// [`POLL`]; on another tab it only keeps time until it's back. An
+    /// open job's log that failed to load is asked for again.
     fn wake(&mut self) -> Vec<Effect> {
-        if !self.checks_running() {
-            return vec![];
+        let mut effects = Vec::new();
+        if let Some(id) = self.log.as_mut().and_then(JobView::retry_by_itself) {
+            effects.push(self.fetch_log(id));
         }
-        if self.tab != Tab::Checks {
-            return vec![Effect::WakeIn(POLL)];
+        if self.checks_running() {
+            effects.push(match self.tab {
+                Tab::Checks => Effect::Fetch(Job::Checks(self.item.clone())),
+                _ => Effect::WakeIn(POLL),
+            });
         }
-        vec![Effect::Fetch(Job::Checks(self.item.clone()))]
+        effects
     }
 
     fn draw(&self, frame: &mut Frame, area: Rect, paint: Paint) {
