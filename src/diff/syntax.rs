@@ -12,9 +12,11 @@ use super::Loaded;
 use super::comments::Side;
 use super::patch::Diff;
 use ratatui::style::Color;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::task::Poll;
 use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 use tree_sitter_language::LanguageFn;
@@ -296,12 +298,14 @@ struct Compiled {
     structure: Option<Query>,
 }
 
-fn compiled(index: usize) -> Option<&'static Compiled> {
+fn slot(index: usize) -> Option<&'static OnceLock<Option<Compiled>>> {
     static ALL: OnceLock<Vec<OnceLock<Option<Compiled>>>> = OnceLock::new();
     let all = ALL.get_or_init(|| SPECS.iter().map(|_| OnceLock::new()).collect());
-    all.get(index)?
-        .get_or_init(|| compile(&SPECS[index]))
-        .as_ref()
+    all.get(index)
+}
+
+fn compiled(index: usize) -> Option<&'static Compiled> {
+    slot(index)?.get_or_init(|| compile(&SPECS[index])).as_ref()
 }
 
 fn compile(spec: &Spec) -> Option<Compiled> {
@@ -355,12 +359,86 @@ fn language_of(path: &str) -> Option<usize> {
         .position(|spec| spec.files.iter().any(|f| *f == name || Some(*f) == ext))
 }
 
-fn by_name(name: &str) -> Option<&'static HighlightConfiguration> {
+/// The language a name or extension stands for, such as `rust` or `rs`.
+fn named(name: &str) -> Option<usize> {
     let name = name.to_ascii_lowercase();
-    let index = SPECS
+    SPECS
         .iter()
-        .position(|s| s.name == name || s.files.contains(&name.as_str()))?;
-    Some(&compiled(index)?.highlight)
+        .position(|s| s.name == name || s.files.contains(&name.as_str()))
+}
+
+fn by_name(name: &str) -> Option<&'static HighlightConfiguration> {
+    Some(&compiled(named(name)?)?.highlight)
+}
+
+/// A snippet's colours, as [`snippet`] finds them.
+pub enum Snippet<T = Vec<Vec<Span>>> {
+    /// The coloured runs of each line.
+    Coloured(T),
+    /// A language not compiled in, or too much code.
+    Plain,
+    /// Coloured, but without a language embedded in it, such as HTML's
+    /// `<script>`, whose queries are compiling on a thread; ask again soon.
+    Partial(T),
+    /// The language's queries are compiling on a thread; ask again soon.
+    Compiling,
+}
+
+/// The colours of a snippet in `language`, a name or extension such as a
+/// Markdown fence gives (`rust`, `ts`, `sh`). A language's queries take
+/// up to ~50 ms to compile the first time, so that happens on a thread
+/// rather than in a draw.
+pub fn snippet(language: &str, lines: &[String]) -> Snippet {
+    let Some(index) = named(language) else {
+        return Snippet::Plain;
+    };
+    let Poll::Ready(compiled) = poll(index) else {
+        return Snippet::Compiling;
+    };
+    let Some(compiled) = compiled else {
+        return Snippet::Plain;
+    };
+    let source = lines.join("\n");
+    if source.len() > MAX_PARSE_BYTES {
+        return Snippet::Plain;
+    }
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    for line in lines {
+        starts.push(at);
+        at += line.len() + 1;
+    }
+    let waiting = Cell::new(false);
+    let colours = highlight(compiled, &source, &starts, |name| {
+        match poll(named(name)?) {
+            Poll::Ready(compiled) => Some(&compiled?.highlight),
+            Poll::Pending => {
+                waiting.set(true);
+                None
+            }
+        }
+    });
+    match waiting.get() {
+        true => Snippet::Partial(colours),
+        false => Snippet::Coloured(colours),
+    }
+}
+
+/// Language `index`'s queries if they're compiled, or `Pending` while
+/// they compile on a thread, which the first call starts.
+fn poll(index: usize) -> Poll<Option<&'static Compiled>> {
+    const _: () = assert!(SPECS.len() <= 64, "STARTED has a bit per language");
+    static STARTED: AtomicU64 = AtomicU64::new(0);
+    let Some(slot) = slot(index) else {
+        return Poll::Ready(None);
+    };
+    if let Some(compiled) = slot.get() {
+        return Poll::Ready(compiled.as_ref());
+    }
+    if STARTED.fetch_or(1 << index, Ordering::Relaxed) & (1 << index) == 0 {
+        std::thread::spawn(move || compiled(index));
+    }
+    Poll::Pending
 }
 
 /// A coloured run of a line, in bytes from the line's start.
@@ -451,17 +529,24 @@ fn parse(index: usize, lines: &[String]) -> Option<Parsed> {
         at += line.len() + 1;
     }
     Some(Parsed {
-        lines: highlight(compiled, &source, &starts),
+        lines: highlight(compiled, &source, &starts, by_name),
         scopes: scopes(compiled, &source, lines),
         structured: compiled.structure.is_some(),
     })
 }
 
-fn highlight(compiled: &Compiled, source: &str, starts: &[usize]) -> Vec<Vec<Span>> {
+/// The coloured runs of each line of `source`, which start at `starts`;
+/// `inject` gives the queries of a language embedded in it, by name.
+fn highlight(
+    compiled: &Compiled,
+    source: &str,
+    starts: &[usize],
+    mut inject: impl FnMut(&str) -> Option<&'static HighlightConfiguration>,
+) -> Vec<Vec<Span>> {
     let mut lines: Vec<Vec<Span>> = vec![Vec::new(); starts.len()];
     let mut highlighter = Highlighter::new();
     let Ok(events) = highlighter.highlight(&compiled.highlight, source.as_bytes(), None, |name| {
-        by_name(name)
+        inject(name)
     }) else {
         return lines;
     };
@@ -739,6 +824,67 @@ impl Tints {
         let pinned: Vec<&str> = p.sticky(16).iter().map(|s| s.name.as_str()).collect();
         assert_eq!(pinned, ["Tints", "new"]);
         assert!(p.sticky(15).iter().all(|s| s.name != "new"));
+    }
+
+    /// Run in a process of its own, as compiled languages are kept for the
+    /// life of the process and other tests compile every one.
+    #[test]
+    fn a_snippet_never_compiles_an_injected_language_in_the_call() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "diff::syntax::tests::fresh_process_injected_language",
+            ])
+            .env("HEMLOCK_FRESH_PROCESS_TEST", "1")
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    #[test]
+    fn fresh_process_injected_language() {
+        if std::env::var_os("HEMLOCK_FRESH_PROCESS_TEST").is_none() {
+            return;
+        }
+        let line = "<p>hi</p><script>let a = 1;</script>";
+        let lines = [line.to_owned()];
+        let script = line.find("let").unwrap()..line.find("</script>").unwrap();
+        let next = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                match snippet("html", &lines) {
+                    Snippet::Compiling if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    other => return other,
+                }
+            }
+        };
+        let Snippet::Partial(first) = next() else {
+            panic!("HTML colours without JavaScript's while it compiles");
+        };
+        let in_script = |s: &Span| s.start < script.end && script.start < s.end;
+        assert!(!first[0].is_empty(), "the tags are coloured: {first:?}");
+        assert!(!first[0].iter().any(in_script), "{first:?}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let coloured = loop {
+            match snippet("html", &lines) {
+                Snippet::Coloured(lines) => break lines,
+                _ if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                _ => panic!("JavaScript never compiled"),
+            }
+        };
+        assert!(
+            coloured[0].iter().any(|s| s.start == script.start),
+            "`let` takes JavaScript's colour: {coloured:?}"
+        );
     }
 
     #[test]

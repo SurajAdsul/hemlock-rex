@@ -675,7 +675,7 @@ fn a_partial_detail_shows_githubs_warning() {
     }
     assert_eq!(
         draw::status(&d, now()).to_string(),
-        " GitHub said: You do not have permission"
+        "   GitHub said: You do not have permission"
     );
 }
 
@@ -724,7 +724,7 @@ fn a_saved_copy_paints_at_once_and_says_its_refreshing() {
     );
     assert_eq!(
         d.status(now()).to_string(),
-        " Refreshing… showing the copy saved 5m ago"
+        "   Refreshing… showing the copy saved 5m ago"
     );
 
     for key in ["m", "x", "a", "4r"] {
@@ -763,7 +763,7 @@ fn a_failed_refresh_keeps_the_saved_copy_and_says_why() {
     assert!(screen(&d, 100, 30).contains("Status"), "still shown");
     assert_eq!(
         d.status(now()).to_string(),
-        " Couldn't refresh cli/cli#15111: network error: couldn't reach GitHub · showing the copy saved 5m ago"
+        "   Couldn't refresh cli/cli#15111: network error: couldn't reach GitHub · showing the copy saved 5m ago"
     );
     assert!(
         matches!(press(&mut d, "x").as_slice(), [Effect::Say(s)] if s == "cli/cli#15111 shows a saved copy; R loads the current one before acting"),
@@ -794,4 +794,115 @@ fn a_saved_copy_never_replaces_a_fresh_one() {
     });
     assert!(!d.threads.value.as_ref().unwrap().is_empty());
     assert_eq!(d.status(now()).to_string(), "");
+}
+
+#[test]
+fn a_long_title_wraps_to_two_lines_above_its_state_and_the_tabs() {
+    let mut d = pr();
+    d.detail.value.as_mut().unwrap().title = "word ".repeat(40);
+    let shown = screen(&d, 60, 20);
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines[0], "", "{shown}");
+    assert!(
+        lines[1].starts_with("   word word") && !lines[1].contains('…'),
+        "{shown}"
+    );
+    assert!(
+        lines[2].starts_with("   word") && lines[2].ends_with('…'),
+        "{shown}"
+    );
+    assert!(lines[3].contains("cli/cli#15111"), "{shown}");
+    assert!(lines[4].trim_start().starts_with("Summary"), "{shown}");
+    d.detail.value.as_mut().unwrap().title = "Short".into();
+    let shown = screen(&d, 60, 20);
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines[1], "   Short", "{shown}");
+    assert!(lines[2].contains("cli/cli#15111"), "{shown}");
+}
+
+#[test]
+fn the_summary_drops_template_comments_and_rules_off_code() {
+    let mut d = pr();
+    d.detail.value.as_mut().unwrap().body =
+        "<!--\nDescribe the change.\n-->\n\n## Change\n\n```rust\nfn main() {}\n```\n".into();
+    let shown = screen(&d, 80, 40);
+    assert!(!shown.contains("Describe the change"), "{shown}");
+    let lines: Vec<&str> = shown.lines().collect();
+    let heading = lines.iter().position(|l| *l == "   Change").expect(&shown);
+    assert!(lines[heading + 1].starts_with("   ────"), "{shown}");
+    assert!(lines.contains(&"   ┃ fn main() {}"), "{shown}");
+}
+
+#[test]
+fn a_wide_pane_centres_the_page_and_its_key_line() {
+    let d = pr();
+    let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
+    terminal
+        .draw(|f| crate::view::app::draw_screen(f, &d, None, now()))
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let row = |y: u16| -> String { (0..160).map(|x| buffer[(x, y)].symbol()).collect() };
+    let title = d.detail.value.as_ref().unwrap().title.clone();
+    assert_eq!(row(1).trim_end(), format!("{}{title}", " ".repeat(33)));
+    let keys = row(29);
+    assert!(
+        keys.starts_with(&format!("{}←→ tabs", " ".repeat(33))),
+        "{keys}"
+    );
+    assert!(
+        (130..160).all(|x| buffer[(x, 2)].symbol() == " "),
+        "nothing right of the column"
+    );
+}
+
+#[test]
+fn a_narrow_key_line_drops_whole_hints_and_keeps_the_help_key() {
+    let d = pr();
+    for width in [40, 60, 80] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        terminal
+            .draw(|f| crate::view::app::draw_screen(f, &d, None, now()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let keys: String = (0..width).map(|x| buffer[(x, 19)].symbol()).collect();
+        let full = draw::keys(&d).to_string();
+        let hints: Vec<&str> = full.trim().split(" · ").collect();
+        let parts: Vec<&str> = keys.trim().split(" · ").collect();
+        assert_eq!(parts.last(), Some(&"? keys"), "{keys:?}");
+        assert!(parts.len() < hints.len(), "{keys:?}");
+        let (shown, help) = parts.split_at(parts.len() - 1);
+        assert_eq!(shown, &hints[..shown.len()], "{keys:?}");
+        assert_eq!(help, ["? keys"]);
+    }
+}
+
+#[test]
+fn a_title_without_spaces_still_wraps_to_its_second_line() {
+    let mut d = pr();
+    let cjk = "日本語のタイトルを二行目まで折り返して表示するためのとても長いテキストです";
+    let long_word = format!("{} and more", "x".repeat(70));
+    for title in [cjk.to_owned(), long_word] {
+        d.detail.value.as_mut().unwrap().title = title.clone();
+        let shown = screen(&d, 40, 20);
+        let lines: Vec<&str> = shown.lines().collect();
+        // A wide character's second cell reads as a space.
+        assert!(
+            lines[1].chars().count() >= 38 && !lines[1].contains('…'),
+            "the first line fills up: {shown}"
+        );
+        assert!(
+            lines[2].starts_with("   ") && lines[2].ends_with('…'),
+            "{shown}"
+        );
+        assert!(lines[3].contains("cli/cli#15111"), "{shown}");
+    }
+    d.detail.value.as_mut().unwrap().title =
+        "Fix 日本語 handling in the very long title here".into();
+    let shown = screen(&d, 40, 20);
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(
+        lines[1], "   Fix 日 本 語  handling in the very long",
+        "{shown}"
+    );
+    assert_eq!(lines[2], "   title here", "{shown}");
 }

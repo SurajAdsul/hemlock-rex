@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::mem::take;
 
+use crate::diff::syntax::{self, Snippet};
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, LinkType};
 use pulldown_cmark::{Options, Parser, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
@@ -25,11 +26,16 @@ const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
 const ITALIC: Style = Style::new().add_modifier(Modifier::ITALIC);
 const STRIKE: Style = Style::new().add_modifier(Modifier::CROSSED_OUT);
 const BULLETS: [&str; 3] = ["•", "◦", "▪"];
-const CODE_INDENT: &str = "  ";
+/// The rule down the left of a code block, and the columns it takes.
+const CODE_RULE: &str = "┃ ";
+const SUMMARY_MARK: &str = "▾ ";
+const DETAILS_INDENT: usize = 2;
 const TABLE_GAP: &str = "  ";
 
-/// GitHub-flavoured Markdown as terminal lines, wrapped to `width` columns.
-pub fn render(markdown: &str, width: u16) -> Vec<Line<'static>> {
+/// GitHub-flavoured Markdown as terminal lines, wrapped to `width` columns,
+/// and whether they're final: `false` while a code block shows plain
+/// because its language's colours are still compiling.
+fn render(markdown: &str, width: u16) -> (Vec<Line<'static>>, bool) {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -38,7 +44,8 @@ pub fn render(markdown: &str, width: u16) -> Vec<Line<'static>> {
     for event in Parser::new_ext(markdown, options) {
         renderer.event(event);
     }
-    renderer.finish()
+    let complete = !renderer.compiling;
+    (renderer.finish(), complete)
 }
 
 /// Rendered texts kept by width and text, so a screen redrawn every tick
@@ -56,7 +63,7 @@ impl Cache {
     /// reloaded texts don't pile up.
     const MAX: usize = 1000;
 
-    /// [`render`], from the cache when it has this text at this width.
+    /// The text's lines at this width, from the cache when it has them.
     pub fn render(&self, markdown: &str, width: u16) -> Vec<Line<'static>> {
         let mut lines = self.lines.borrow_mut();
         if let Some(rendered) = lines.get(&width).and_then(|texts| texts.get(markdown)) {
@@ -68,7 +75,10 @@ impl Cache {
         }
         #[cfg(test)]
         self.parses.set(self.parses.get() + 1);
-        let rendered = render(markdown, width);
+        let (rendered, complete) = render(markdown, width);
+        if !complete {
+            return rendered;
+        }
         let texts = lines.entry(width).or_default();
         texts.insert(markdown.to_owned(), rendered.clone());
         self.kept.set(self.kept.get() + 1);
@@ -85,6 +95,10 @@ enum Inline {
 /// What every line of a block is prefixed with: quote bars and list indents.
 enum Container {
     Quote,
+    /// A `<details>`: its content indents once its summary has ended.
+    Details {
+        summarised: bool,
+    },
     /// `marker` is shown on the item's first line, then `indent` spaces under it.
     Item {
         marker: Option<Span<'static>>,
@@ -120,6 +134,10 @@ struct Renderer {
     inline: Vec<Inline>,
     links: Vec<LinkStart>,
     code: Option<String>,
+    /// The language a fenced code block names, such as `rust`.
+    code_language: Option<String>,
+    /// A code block showed plain while its language compiles.
+    compiling: bool,
     table: Option<Table>,
 }
 
@@ -167,11 +185,10 @@ impl Renderer {
             }
             Tag::CodeBlock(kind) => {
                 self.open_block();
-                if let CodeBlockKind::Fenced(lang) = kind
-                    && !lang.trim().is_empty()
-                {
-                    self.emit(vec![Span::styled(lang.trim().to_owned(), DIM)]);
-                }
+                self.code_language = match kind {
+                    CodeBlockKind::Fenced(info) => fence_language(&info),
+                    CodeBlockKind::Indented => None,
+                };
                 self.code = Some(String::new());
             }
             Tag::HtmlBlock => self.flush(),
@@ -221,18 +238,23 @@ impl Renderer {
     fn end(&mut self, tag: TagEnd) {
         match tag {
             TagEnd::Paragraph | TagEnd::HtmlBlock => self.close_block(),
-            TagEnd::Heading(_) => {
-                self.close_block();
+            TagEnd::Heading(level) => {
+                self.flush();
+                if let Some(rule) = heading_rule(level) {
+                    self.emit(vec![Span::styled(rule.0.repeat(self.available()), rule.1)]);
+                }
+                self.pending_blank = true;
                 self.styles.pop();
             }
             TagEnd::BlockQuote(_) => {
                 self.close_block();
-                self.containers.pop();
+                self.end_container(|c| matches!(c, Container::Quote));
                 self.styles.pop();
             }
             TagEnd::CodeBlock => {
                 let code = self.code.take().unwrap_or_default();
-                self.code_block(&code);
+                let language = self.code_language.take();
+                self.code_block(&code, language.as_deref());
                 self.pending_blank = true;
             }
             TagEnd::List(_) => {
@@ -242,7 +264,7 @@ impl Renderer {
             }
             TagEnd::Item => {
                 self.flush();
-                self.containers.pop();
+                self.end_container(|c| matches!(c, Container::Item { .. }));
             }
             TagEnd::TableCell => {
                 let cell = single_row(take(&mut self.inline));
@@ -274,6 +296,23 @@ impl Renderer {
                 self.end_image();
             }
             _ => {}
+        }
+    }
+
+    /// Ends the innermost container `is` picks, with any `<details>` left
+    /// open inside it: a `<details>` can't outlive the quote or list item
+    /// it opened in.
+    fn end_container(&mut self, is: fn(&Container) -> bool) {
+        if let Some(at) = self.containers.iter().rposition(is) {
+            self.containers.truncate(at);
+        }
+    }
+
+    /// The innermost `<details>` open in the current quote or list item.
+    fn open_details(&mut self) -> Option<&mut bool> {
+        match self.containers.last_mut() {
+            Some(Container::Details { summarised }) => Some(summarised),
+            _ => None,
         }
     }
 
@@ -391,12 +430,33 @@ impl Renderer {
                 Some(alt) => self.push_text(format!("[image: {}]", decode_entities(alt)), IMAGE),
                 None => self.push_text("[image]".into(), IMAGE),
             },
-            "summary" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            "summary" => {
+                self.html_boundary();
+                self.html_style(name, BOLD, closing);
+                if !closing {
+                    self.push_text(SUMMARY_MARK.into(), DIM);
+                } else if self.table.is_none()
+                    && let Some(summarised) = self.open_details()
+                {
+                    *summarised = true;
+                }
+            }
+            // A table's cells are one row each, so a `<details>` there
+            // shapes nothing.
+            "details" if self.table.is_none() => {
+                self.html_boundary();
+                if !closing {
+                    self.containers
+                        .push(Container::Details { summarised: false });
+                } else if self.open_details().is_some() {
+                    self.containers.pop();
+                }
+            }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 self.html_boundary();
                 self.html_style(name, BOLD, closing);
             }
-            "p" | "div" | "details" | "blockquote" | "ul" | "ol" | "li" | "table" | "tr"
-            | "pre" => {
+            "p" | "div" | "blockquote" | "ul" | "ol" | "li" | "table" | "tr" | "pre" => {
                 self.html_boundary();
             }
             "b" | "strong" => self.html_style(name, BOLD, closing),
@@ -427,15 +487,39 @@ impl Renderer {
         self.pending_blank = true;
     }
 
-    fn code_block(&mut self, code: &str) {
-        let width = self.available().saturating_sub(CODE_INDENT.len()).max(1);
-        for line in code.split_terminator('\n') {
-            let line = line.replace('\t', "    ");
-            for row in code_rows(&line, width) {
-                let spans = match row.is_empty() {
-                    true => Vec::new(),
-                    false => vec![Span::raw(CODE_INDENT), Span::styled(row.to_owned(), CODE)],
-                };
+    /// Code as written, beside a rule, coloured by its language when
+    /// HemLock knows it; a line too long for the width wraps.
+    fn code_block(&mut self, code: &str, language: Option<&str>) {
+        let lines: Vec<String> = code
+            .split_terminator('\n')
+            .map(|line| line.replace('\t', "    "))
+            .collect();
+        let colours = match language.map(|language| code_colours(language, &lines)) {
+            Some(Snippet::Coloured(colours)) => Some(colours),
+            Some(Snippet::Partial(colours)) => {
+                self.compiling = true;
+                Some(colours)
+            }
+            Some(Snippet::Compiling) => {
+                self.compiling = true;
+                None
+            }
+            Some(Snippet::Plain) | None => None,
+        };
+        let width = self.available().saturating_sub(CODE_RULE.width()).max(1);
+        for (no, line) in lines.iter().enumerate() {
+            let runs = colours
+                .as_ref()
+                .and_then(|lines| lines.get(no))
+                .map_or(&[][..], Vec::as_slice);
+            for row in code_rows(line, width) {
+                if row.is_empty() {
+                    self.emit(vec![Span::styled(CODE_RULE.trim_end(), DIM)]);
+                    continue;
+                }
+                let start = row.as_ptr() as usize - line.as_ptr() as usize;
+                let mut spans = vec![Span::styled(CODE_RULE, DIM)];
+                spans.extend(coloured(row, start, runs));
                 self.emit(spans);
             }
         }
@@ -501,6 +585,7 @@ impl Renderer {
             .iter()
             .map(|container| match container {
                 Container::Quote => 2,
+                Container::Details { summarised } => details_indent(*summarised),
                 Container::Item { indent, .. } => *indent,
             })
             .sum();
@@ -512,6 +597,9 @@ impl Renderer {
             .iter_mut()
             .map(|container| match container {
                 Container::Quote => Span::styled("▎ ", DIM),
+                Container::Details { summarised } => {
+                    Span::raw(" ".repeat(details_indent(*summarised)))
+                }
                 Container::Item { marker, indent } => match marker.take_if(|_| first_line) {
                     Some(marker) => marker,
                     None => Span::raw(" ".repeat(*indent)),
@@ -779,12 +867,102 @@ fn aligned_row(
     line
 }
 
+fn details_indent(summarised: bool) -> usize {
+    if summarised { DETAILS_INDENT } else { 0 }
+}
+
+/// H1 to H3 in the accent colour, H4 and below bold; H1 and H2 also take
+/// a rule under them, heavy for H1, as GitHub draws them.
 fn heading_style(level: HeadingLevel) -> Style {
     match level {
-        HeadingLevel::H1 => BOLD.fg(Color::Cyan).add_modifier(Modifier::UNDERLINED),
-        HeadingLevel::H2 => BOLD.fg(Color::Cyan),
+        HeadingLevel::H1 | HeadingLevel::H2 | HeadingLevel::H3 => BOLD.fg(Color::Cyan),
         _ => BOLD,
     }
+}
+
+fn heading_rule(level: HeadingLevel) -> Option<(&'static str, Style)> {
+    match level {
+        HeadingLevel::H1 => Some(("━", Style::new().fg(Color::Cyan))),
+        HeadingLevel::H2 => Some(("─", DIM)),
+        _ => None,
+    }
+}
+
+/// The language a fence's info string names: its first word, as in
+/// `rust,ignore` or `js title="a.js"`, with a few common aliases.
+fn fence_language(info: &str) -> Option<String> {
+    let word = info
+        .trim()
+        .trim_start_matches(['{', '.'])
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '{' | '}'))
+        .next()?
+        .to_ascii_lowercase();
+    let name = match word.as_str() {
+        "" => return None,
+        "shell" | "shellscript" => "bash",
+        "golang" => "go",
+        "py" | "python3" => "python",
+        "patch" => "diff",
+        _ => &word,
+    };
+    Some(name.to_owned())
+}
+
+/// A colour for each run of each line, in bytes from the line's start: a
+/// diff's added and removed lines, or tree-sitter tokens.
+fn code_colours(language: &str, lines: &[String]) -> Snippet<Vec<Vec<(usize, usize, Style)>>> {
+    if language == "diff" {
+        let colour = |line: &str| match line.as_bytes().first() {
+            Some(b'+') => Some(Color::Green),
+            Some(b'-') => Some(Color::Red),
+            Some(b'@') => Some(Color::Cyan),
+            _ => None,
+        };
+        let runs = lines.iter().map(|line| {
+            colour(line).map_or_else(Vec::new, |c| vec![(0, line.len(), Style::new().fg(c))])
+        });
+        return Snippet::Coloured(runs.collect());
+    }
+    match syntax::snippet(language, lines) {
+        syntax::Snippet::Coloured(tokens) => Snippet::Coloured(runs(tokens)),
+        syntax::Snippet::Partial(tokens) => Snippet::Partial(runs(tokens)),
+        syntax::Snippet::Plain => Snippet::Plain,
+        syntax::Snippet::Compiling => Snippet::Compiling,
+    }
+}
+
+fn runs(tokens: Vec<Vec<syntax::Span>>) -> Vec<Vec<(usize, usize, Style)>> {
+    let line = |line: Vec<syntax::Span>| {
+        line.into_iter()
+            .map(|s| (s.start, s.end, Style::new().fg(s.token.colour())))
+            .collect()
+    };
+    tokens.into_iter().map(line).collect()
+}
+
+/// `row`, which starts `start` bytes into its line, split into spans by the line's coloured runs.
+fn coloured(row: &str, start: usize, runs: &[(usize, usize, Style)]) -> Vec<Span<'static>> {
+    let end = start + row.len();
+    let mut spans = Vec::new();
+    let mut at = start;
+    for &(from, to, style) in runs {
+        let (from, to) = (from.max(at), to.min(end));
+        if from >= to {
+            continue;
+        }
+        if from > at {
+            spans.push(Span::raw(row[at - start..from - start].to_owned()));
+        }
+        spans.push(Span::styled(
+            row[from - start..to - start].to_owned(),
+            style,
+        ));
+        at = to;
+    }
+    if at < end {
+        spans.push(Span::raw(row[at - start..].to_owned()));
+    }
+    spans
 }
 
 fn alert_label(kind: BlockQuoteKind) -> (&'static str, Color) {
@@ -849,6 +1027,18 @@ fn decode_entities(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The final lines, once any code block's colours have compiled.
+    fn render(markdown: &str, width: u16) -> Vec<Line<'static>> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let (lines, complete) = super::render(markdown, width);
+            if complete || std::time::Instant::now() > deadline {
+                return lines;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 
     #[test]
     fn the_cache_parses_a_text_once_per_width() {
@@ -915,24 +1105,44 @@ mod tests {
     }
 
     #[test]
-    fn headings_are_bold_with_distinct_levels_and_blank_lines_around() {
-        let md = "intro\n# Title\n## Section\n### Detail\nbody";
-        let lines = render(md, 40);
+    fn headings_rank_by_rule_and_colour_with_blank_lines_around() {
+        let md = "intro\n# Title\n## Section\n### Detail\n#### Minor\nbody";
+        let lines = render(md, 12);
         assert_eq!(
-            text(md, 40),
+            text(md, 12),
             [
-                "intro", "", "Title", "", "Section", "", "Detail", "", "body"
+                "intro",
+                "",
+                "Title",
+                "━━━━━━━━━━━━",
+                "",
+                "Section",
+                "────────────",
+                "",
+                "Detail",
+                "",
+                "Minor",
+                "",
+                "body"
             ]
         );
-        let (h1, h2, h3) = (
-            span(&lines, "Title").style,
-            span(&lines, "Section").style,
-            span(&lines, "Detail").style,
+        let style = |content| span(&lines, content).style;
+        for heading in ["Title", "Section", "Detail", "Minor"] {
+            assert!(has(style(heading), Modifier::BOLD), "{heading}");
+        }
+        assert_eq!(
+            style("━").fg,
+            style("Title").fg,
+            "H1's rule is in its colour"
         );
-        assert!(has(h1, Modifier::BOLD) && has(h2, Modifier::BOLD) && has(h3, Modifier::BOLD));
-        assert_ne!(h1, h2);
-        assert_ne!(h2, h3);
-        assert!(!has(span(&lines, "body").style, Modifier::BOLD));
+        assert_ne!(style("─").fg, style("Section").fg, "H2's rule is quieter");
+        assert_ne!(
+            style("Detail").fg,
+            style("Minor").fg,
+            "H3 is in colour, H4 isn't"
+        );
+        assert_ne!(style("Detail").fg, style("body").fg);
+        assert!(!has(style("body"), Modifier::BOLD));
     }
 
     #[test]
@@ -1019,25 +1229,39 @@ mod tests {
     }
 
     #[test]
-    fn code_blocks_keep_lines_and_wrap_what_does_not_fit() {
-        let md = "```rust\nfn main() {\n    let x = 1;\n}\n```\nafter";
+    fn code_blocks_keep_lines_beside_a_rule_and_wrap_what_does_not_fit() {
+        let md = "```rust\nfn main() {\n\n    let x = 1;\n}\n```\nafter";
         assert_eq!(
             text(md, 40),
-            [
-                "rust",
-                "  fn main() {",
-                "      let x = 1;",
-                "  }",
-                "",
-                "after"
-            ]
+            ["┃ fn main() {", "┃", "┃     let x = 1;", "┃ }", "", "after"]
         );
-        assert_eq!(text("    abcdefghij", 8), ["  abcdef", "  ghij"]);
+        assert_eq!(text("    abcdefghij", 8), ["┃ abcdef", "┃ ghij"]);
         assert_eq!(
-            text("```\nwarning: needs the scope\n```", 14),
-            ["  warning:", "  needs the", "  scope"]
+            text("```\nwarning: needs the scope\n```", 13),
+            ["┃ warning:", "┃ needs the", "┃ scope"]
         );
-        assert_ne!(span(&render(md, 40), "fn main").style, Style::new());
+    }
+
+    #[test]
+    fn fenced_code_takes_its_languages_colours() {
+        let lines = render("```rs,ignore\nfn main() { let s = \"hi\"; }\n```", 40);
+        assert_eq!(span(&lines, "fn").style.fg, Some(Color::Magenta));
+        assert_eq!(span(&lines, "\"hi\"").style.fg, Some(Color::Green));
+        assert_eq!(span(&lines, "┃").style, DIM);
+        let wrapped = render("```python\nx = 'a long string that wraps'\n```", 16);
+        assert_eq!(
+            wrapped.iter().map(Line::to_string).collect::<Vec<_>>(),
+            ["┃ x = 'a long", "┃ string that", "┃ wraps'"]
+        );
+        assert_eq!(span(&wrapped, "wraps'").style.fg, Some(Color::Green));
+        assert_eq!(span(&wrapped, "string").style.fg, Some(Color::Green));
+        let diff = render("```diff\n@@ -1 +1 @@\n-old\n+new\n same\n```", 40);
+        assert_eq!(span(&diff, "-old").style.fg, Some(Color::Red));
+        assert_eq!(span(&diff, "+new").style.fg, Some(Color::Green));
+        assert_eq!(span(&diff, "same").style.fg, None);
+        for plain in ["```text\nfn main() {}\n```", "```\nfn main() {}\n```"] {
+            assert_eq!(span(&render(plain, 40), "fn main").style, Style::new());
+        }
     }
 
     #[test]
@@ -1079,12 +1303,96 @@ mod tests {
     }
 
     #[test]
-    fn details_show_the_summary_in_bold_then_the_content() {
-        let md = "<details>\n<summary>More &amp; more</summary>\n\nHidden text.\n\n</details>\n";
+    fn details_show_the_summary_open_with_the_content_indented_under_it() {
+        let md =
+            "<details>\n<summary>More &amp; more</summary>\n\nHidden text.\n\n</details>\n\nAfter.";
         let lines = render(md, 40);
-        assert_eq!(text(md, 40), ["More & more", "", "Hidden text."]);
+        assert_eq!(
+            text(md, 40),
+            ["▾ More & more", "", "  Hidden text.", "", "After."]
+        );
         assert!(has(span(&lines, "More").style, Modifier::BOLD));
         assert!(!has(span(&lines, "Hidden").style, Modifier::BOLD));
+        assert_eq!(
+            text(
+                "<details><summary>Logs</summary>\n\n```\nok\n```\n</details>",
+                40
+            ),
+            ["▾ Logs", "", "  ┃ ok"]
+        );
+    }
+
+    #[test]
+    fn details_end_with_the_quote_or_list_item_they_open_in() {
+        let quoted = "> <details><summary>S</summary>\n>\n> quoted\n\nafter\n\nmore";
+        assert_eq!(
+            text(quoted, 40),
+            ["▎ ▾ S", "▎", "▎   quoted", "", "after", "", "more"]
+        );
+        let item = "- <details><summary>S</summary>\n\n  body\n- next\n\nafter";
+        assert_eq!(
+            text(item, 40),
+            ["• ▾ S", "", "    body", "", "• next", "", "after"]
+        );
+        let closed_outside =
+            "- <details><summary>S</summary>\n\n  body\n\n</details>\n\nafter\n\n- next";
+        assert_eq!(
+            text(closed_outside, 40),
+            ["• ▾ S", "", "    body", "", "after", "", "• next"]
+        );
+    }
+
+    #[test]
+    fn stray_or_misplaced_details_tags_leave_the_rest_alone() {
+        let table = "| a | b |\n|---|---|\n| <details><summary>x</summary> | y |\n\nafter";
+        assert_eq!(text(table, 40), ["a    b", "──────", "▾ x  y", "", "after"]);
+        assert_eq!(
+            text("text</summary>\n\nmore\n\n</details>\n\nafter", 40),
+            ["text", "", "more", "", "after"]
+        );
+        let unsummarised = "<details><summary>Outer</summary>\n\n<details>\n\ninner\n\n</details>\n\nouter rest\n\n</details>\n\nafter";
+        assert_eq!(
+            text(unsummarised, 40),
+            ["▾ Outer", "", "  inner", "", "  outer rest", "", "after"]
+        );
+    }
+
+    #[test]
+    fn nested_release_notes_indent_each_level() {
+        let md = "<details>\n<summary>Release Notes</summary>\n\n<details>\n<summary>owner/repo (pkg)</summary>\n\n### v1\n\n- fix\n\n</details>\n\n</details>\n\nafter";
+        assert_eq!(
+            text(md, 40),
+            [
+                "▾ Release Notes",
+                "",
+                "  ▾ owner/repo (pkg)",
+                "",
+                "    v1",
+                "",
+                "    • fix",
+                "",
+                "after"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pr_template_shows_only_what_the_author_wrote() {
+        let md = "<!--\nThank you for contributing!\n\nKeep it short.\n-->\n\n<!-- List related issues. -->\n\nRelated to #1.\n\n### Description\n\n<!--\nWhat's the problem?\n-->\n\nIt revokes the token.\n\n### How did you test this change?\n\n<!--\nReport only what you ran.\n-->\n\nI ran it.\n";
+        assert_eq!(
+            text(md, 40),
+            [
+                "Related to #1.",
+                "",
+                "Description",
+                "",
+                "It revokes the token.",
+                "",
+                "How did you test this change?",
+                "",
+                "I ran it."
+            ]
+        );
     }
 
     #[test]
@@ -1141,14 +1449,14 @@ You can trigger Dependabot actions by commenting on this PR:
                 "",
                 "──────────────────────────────────────────────────",
                 "",
-                "Dependabot commands and options",
+                "▾ Dependabot commands and options",
                 "",
-                "You can trigger Dependabot actions by commenting",
-                "on this PR:",
+                "  You can trigger Dependabot actions by commenting",
+                "  on this PR:",
                 "",
-                "• @dependabot rebase will rebase this PR",
-                "• @dependabot ignore this dependency will close",
-                "  this PR and stop Dependabot",
+                "  • @dependabot rebase will rebase this PR",
+                "  • @dependabot ignore this dependency will close",
+                "    this PR and stop Dependabot",
             ]
         );
     }

@@ -1016,6 +1016,10 @@ impl Screen for Detail {
     fn keys(&self) -> Line<'static> {
         draw::keys(self)
     }
+
+    fn page(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

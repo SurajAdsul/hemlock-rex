@@ -6,6 +6,7 @@
 //! terminal, `gh` or Rex.
 
 use super::control::{self, Incoming, Request};
+use super::line;
 use crate::forge::{
     Action, CheckGroup, Depth, Detail, Forge, ForgeError, ItemRef, ItemState, Kind, Listing, Scope,
     Thread,
@@ -55,6 +56,25 @@ pub trait Screen {
     /// The time this screen asked for with `Effect::WakeIn` has come.
     fn wake(&mut self) -> Vec<Effect> {
         Vec::new()
+    }
+    /// Reads like a page, so it and its status and key lines draw in the
+    /// centred [`PAGE_WIDTH`] column rather than across a wide pane.
+    fn page(&self) -> bool {
+        false
+    }
+}
+
+/// The page column: 96 columns of text plus the 3-column gutter and the
+/// 1-column margin page screens draw inside it.
+const PAGE_WIDTH: u16 = 100;
+
+/// `area` narrowed to [`PAGE_WIDTH`] and centred; all of it when narrower.
+fn page_column(area: Rect) -> Rect {
+    let width = area.width.min(PAGE_WIDTH);
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        width,
+        ..area
     }
 }
 
@@ -878,27 +898,8 @@ impl App {
         let Some(Slot { screen: top, .. }) = self.stack.last() else {
             return;
         };
-        let status_line = match &self.message {
-            Some(Message {
-                text, warn: true, ..
-            }) => Line::from(format!(" {text}")).fg(Color::Red),
-            Some(Message { text, .. }) => Line::from(format!(" {text}")).fg(Color::Cyan),
-            None => top.status(now),
-        };
-        let width = usize::from(frame.area().width.max(1));
-        let rows = status_line.width().div_ceil(width).clamp(1, 3) as u16;
-        let [body, status, footer] = Layout::vertical([
-            Constraint::Fill(1),
-            Constraint::Length(rows),
-            Constraint::Length(1),
-        ])
-        .areas(frame.area());
-        top.draw(frame, body, now);
-        frame.render_widget(
-            Paragraph::new(status_line).wrap(Wrap { trim: false }),
-            status,
-        );
-        frame.render_widget(top.keys(), footer);
+        let message = self.message.as_ref().map(|m| (m.text.as_str(), m.warn));
+        draw_screen(frame, top.as_ref(), message, now);
     }
 }
 
@@ -922,6 +923,77 @@ fn crashed(panic: &(dyn std::any::Any + Send)) -> String {
         .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
         .unwrap_or("no message");
     format!("HemLock hit a bug ({what}); please report it")
+}
+
+/// `top` above its status line (a message, `(text, warn)`, when there is
+/// one) and its key line. A page screen draws in the centred page column.
+/// The status and key lines start at the column's edge when they fit from
+/// there, else further left, down to one column in from the pane's edge.
+/// A status line that fits nowhere wraps from the column's edge, every
+/// line indented; a key line drops whole hints from its end to fit.
+pub fn draw_screen(
+    frame: &mut Frame,
+    top: &dyn Screen,
+    message: Option<(&str, bool)>,
+    now: jiff::Timestamp,
+) {
+    let pane = frame.area();
+    let column = if top.page() { page_column(pane) } else { pane };
+    let (status_indent, status_line) = match message {
+        // A message starts where the screen's own status line does.
+        Some((text, warn)) => {
+            let colour = if warn { Color::Red } else { Color::Cyan };
+            let indent = if top.page() { 3 } else { 1 };
+            (indent, Line::from(text.to_owned()).fg(colour))
+        }
+        None => line::unindent(top.status(now)),
+    };
+    let (keys_indent, keys) = line::unindent(top.keys());
+    let right = pane.right();
+    let edge = (pane.x + 1).min(right);
+    // Where a line `width` wide that's indented `indent` starts.
+    let natural = |indent: usize| column.x.saturating_add(indent as u16).min(right);
+    let start = |indent: usize, width: usize| {
+        let at = natural(indent);
+        let shifted = usize::from(right).saturating_sub(width) as u16;
+        if usize::from(at) + width <= usize::from(right) || shifted < edge {
+            at
+        } else {
+            shifted
+        }
+    };
+    let keys = line::fit_hints(keys, usize::from(right - natural(keys_indent).min(edge)));
+    let status_x = start(status_indent, status_line.width());
+    let keys_x = start(keys_indent, keys.width());
+    let rows = status_line
+        .width()
+        .div_ceil(usize::from((right - status_x).max(1)))
+        .clamp(1, 3) as u16;
+    let [body, status, footer] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(rows),
+        Constraint::Length(1),
+    ])
+    .areas(pane);
+    let from = |x: u16, area: Rect| Rect {
+        x,
+        width: right - x,
+        ..area
+    };
+    top.draw(
+        frame,
+        Rect {
+            x: column.x,
+            width: column.width,
+            ..body
+        },
+        now,
+    );
+    frame.render_widget(
+        Paragraph::new(status_line).wrap(Wrap { trim: false }),
+        from(status_x, status),
+    );
+    frame.render_widget(keys, from(keys_x, footer));
 }
 
 pub fn open_browser(url: &str) -> Result<()> {
