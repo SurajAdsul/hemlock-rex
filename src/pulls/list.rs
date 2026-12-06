@@ -835,14 +835,18 @@ struct RowStyle {
     width: usize,
     paint: Paint,
     /// The widest number and right-hand figures of the rows, so one-line
-    /// rows line them up.
+    /// rows line them up; 0 for two-line rows, which don't.
     numbers: usize,
     rights: usize,
 }
 
 impl RowStyle {
     fn new(entries: &[Entry], queue: bool, width: usize, paint: Paint) -> RowStyle {
-        let widest = |f: &dyn Fn(&Entry) -> usize| entries.iter().map(f).max().unwrap_or(0);
+        let one_line = paint.design.rows == design::Rows::OneLine;
+        let widest = |f: &dyn Fn(&Entry) -> usize| match one_line {
+            true => entries.iter().map(f).max().unwrap_or(0),
+            false => 0,
+        };
         RowStyle {
             numbers: widest(&|e| e.item().map_or(0, |item| number(item, queue).width())),
             rights: widest(&|e| match e {
