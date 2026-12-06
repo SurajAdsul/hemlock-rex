@@ -5,7 +5,7 @@
 
 use super::draw::{INDENT, dim, duration, outcome_mark, outcome_word};
 use crate::forge::joblog::{Item, LineKind, LogLine, StepLog};
-use crate::forge::{CheckGroup, CheckJob, ForgeError, JobLog, Outcome, Step};
+use crate::forge::{CheckGroup, CheckJob, ForgeError, JobAnswer, JobLog, JobRun, Outcome, Step};
 use crate::view::line::{spread, truncate};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -68,7 +68,7 @@ enum Follow {
 /// fresh each frame, as the cursor and running times change; the rest is
 /// kept until the width, the folds or the job change.
 struct Laid {
-    key: (usize, BTreeSet<Fold>, u64),
+    key: (usize, BTreeSet<Fold>, u64, bool),
     rows: Vec<Row>,
 }
 
@@ -84,8 +84,22 @@ pub struct JobView {
     pub run: Option<u64>,
     number: Option<u64>,
     attempt: Option<u32>,
+    /// The job as the checks list has it: its name, state and link.
     pub job: CheckJob,
+    /// The job as its own answer has it, with its steps; `None` until the
+    /// first answer.
+    steps: Option<JobRun>,
+    /// Why the steps couldn't be loaded, while none are.
+    steps_error: Option<ForgeError>,
+    /// The tag of the last answer, which the next ask sends.
+    etag: Option<String>,
+    /// An ask for the steps is on its way.
+    steps_asked: bool,
     log: LogState,
+    /// The log as it came, dealt to the steps again when they change.
+    raw: Option<JobLog>,
+    /// The view went to the log's last error once.
+    settled: bool,
     open: BTreeSet<Fold>,
     pick: Fold,
     /// The error `n` and `N` count from.
@@ -109,12 +123,13 @@ const WHOLE_LOG: u32 = 0;
 const LOG_RETRIES: u32 = 3;
 
 impl JobView {
-    /// The job's steps paint at once from the checks; `wants_log` says
-    /// whether its log is to be fetched.
+    /// The job's name and state paint at once from the checks; its steps
+    /// once its own answer comes ([`JobView::wants_steps`]), and its log
+    /// once it's done ([`JobView::wants_log`]).
     pub fn new(group: &CheckGroup, job: CheckJob) -> JobView {
         let log = if group.run.is_none() || job.id.is_none() {
             LogState::Outside
-        } else if finished(job.outcome) {
+        } else if job.outcome.finished() {
             LogState::Loading
         } else {
             LogState::Waiting
@@ -125,7 +140,13 @@ impl JobView {
             number: group.number,
             attempt: group.attempt,
             job,
+            steps: None,
+            steps_error: None,
+            etag: None,
+            steps_asked: false,
             log,
+            raw: None,
+            settled: false,
             open: BTreeSet::new(),
             pick: Fold::Step(WHOLE_LOG),
             error: None,
@@ -135,9 +156,25 @@ impl JobView {
             follow: Cell::new(Follow::Pick),
             laid: RefCell::new(None),
         };
-        view.pick = Fold::Step(view.steps().first().map_or(WHOLE_LOG, |s| s.number));
-        view.open_failed_or_running();
+        if matches!(view.log, LogState::Outside) {
+            view.open_failed_or_running();
+        }
         view
+    }
+
+    /// The job's id and the tag to ask with, when its steps are to be
+    /// asked for: not yet known, or the job isn't done, and no ask is on
+    /// its way. `force` asks though one is, which may have hung.
+    pub fn wants_steps(&mut self, force: bool) -> Option<(u64, Option<String>)> {
+        let id = self.job.id?;
+        let wanted = !matches!(self.log, LogState::Outside)
+            && self.steps.as_ref().is_none_or(|r| !r.outcome.finished())
+            && (force || !self.steps_asked);
+        if !wanted {
+            return None;
+        }
+        self.steps_asked = true;
+        Some((id, self.etag.clone()))
     }
 
     /// The job's id, when its log is still to be fetched.
@@ -171,27 +208,68 @@ impl JobView {
         self.retry()
     }
 
+    /// The job's own answer, unless the checks list has heard it finish
+    /// since: a job that finished stays finished.
+    fn fresher(&self) -> Option<&JobRun> {
+        self.steps
+            .as_ref()
+            .filter(|r| r.outcome.finished() || !self.job.outcome.finished())
+    }
+
+    /// The job's state, from whichever of its own answer and the checks
+    /// list is the fresher.
+    pub fn outcome(&self) -> Outcome {
+        self.fresher().map_or(self.job.outcome, |r| r.outcome)
+    }
+
+    fn times(&self) -> (Option<jiff::Timestamp>, Option<jiff::Timestamp>) {
+        match self.fresher() {
+            Some(run) => (run.started, run.finished),
+            None => (self.job.started, self.job.finished),
+        }
+    }
+
     /// Whether the job is still running or queued, so it has no log yet.
     pub fn running(&self) -> bool {
         matches!(self.log, LogState::Waiting)
     }
 
-    /// GitHub's steps, or one standing for the whole log when it gave none.
-    fn steps(&self) -> Cow<'_, [Step]> {
-        if !self.job.steps.is_empty() {
-            return Cow::Borrowed(&self.job.steps);
+    /// What the poll compares to tell whether anything changed: the job's
+    /// state and its steps'.
+    pub fn fingerprint(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.outcome().hash(hasher);
+        for step in self.steps.iter().flat_map(|r| &r.steps) {
+            (step.number, step.outcome, step.started, step.finished).hash(hasher);
         }
+    }
+
+    /// GitHub's steps, or one standing for the whole log when it gave
+    /// none or they couldn't be loaded; none while they load.
+    fn steps(&self) -> Cow<'_, [Step]> {
+        if let Some(run) = &self.steps
+            && !run.steps.is_empty()
+        {
+            return Cow::Borrowed(&run.steps);
+        }
+        let known = self.steps.is_some()
+            || self.steps_error.is_some()
+            || matches!(self.log, LogState::Outside);
+        if !known {
+            return Cow::Owned(Vec::new());
+        }
+        let (started, finished) = self.times();
         Cow::Owned(vec![Step {
             number: WHOLE_LOG,
             name: "Log".to_owned(),
-            outcome: self.job.outcome,
-            started: self.job.started,
-            finished: self.job.finished,
+            outcome: self.outcome(),
+            started,
+            finished,
         }])
     }
 
     /// Opens the failed steps (or the cancelled ones), else the running
-    /// one, and picks the first of them.
+    /// one, and picks the first of them, else the first step.
     fn open_failed_or_running(&mut self) {
         let steps = self.steps();
         let with = |o: Outcome| -> Vec<u32> {
@@ -208,32 +286,56 @@ impl JobView {
         if opened.is_empty() {
             opened = with(Outcome::Running).into_iter().take(1).collect();
         }
-        if let Some(&first) = opened.first() {
+        let first = opened.first().or(steps.first().map(|s| &s.number)).copied();
+        if let Some(first) = first {
             self.pick = Fold::Step(first);
             self.follow.set(Follow::Pick);
         }
         self.open.extend(opened.into_iter().map(Fold::Step));
     }
 
-    /// The job as the latest checks have it. A running step that moved on
-    /// opens the next, and the cursor follows it if it was on the last;
-    /// once the job finishes its failed steps open and its log is fetched.
-    /// Folds the person opened stay open. The job's id when its log is to
-    /// be fetched now, once, as it finishes.
+    /// The job as the latest checks have it. Once it finishes, its log is
+    /// fetched: the job's id when that's now, once.
     pub fn update(&mut self, job: CheckJob) -> Option<u64> {
         if job == self.job {
             return None;
         }
-        let was_running = running_step(&self.job.steps);
-        let wait = matches!(self.log, LogState::Waiting);
         self.job = job;
         self.generation += 1;
-        if wait && finished(self.job.outcome) {
-            self.log = LogState::Loading;
-            self.open_failed_or_running();
-            return self.wants_log();
+        self.finish()
+    }
+
+    /// Its steps as the job's own answer has them. A running step that
+    /// moved on opens the next, and the cursor follows it if it was on the
+    /// last; once the job finishes its failed steps open and its log is
+    /// fetched: the job's id when that's now, once. Folds the person
+    /// opened stay open.
+    pub fn steps_came(&mut self, result: &Result<JobAnswer, ForgeError>) -> Option<u64> {
+        self.steps_asked = false;
+        let (run, etag) = match result {
+            Ok(JobAnswer::Unchanged) => return None,
+            Ok(JobAnswer::Changed { run, etag }) => (run, etag),
+            Err(err) => {
+                if self.steps.is_none() {
+                    self.steps_error = Some(err.clone());
+                    self.generation += 1;
+                    self.first_steps();
+                }
+                return None;
+            }
+        };
+        self.etag = etag.clone();
+        self.steps_error = None;
+        let first = self.steps.is_none();
+        let was_running = self.steps.as_ref().and_then(|r| running_step(&r.steps));
+        if self.steps.as_ref() == Some(run) {
+            return None;
         }
-        if let Some(now) = running_step(&self.job.steps)
+        self.steps = Some(run.clone());
+        self.generation += 1;
+        if first {
+            self.first_steps();
+        } else if let Some(now) = running_step(&run.steps)
             && Some(now) != was_running
         {
             self.open.insert(Fold::Step(now));
@@ -242,22 +344,59 @@ impl JobView {
                 self.follow.set(Follow::Pick);
             }
         }
-        None
+        let fetch = self.finish();
+        self.deal();
+        fetch
     }
 
-    /// The log arrived: each failed step that's open opens the group with
-    /// its last error, and the view goes to the first one's last error.
+    /// The first steps, or the knowledge there are none: the cursor and
+    /// the open steps are placed, and a log already here is dealt out.
+    fn first_steps(&mut self) {
+        self.open_failed_or_running();
+        self.deal();
+    }
+
+    /// The job finished while its log waited: its failed steps open, and
+    /// the job's id says to fetch its log.
+    fn finish(&mut self) -> Option<u64> {
+        if !matches!(self.log, LogState::Waiting) || !self.outcome().finished() {
+            return None;
+        }
+        self.log = LogState::Loading;
+        self.open_failed_or_running();
+        self.wants_log()
+    }
+
+    /// The log arrived: it's dealt out to the steps once they're known.
     pub fn arrive(&mut self, result: &Result<JobLog, ForgeError>) {
         self.generation += 1;
-        let log = match result {
-            Ok(log) => log,
-            Err(err) => {
-                self.log = LogState::Failed(err.clone());
-                return;
+        match result {
+            Ok(log) => {
+                self.raw = Some(log.clone());
+                self.deal();
             }
+            Err(err) => self.log = LogState::Failed(err.clone()),
+        }
+    }
+
+    /// Deals the log out to the steps, once both are here. The first time,
+    /// each failed step that's open opens the group with its last error,
+    /// and the view goes to the first one's last error.
+    fn deal(&mut self) {
+        let Some(log) = &self.raw else {
+            return;
         };
         let steps = self.steps().into_owned();
+        if steps.is_empty() {
+            return;
+        }
         let split = log.split(&steps);
+        self.generation += 1;
+        if self.settled {
+            self.log = LogState::Ready(split);
+            return;
+        }
+        self.settled = true;
         let mut first = None;
         for (step, part) in steps.iter().zip(&split) {
             let opened = self.open.contains(&Fold::Step(step.number));
@@ -391,15 +530,16 @@ impl JobView {
         self.scroll.set(top);
     }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
+    /// `note` says why the steps aren't being refreshed, when they aren't.
+    pub fn draw(&self, frame: &mut Frame, area: Rect, now: jiff::Timestamp, note: Option<&str>) {
         let width = usize::from(area.width);
-        let head = self.head(now);
+        let head = self.head(now, note);
         let [top, body] =
             Layout::vertical([Constraint::Length(head.len() as u16), Constraint::Fill(1)])
                 .areas(area);
         frame.render_widget(Paragraph::new(head), top);
         let height = usize::from(body.height).max(1);
-        self.lay_out(width);
+        self.lay_out(width, note.is_some());
         let laid = self.laid.borrow();
         let Some(laid) = laid.as_ref() else {
             return;
@@ -458,15 +598,16 @@ impl JobView {
         frame.render_widget(Paragraph::new(shown), body);
     }
 
-    /// The check's name, then its state, how long it took and its run.
-    fn head(&self, now: jiff::Timestamp) -> Vec<Line<'static>> {
+    /// The check's name, then its state, how long it took and its run,
+    /// then why it isn't refreshed, if it isn't.
+    fn head(&self, now: jiff::Timestamp, note: Option<&str>) -> Vec<Line<'static>> {
         let mut state = vec![
-            outcome_mark(self.job.outcome),
+            outcome_mark(self.outcome()),
             Span::raw(" "),
-            Span::raw(state_words(
-                self.job.outcome,
-                took(self.job.started, self.job.finished, self.job.outcome, now),
-            )),
+            Span::raw(state_words(self.outcome(), {
+                let (started, finished) = self.times();
+                took(started, finished, self.outcome(), now)
+            })),
         ];
         match (self.number, self.attempt) {
             (Some(n), Some(a)) if a > 1 => state.push(dim(format!(" · run #{n}, attempt {a}"))),
@@ -478,15 +619,19 @@ impl JobView {
         }
         let mut second = vec![Span::raw(INDENT)];
         second.extend(state);
-        vec![
+        let mut lines = vec![
             Line::from(vec![
                 Span::raw(INDENT),
                 dim(format!("{} · ", self.group)),
                 Span::raw(self.job.name.clone()).bold(),
             ]),
             Line::from(second),
-            Line::default(),
-        ]
+        ];
+        if let Some(note) = note {
+            lines.push(Line::from(vec![Span::raw(INDENT), dim(note.to_owned())]));
+        }
+        lines.push(Line::default());
+        lines
     }
 
     /// A step's or group's row, with the cursor if it's picked.
@@ -556,9 +701,10 @@ impl JobView {
         }
     }
 
-    /// Lays the rows out for `width`, unless they already are.
-    fn lay_out(&self, width: usize) {
-        let key = (width, self.open.clone(), self.generation);
+    /// Lays the rows out for `width`, unless they already are. `quiet`
+    /// when the steps aren't being refreshed, as the head then says.
+    fn lay_out(&self, width: usize, quiet: bool) {
+        let key = (width, self.open.clone(), self.generation, quiet);
         if self.laid.borrow().as_ref().is_some_and(|l| l.key == key) {
             return;
         }
@@ -577,6 +723,17 @@ impl JobView {
                 &mut rows,
                 "This check isn't a GitHub Actions job, so its log isn't here. o opens its page.",
             );
+        }
+        if let Some(err) = &self.steps_error {
+            note(
+                &mut rows,
+                &format!(
+                    "Couldn't load the steps: {err}. R tries again; o opens the job on GitHub."
+                ),
+            );
+        }
+        if steps.is_empty() {
+            note(&mut rows, "Loading the steps…");
         }
         for (index, step) in steps.iter().enumerate() {
             let fold = Fold::Step(step.number);
@@ -605,11 +762,11 @@ impl JobView {
             }
             rows.push(Row::Text(Line::default()));
         }
-        if self.running() {
+        if self.running() && !quiet {
             rows.push(Row::Text(Line::default()));
             rows.push(Row::Text(Line::from(vec![
                 Span::raw(INDENT),
-                dim("Still running: the steps refresh every few seconds."),
+                dim("Still running: its steps refresh every 10 s, less often while nothing changes."),
             ])));
         }
         *self.laid.borrow_mut() = Some(Laid { key, rows });
@@ -665,10 +822,6 @@ impl JobView {
             }
         }
     }
-}
-
-fn finished(outcome: Outcome) -> bool {
-    !matches!(outcome, Outcome::Running | Outcome::Queued)
 }
 
 fn running_step(steps: &[Step]) -> Option<u32> {

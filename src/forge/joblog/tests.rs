@@ -1,14 +1,10 @@
 use super::*;
-use crate::forge::{CheckJob, Outcome, Step};
+use crate::forge::{JobRun, Outcome, Step};
 
-/// A job of cli/cli#15111's recorded checks, by id.
-fn job(id: u64) -> CheckJob {
-    let (_, _, checks, _) = crate::forge::github::sample().unwrap();
-    checks
-        .into_iter()
-        .flat_map(|g| g.jobs)
-        .find(|j| j.id == Some(id))
-        .unwrap()
+/// A job of cli/cli#15111's recorded checks, by id, as its REST answer
+/// has it.
+fn job(id: u64) -> JobRun {
+    crate::forge::github::sample_runs().unwrap()[&id].clone()
 }
 
 /// cli/cli's govulncheck job on Linux: failed in its fourth step, with a
@@ -19,19 +15,19 @@ const GOVULNCHECK: u64 = 145313631391;
 /// `Post job cleanup.`.
 const WINDOWS: u64 = 145313665102;
 
-fn govulncheck() -> (CheckJob, JobLog) {
+fn govulncheck() -> (JobRun, JobLog) {
     let log = JobLog::parse(include_bytes!("../github/fixtures/job-log.txt"));
     (job(GOVULNCHECK), log)
 }
 
-fn windows() -> (CheckJob, JobLog) {
+fn windows() -> (JobRun, JobLog) {
     let log = JobLog::parse(include_bytes!("../github/fixtures/job-log-windows.txt"));
     (job(WINDOWS), log)
 }
 
 /// Each step's name, and the first and last thing shown in it: a line's
 /// text, or a group's title.
-fn outline(job: &CheckJob, steps: &[StepLog]) -> Vec<(String, String, String)> {
+fn outline(job: &JobRun, steps: &[StepLog]) -> Vec<(String, String, String)> {
     let shown = |item: &Item| match item {
         Item::Line(line) => line.text.clone(),
         Item::Group { title, .. } => format!("▸ {title}"),

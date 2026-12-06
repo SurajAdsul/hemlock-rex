@@ -3,8 +3,8 @@
 
 use crate::forge::{
     Change, CheckGroup, CheckJob, Ci, Detail, DetailKind, Event, EventKind, FileChange, IssueState,
-    ItemRef, MergeMethod, MergeStatus, Outcome, PrDetail, PrState, RepoId, Review, ReviewState,
-    Reviewer, Size, Step, Thread, ThreadComment,
+    ItemRef, JobRun, MergeMethod, MergeStatus, Outcome, PrDetail, PrState, RepoId, Review,
+    ReviewState, Reviewer, Size, Step, Thread, ThreadComment,
 };
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -569,11 +569,20 @@ struct RawCheckRun {
     started_at: Option<jiff::Timestamp>,
     completed_at: Option<jiff::Timestamp>,
     details_url: Option<String>,
-    steps: Option<Nodes<RawStep>>,
+}
+
+/// A job's REST answer, `repos/<repo>/actions/jobs/<id>`.
+#[derive(Deserialize)]
+struct RawJob {
+    status: String,
+    conclusion: Option<String>,
+    started_at: Option<jiff::Timestamp>,
+    completed_at: Option<jiff::Timestamp>,
+    #[serde(default)]
+    steps: Vec<RawStep>,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RawStep {
     number: u32,
     name: String,
@@ -592,8 +601,12 @@ struct RawContext {
     created_at: Option<jiff::Timestamp>,
 }
 
+/// A check run's or step's state. GraphQL spells them in capitals and REST
+/// in lower case.
 fn outcome(status: &str, conclusion: Option<&str>) -> Outcome {
-    match (status, conclusion) {
+    let status = status.to_ascii_uppercase();
+    let conclusion = conclusion.map(str::to_ascii_uppercase);
+    match (status.as_str(), conclusion.as_deref()) {
         ("COMPLETED", Some("SUCCESS")) => Outcome::Passed,
         ("COMPLETED", Some("SKIPPED")) => Outcome::Skipped,
         ("COMPLETED", Some("CANCELLED")) => Outcome::Cancelled,
@@ -653,19 +666,6 @@ pub fn checks(data: &Value) -> Result<Vec<CheckGroup>> {
                     started: r.started_at,
                     finished: r.completed_at,
                     url: r.details_url,
-                    steps: r
-                        .steps
-                        .map(|s| s.nodes)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|s| Step {
-                            number: s.number,
-                            outcome: outcome(&s.status, s.conclusion.as_deref()),
-                            name: s.name,
-                            started: s.started_at,
-                            finished: s.completed_at,
-                        })
-                        .collect(),
                 })
                 .collect();
             CheckGroup {
@@ -696,13 +696,12 @@ pub fn checks(data: &Value) -> Result<Vec<CheckGroup>> {
                     outcome: match c.state.as_str() {
                         "SUCCESS" => Outcome::Passed,
                         "FAILURE" | "ERROR" => Outcome::Failed,
-                        _ => Outcome::Running,
+                        _ => Outcome::Waiting,
                     },
                     name: c.context,
                     started: c.created_at,
                     finished: None,
                     url: c.target_url,
-                    steps: Vec::new(),
                 })
                 .collect(),
         });
@@ -712,4 +711,25 @@ pub fn checks(data: &Value) -> Result<Vec<CheckGroup>> {
     }
     groups.sort_by_key(|g| g.jobs.iter().map(|j| j.outcome).min());
     Ok(groups)
+}
+
+/// A job's REST answer: its state and its steps.
+pub fn job_run(data: &Value) -> Result<JobRun> {
+    let job: RawJob = Deserialize::deserialize(data)?;
+    Ok(JobRun {
+        outcome: outcome(&job.status, job.conclusion.as_deref()),
+        started: job.started_at,
+        finished: job.completed_at,
+        steps: job
+            .steps
+            .into_iter()
+            .map(|s| Step {
+                number: s.number,
+                outcome: outcome(&s.status, s.conclusion.as_deref()),
+                name: s.name,
+                started: s.started_at,
+                finished: s.completed_at,
+            })
+            .collect(),
+    })
 }

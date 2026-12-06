@@ -180,7 +180,26 @@ pub struct CheckJob {
     pub started: Option<jiff::Timestamp>,
     pub finished: Option<jiff::Timestamp>,
     pub url: Option<String>,
+}
+
+/// An Actions job as its own REST answer has it: its state and its steps.
+/// The checks list leaves steps out, as they cost 25 points of its 26.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobRun {
+    pub outcome: Outcome,
+    pub started: Option<jiff::Timestamp>,
+    pub finished: Option<jiff::Timestamp>,
     pub steps: Vec<Step>,
+}
+
+/// A job asked for again with the tag of its last answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobAnswer {
+    /// The job as it is now, and the tag to ask with next time.
+    Changed { run: JobRun, etag: Option<String> },
+    /// Not changed since that tag. GitHub doesn't count it against the
+    /// hourly limit.
+    Unchanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,15 +212,25 @@ pub struct Step {
 }
 
 /// In the order a failing check list is read: failures first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Outcome {
     Failed,
     Cancelled,
     Running,
     Queued,
+    /// A commit status that's pending or expected: a service that may
+    /// never report, so it isn't taken as running.
+    Waiting,
     Passed,
     Neutral,
     Skipped,
+}
+
+impl Outcome {
+    /// Done, one way or another: not running, queued or waiting.
+    pub fn finished(self) -> bool {
+        !matches!(self, Outcome::Running | Outcome::Queued | Outcome::Waiting)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

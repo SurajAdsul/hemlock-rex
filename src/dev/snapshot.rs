@@ -6,8 +6,8 @@
 
 use crate::forge::{
     Action, Anchor, Blob, CheckGroup, Ci, Depth, Detail, DetailKind, Forge, ForgeError,
-    Involvement, IssueRow, IssueState, ItemRef, ItemState, JobLog, Kind, Listing, PrHead, PrRow,
-    PrState, RepoId, Review, Rows, Scope, Size, Thread,
+    Involvement, IssueRow, IssueState, ItemRef, ItemState, JobAnswer, JobLog, JobRun, Kind,
+    Listing, PrHead, PrRow, PrState, RepoId, Review, Rows, Scope, Size, Thread,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,9 @@ pub struct Snapshot {
     pub page: Detail,
     pub threads: Vec<Thread>,
     pub checks: Vec<CheckGroup>,
+    /// Actions jobs' states and steps, by job id.
+    #[serde(default)]
+    pub runs: BTreeMap<u64, JobRun>,
     pub log: String,
     pub patch: String,
     pub head: Head,
@@ -65,6 +68,7 @@ impl Snapshot {
     /// dated back from `now`.
     pub fn bundled(now: jiff::Timestamp) -> Result<Snapshot> {
         let (mut page, threads, checks, log) = crate::forge::github::sample()?;
+        let runs = crate::forge::github::sample_runs()?.into_iter().collect();
         page.body = BODY.to_owned();
         let repo = page.item.repo.clone();
         let (patch, blobs) = bundled_patch();
@@ -94,6 +98,7 @@ impl Snapshot {
             page,
             threads,
             checks,
+            runs,
             log,
             patch,
             head,
@@ -135,12 +140,23 @@ impl Snapshot {
             .cloned()
             .zip(found.into_iter().map(|b| b.and_then(|b| b.text)))
             .collect();
+        let checks = forge.checks(&item).unwrap_or_default();
+        let runs = checks
+            .iter()
+            .filter(|g| g.run.is_some())
+            .flat_map(|g| g.jobs.iter().filter_map(|j| j.id))
+            .filter_map(|id| match forge.job_run(&item, id, None) {
+                Ok(JobAnswer::Changed { run, .. }) => Some((id, run)),
+                _ => None,
+            })
+            .collect();
         Ok(Snapshot {
             repo: repo.clone(),
             prs,
             issues,
             threads: forge.threads(&item).unwrap_or_default(),
-            checks: forge.checks(&item).unwrap_or_default(),
+            checks,
+            runs,
             page,
             log: String::new(),
             patch,
@@ -300,6 +316,18 @@ impl Forge for SnapshotForge {
 
     fn job_log(&self, _: &ItemRef, _: u64) -> Result<JobLog, ForgeError> {
         Ok(JobLog::parse(self.snap.log.as_bytes()))
+    }
+
+    fn job_run(&self, _: &ItemRef, job: u64, _: Option<&str>) -> Result<JobAnswer, ForgeError> {
+        match self.snap.runs.get(&job) {
+            Some(run) => Ok(JobAnswer::Changed {
+                run: run.clone(),
+                etag: None,
+            }),
+            None => Err(ForgeError::Failed(
+                "the snapshot has no steps for this job".to_owned(),
+            )),
+        }
     }
 
     fn diff(&self, _: &ItemRef) -> Result<String, ForgeError> {

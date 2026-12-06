@@ -3,6 +3,7 @@
 
 mod draw;
 mod job;
+mod poll;
 
 use crate::forge::{
     self, Action, CheckGroup, CheckJob, Ci, CloseReason, DetailKind, EventKind, ForgeError,
@@ -13,6 +14,7 @@ use crate::pulls::send::PrFacts;
 use crate::view::app::{Done, Effect, Job, Paint, Screen, ToAgent};
 use crate::view::input::{self, Input};
 use job::JobView;
+use poll::{Poll, Watch};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
@@ -116,9 +118,19 @@ pub fn page_jobs(item: &ItemRef, pr: Option<bool>) -> Vec<Job> {
     jobs
 }
 
-/// How often the checks are asked for again while one runs and the
-/// Checks tab shows.
-const POLL: Duration = Duration::from_secs(10);
+/// The first wait before the checks are asked for again while one runs
+/// and the Checks tab shows ([`Poll`] says how it grows), and the wait
+/// before a log that failed to load is asked for again.
+const POLL: Duration = poll::FIRST;
+
+/// The time now; a test sets its own.
+fn now() -> jiff::Timestamp {
+    #[cfg(test)]
+    if let Some(at) = tests::CLOCK.with(Cell::get) {
+        return at;
+    }
+    jiff::Timestamp::now()
+}
 
 /// What the keys do right now: browse, or answer a prompt.
 #[derive(Debug)]
@@ -217,6 +229,10 @@ pub struct Detail {
     code: usize,
     /// The job opened from the Checks tab.
     log: Option<JobView>,
+    /// When the checks and the open job's steps are asked for again.
+    poll: Poll,
+    /// When the open job's log, which failed to load, is asked for again.
+    retry_log_at: Option<jiff::Timestamp>,
     mode: Mode,
     /// An action under way; one at a time.
     busy: Option<Action>,
@@ -247,6 +263,8 @@ impl Detail {
             job: 0,
             code: 0,
             log: None,
+            poll: Poll::new(now()),
+            retry_log_at: None,
             mode: Mode::Browse,
             busy: None,
             markdown: Default::default(),
@@ -261,6 +279,12 @@ impl Detail {
     fn refresh(&mut self) -> Vec<Effect> {
         let mut effects = vec![Effect::Renew(self.item.clone())];
         effects.extend(self.load());
+        if let Some((job, etag)) = self.log.as_mut().and_then(|v| v.wants_steps(true)) {
+            effects.push(self.fetch_steps(job, etag));
+        }
+        let now = now();
+        self.poll.reset(now);
+        effects.extend(self.arm(now));
         effects
     }
 
@@ -421,17 +445,81 @@ impl Detail {
         self.job = found.unwrap_or(self.job).min(jobs.len().saturating_sub(1));
     }
 
-    /// Whether a check is still running or waiting to.
-    fn checks_running(&self) -> bool {
-        self.jobs()
+    /// What's left to watch: the checks', and the open job's, states.
+    fn watch(&self) -> Watch {
+        let outcomes: Vec<forge::Outcome> = self
+            .jobs()
             .iter()
-            .any(|(_, j)| matches!(j.outcome, forge::Outcome::Running | forge::Outcome::Queued))
+            .map(|(_, j)| j.outcome)
+            .chain(self.log.as_ref().map(JobView::outcome))
+            .collect();
+        if outcomes.contains(&forge::Outcome::Running) {
+            Watch::Running
+        } else if outcomes.iter().any(|o| !o.finished()) {
+            Watch::Waiting
+        } else {
+            Watch::Nothing
+        }
+    }
+
+    /// What the tab shows that a poll can change: each check's state and
+    /// times, and the open job's steps.
+    fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for (_, job) in self.jobs() {
+            (job.id, &job.name, job.outcome, job.started, job.finished).hash(&mut hasher);
+        }
+        if let Some(view) = &self.log {
+            view.fingerprint(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// Keeps the books on a poll's answer: a change brings the next ask
+    /// soon, and GitHub's rate limit pauses them.
+    fn answered(&mut self, before: u64, error: Option<&ForgeError>) {
+        let now = now();
+        match error {
+            Some(ForgeError::RateLimited(_)) => self.poll.limited(now),
+            _ => self.poll.answered(now),
+        }
+        if self.fingerprint() != before && self.watch() != Watch::Nothing {
+            self.poll.changed(now);
+        }
+    }
+
+    /// Asks to be woken when the next poll or log retry is due.
+    fn arm(&self, now: jiff::Timestamp) -> Vec<Effect> {
+        let at = [self.poll.next(), self.retry_log_at]
+            .into_iter()
+            .flatten()
+            .min();
+        at.map(|at| {
+            let wait = at.duration_since(now).max(jiff::SignedDuration::ZERO);
+            Effect::WakeIn(wait.unsigned_abs())
+        })
+        .into_iter()
+        .collect()
+    }
+
+    /// Why the checks aren't asked for again, when it's worth saying.
+    fn poll_note(&self, now: jiff::Timestamp) -> Option<String> {
+        self.poll.note(now)
     }
 
     fn fetch_log(&self, job: u64) -> Effect {
         Effect::Fetch(Job::Log {
             item: self.item.clone(),
             job,
+        })
+    }
+
+    fn fetch_steps(&self, job: u64, etag: Option<String>) -> Effect {
+        Effect::Fetch(Job::Steps {
+            item: self.item.clone(),
+            job,
+            etag,
         })
     }
 
@@ -666,10 +754,12 @@ impl Detail {
     /// job takes its new state (and its log once it's done), and while one
     /// runs they're asked for again, after a failed ask too.
     fn checks_came(&mut self, result: &Result<Vec<CheckGroup>, ForgeError>) -> Vec<Effect> {
+        let before = self.fingerprint();
         let picked = self.picked_check();
         self.checks.finish(result);
         self.pick_check(picked);
         let mut effects = Vec::new();
+        let (mut log, mut steps) = (None, None);
         if let Some(view) = &mut self.log
             && let Some(id) = view.job.id
             && let Some(job) = self
@@ -679,13 +769,17 @@ impl Detail {
                 .flatten()
                 .flat_map(|g| &g.jobs)
                 .find(|j| j.id == Some(id))
-            && let Some(id) = view.update(job.clone())
         {
-            effects.push(self.fetch_log(id));
+            log = view.update(job.clone());
+            // Its steps as they ended, though the poll may stop now.
+            if job.outcome.finished() {
+                steps = view.wants_steps(false);
+            }
         }
-        if self.checks_running() {
-            effects.push(Effect::WakeIn(POLL));
-        }
+        effects.extend(log.map(|id| self.fetch_log(id)));
+        effects.extend(steps.map(|(job, etag)| self.fetch_steps(job, etag)));
+        self.answered(before, result.as_ref().err());
+        effects.extend(self.arm(now()));
         effects
     }
 
@@ -710,10 +804,11 @@ impl Detail {
         }
     }
 
-    /// The picked check's steps, painted from the checks already loaded;
-    /// a finished Actions job's log is fetched to fill them in.
+    /// The picked check, its name and state painted from the checks
+    /// already loaded; an Actions job's steps are asked for, and a
+    /// finished one's log, to fill it in.
     fn open_job(&mut self) -> Vec<Effect> {
-        let Some(view) = self
+        let Some(mut view) = self
             .jobs()
             .get(self.job)
             .map(|&(g, j)| JobView::new(g, j.clone()))
@@ -721,13 +816,17 @@ impl Detail {
             return vec![];
         };
         let mut effects = Vec::new();
+        if let Some((job, etag)) = view.wants_steps(false) {
+            effects.push(self.fetch_steps(job, etag));
+        }
         if let Some(id) = view.wants_log() {
             effects.push(self.fetch_log(id));
         }
-        if view.running() {
-            effects.push(Effect::WakeIn(POLL));
-        }
         self.log = Some(view);
+        self.retry_log_at = None;
+        let now = now();
+        self.poll.reset(now);
+        effects.extend(self.arm(now));
         effects
     }
 
@@ -854,7 +953,19 @@ impl Detail {
         }
     }
 
+    /// A key, and coming back to the Checks tab starts its polls over.
     fn browse_key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        let was = self.tab;
+        let mut effects = self.page_key(key);
+        if was != Tab::Checks && self.tab == Tab::Checks {
+            let now = now();
+            self.poll.reset(now);
+            effects.extend(self.arm(now));
+        }
+        effects
+    }
+
+    fn page_key(&mut self, key: KeyEvent) -> Vec<Effect> {
         if self.tab == Tab::Checks
             && let Some(effects) = self.job_key(key)
         {
@@ -1066,9 +1177,25 @@ impl Screen for Detail {
                 {
                     view.arrive(result);
                     if view.retries_left() {
-                        return vec![Effect::WakeIn(POLL)];
+                        let now = now();
+                        self.retry_log_at =
+                            Some(now + jiff::SignedDuration::try_from(POLL).unwrap_or_default());
+                        return self.arm(now);
                     }
                 }
+            }
+            Done::Steps { item, job, result } if *item == self.item => {
+                let before = self.fingerprint();
+                let Some(view) = self.log.as_mut().filter(|v| v.job.id == Some(*job)) else {
+                    return vec![];
+                };
+                let mut effects = Vec::new();
+                if let Some(id) = view.steps_came(result) {
+                    effects.push(self.fetch_log(id));
+                }
+                self.answered(before, result.as_ref().err());
+                effects.extend(self.arm(now()));
+                return effects;
             }
             Done::Acted {
                 item,
@@ -1097,20 +1224,30 @@ impl Screen for Detail {
         vec![]
     }
 
-    /// While a check runs, the Checks tab asks for them again every
-    /// [`POLL`]; on another tab it only keeps time until it's back. An
-    /// open job's log that failed to load is asked for again.
+    /// The one wake for both: an open job's log that failed to load is
+    /// asked for again, and while a check runs the Checks tab asks for
+    /// the checks and the open job's steps as [`Poll`] says. On another
+    /// tab nothing is asked for until the Checks tab is back.
     fn wake(&mut self) -> Vec<Effect> {
+        let now = now();
         let mut effects = Vec::new();
-        if let Some(id) = self.log.as_mut().and_then(JobView::retry_by_itself) {
-            effects.push(self.fetch_log(id));
+        if self.retry_log_at.is_some_and(|at| at <= now) {
+            self.retry_log_at = None;
+            if let Some(id) = self.log.as_mut().and_then(JobView::retry_by_itself) {
+                effects.push(self.fetch_log(id));
+            }
         }
-        if self.checks_running() {
-            effects.push(match self.tab {
-                Tab::Checks => Effect::Fetch(Job::Checks(self.item.clone())),
-                _ => Effect::WakeIn(POLL),
-            });
+        if self.poll.due(now) {
+            if self.tab != Tab::Checks {
+                self.poll.suspend();
+            } else if self.poll.tick(now, self.watch()) {
+                effects.push(Effect::Fetch(Job::Checks(self.item.clone())));
+                if let Some((job, etag)) = self.log.as_mut().and_then(|v| v.wants_steps(false)) {
+                    effects.push(self.fetch_steps(job, etag));
+                }
+            }
         }
+        effects.extend(self.arm(now));
         effects
     }
 

@@ -169,8 +169,10 @@ query($owner: String!, $name: String!, $number: Int!) {
   }
 }";
 
-/// The head commit's check suites, their jobs and steps, and its commit
-/// statuses.
+/// The head commit's check suites and their jobs, and its commit statuses.
+/// One point (measured with `rateLimit(dryRun: true)` on cli/cli#15111,
+/// 2026-12-06); asking for each job's steps here made it 26, so a job's
+/// steps come from its own REST call.
 pub const CHECKS: &str = "
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -182,7 +184,6 @@ query($owner: String!, $name: String!, $number: Int!) {
           workflowRun { databaseId runNumber runAttempt workflow { name } }
           checkRuns(first: 50) { nodes {
             databaseId name status conclusion startedAt completedAt detailsUrl
-            steps(first: 100) { nodes { number name status conclusion startedAt completedAt } }
           } }
         } }
         status { contexts { context state targetUrl createdAt } }

@@ -53,7 +53,10 @@ pub fn draw(d: &Detail, frame: &mut Frame, area: Rect, paint: Paint) {
     frame.render_widget(tab_bar(d, width, &paint.design), tabs);
     d.page.set(usize::from(content.height).max(1));
     match (d.tab, &d.log) {
-        (Tab::Checks, Some(view)) => view.draw(frame, content, paint.now),
+        (Tab::Checks, Some(view)) => {
+            let note = d.poll_note(paint.now);
+            view.draw(frame, content, paint.now, note.as_deref());
+        }
         (Tab::Checks, None) => {
             let (lines, picked) = checks_lines(d, width, paint.now);
             let scroll = &d.scroll[Tab::Checks.index()];
@@ -283,14 +286,18 @@ fn check_summary(d: &Detail, design: &Design) -> Option<Span<'static>> {
             match (
                 count(Outcome::Failed),
                 count(Outcome::Running) + count(Outcome::Queued),
+                count(Outcome::Waiting),
             ) {
                 _ if total == 0 => dim("No checks"),
-                (0, 0) => Span::styled(format!("✓ All {total} passed"), design.calm(Color::Green)),
-                (0, running) => Span::styled(
+                (0, 0, 0) => {
+                    Span::styled(format!("✓ All {total} passed"), design.calm(Color::Green))
+                }
+                (0, 0, waiting) => dim(format!("○ {waiting} of {total} waiting")),
+                (0, running, _) => Span::styled(
                     format!("● {running} of {total} running"),
                     design.calm(Color::Yellow),
                 ),
-                (failed, _) => Span::raw(format!("✗ {failed} of {total} failing")).fg(Color::Red),
+                (failed, ..) => Span::raw(format!("✗ {failed} of {total} failing")).fg(Color::Red),
             },
         );
     }
@@ -780,7 +787,7 @@ pub fn outcome_mark(outcome: Outcome) -> Span<'static> {
         Outcome::Failed => Span::raw("✗").fg(Color::Red),
         Outcome::Cancelled => dim("⊘"),
         Outcome::Running => Span::raw("●").fg(Color::Yellow),
-        Outcome::Queued => dim("○"),
+        Outcome::Queued | Outcome::Waiting => dim("○"),
         Outcome::Skipped => dim("–"),
         Outcome::Neutral => dim("◇"),
     }
@@ -806,6 +813,7 @@ fn checks_tally(groups: &[CheckGroup]) -> Line<'static> {
         (Outcome::Cancelled, "cancelled", Color::DarkGray),
         (Outcome::Running, "running", Color::Yellow),
         (Outcome::Queued, "queued", Color::DarkGray),
+        (Outcome::Waiting, "waiting", Color::DarkGray),
         (Outcome::Passed, "passed", Color::Green),
         (Outcome::Neutral, "neutral", Color::DarkGray),
         (Outcome::Skipped, "skipped", Color::DarkGray),
@@ -850,7 +858,11 @@ fn checks_lines(
             None,
         );
     }
-    let mut lines = vec![checks_tally(groups), Line::default()];
+    let mut lines = vec![checks_tally(groups)];
+    if let Some(note) = d.poll_note(now) {
+        lines.push(Line::from(vec![Span::raw(INDENT), dim(note)]));
+    }
+    lines.push(Line::default());
     let mut picked = None;
     let mut index = 0;
     for group in groups {
@@ -915,6 +927,7 @@ pub fn outcome_word(outcome: Outcome) -> &'static str {
         Outcome::Cancelled => "cancelled",
         Outcome::Running => "running",
         Outcome::Queued => "queued",
+        Outcome::Waiting => "waiting",
         Outcome::Skipped => "skipped",
         Outcome::Neutral => "neutral",
     }

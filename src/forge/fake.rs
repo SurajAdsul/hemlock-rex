@@ -25,6 +25,10 @@ pub struct Fake {
     pub checks: Vec<CheckGroup>,
     /// Raw job logs by job id.
     pub logs: HashMap<u64, String>,
+    /// Jobs' states and steps by job id, each tagged with its id.
+    pub runs: HashMap<u64, JobRun>,
+    /// Each job asked for with `job_run`, and the tag it was asked with.
+    pub runs_asked: Mutex<Vec<(u64, Option<String>)>>,
     pub posted: Mutex<Vec<(ItemRef, Anchor, String)>>,
     /// Each page part asked for, in order: `detail #7`, `threads #7`, …
     pub asked: Mutex<Vec<String>>,
@@ -103,6 +107,27 @@ impl Forge for Fake {
         self.logs
             .get(&job)
             .map_or_else(|| none("log"), |raw| Ok(JobLog::parse(raw.as_bytes())))
+    }
+
+    /// Answers `Unchanged` when asked with the tag `<job>`: a fake job
+    /// never changes.
+    fn job_run(&self, _: &ItemRef, job: u64, etag: Option<&str>) -> Result<JobAnswer, ForgeError> {
+        self.runs_asked
+            .lock()
+            .unwrap()
+            .push((job, etag.map(str::to_owned)));
+        if etag == Some(job.to_string().as_str()) {
+            return Ok(JobAnswer::Unchanged);
+        }
+        self.runs.get(&job).map_or_else(
+            || none("job"),
+            |run| {
+                Ok(JobAnswer::Changed {
+                    run: run.clone(),
+                    etag: Some(job.to_string()),
+                })
+            },
+        )
     }
 
     fn diff(&self, _: &ItemRef) -> Result<String, ForgeError> {

@@ -5,7 +5,9 @@
 //! and page parts are written one at a time, only by a fetch of the item's
 //! current epoch (`Disk`).
 
-use crate::forge::{CheckGroup, Detail, ItemRef, ItemState, JobLog, Kind, Listing, Scope, Thread};
+use crate::forge::{
+    CheckGroup, Detail, ItemRef, ItemState, JobLog, JobRun, Kind, Listing, Scope, Thread,
+};
 use crate::paths::write_atomic;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -98,6 +100,34 @@ pub fn store_log(cache: &Path, job: u64, log: &JobLog) -> Result<()> {
         log,
     };
     let path = log_path(cache, job);
+    write_private(&path, &serde_json::to_vec(&file)?)?;
+    if let Some(dir) = path.parent() {
+        prune_bytes(dir, LOGS_BYTES);
+    }
+    Ok(())
+}
+
+/// `<cache>/pulls/runs/<job id>.json`: a finished job's state and steps.
+fn run_path(cache: &Path, job: u64) -> PathBuf {
+    cache.join("pulls").join("runs").join(format!("{job}.json"))
+}
+
+/// The steps kept for a finished job: they never change once it's done
+/// (a re-run is a job of its own id).
+pub fn load_run(cache: &Path, job: u64) -> Option<JobRun> {
+    let bytes = std::fs::read(run_path(cache, job)).ok()?;
+    let file: LogFile<JobRun> = serde_json::from_slice(&bytes).ok()?;
+    (file.version == LOG_VERSION && file.job == job).then_some(file.log)
+}
+
+/// Keeps a finished job's steps beside its log, pruned the same way.
+pub fn store_run(cache: &Path, job: u64, run: &JobRun) -> Result<()> {
+    let file = LogFile {
+        version: LOG_VERSION,
+        job,
+        log: run,
+    };
+    let path = run_path(cache, job);
     write_private(&path, &serde_json::to_vec(&file)?)?;
     if let Some(dir) = path.parent() {
         prune_bytes(dir, LOGS_BYTES);

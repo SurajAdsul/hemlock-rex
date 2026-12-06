@@ -2,11 +2,21 @@ use super::*;
 use crate::forge::github::GitHub;
 use crate::forge::github::gh::Gh;
 use crate::forge::github::gh::fixture::Replay;
-use crate::forge::{Forge, Outcome};
+use crate::forge::{Forge, JobAnswer, JobRun, Outcome};
 use crate::pulls::section::tests::row;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use std::sync::Arc;
+
+thread_local! {
+    /// The time a test's Detail takes as now, when it sets one.
+    pub static CLOCK: Cell<Option<jiff::Timestamp>> = const { Cell::new(None) };
+}
+
+/// Sets the time this test's Detail takes as now.
+fn clock(at: jiff::Timestamp) {
+    CLOCK.with(|c| c.set(Some(at)));
+}
 
 fn cli() -> RepoId {
     "cli/cli".parse().unwrap()
@@ -527,22 +537,63 @@ fn a_running_check_counts_its_time_and_sorts_before_the_passed_ones() {
     );
 }
 
+/// govulncheck's steps as its REST answer had them when recorded.
+fn govulncheck_run() -> JobRun {
+    crate::forge::github::sample_runs().unwrap()[&145313631391].clone()
+}
+
+fn steps_came(d: &mut Detail, job: u64, run: JobRun) -> Vec<Effect> {
+    d.done(&Done::Steps {
+        item: item(15111),
+        job,
+        result: Ok(JobAnswer::Changed {
+            run,
+            etag: Some(format!("W/\"{job}\"")),
+        }),
+    })
+}
+
+/// Opens the recorded govulncheck job from the Checks tab, and its steps
+/// come.
+fn open_govulncheck(d: &mut Detail) -> u64 {
+    press(d, "4\r");
+    let job = govulncheck(d);
+    steps_came(d, job, govulncheck_run());
+    job
+}
+
+fn steps_job(job: u64, etag: Option<&str>) -> Job {
+    Job::Steps {
+        item: item(15111),
+        job,
+        etag: etag.map(str::to_owned),
+    }
+}
+
 #[test]
-fn opening_a_failed_job_paints_its_steps_then_only_the_failed_steps_log() {
+fn opening_a_failed_job_paints_it_then_its_steps_then_only_the_failed_steps_log() {
     let mut d = pr();
     press(&mut d, "4");
     let effects = press(&mut d, "\r");
     let job = govulncheck(&d);
     assert_eq!(
         fetches(&effects),
-        [Job::Log {
-            item: item(15111),
-            job
-        }]
+        [
+            steps_job(job, None),
+            Job::Log {
+                item: item(15111),
+                job
+            }
+        ],
+        "its steps from its own answer, its log as it's done"
     );
     let shown = screen(&d, 100, 40);
     assert!(shown.contains("   Lint · govulncheck"), "{shown}");
     assert!(shown.contains("   ✗ Failed after 42s"), "{shown}");
+    assert!(shown.contains("Loading the steps…"), "{shown}");
+
+    steps_came(&mut d, job, govulncheck_run());
+    let shown = screen(&d, 100, 40);
     let rows = rows_from(&shown, "Set up job");
     assert!(rows[0].starts_with("   ▸ ✓  Set up job"), "{shown}");
     assert!(rows[3].starts_with(" ▌ ▾ ✗  Check Go vulnerabilities") && rows[3].ends_with("36s"));
@@ -583,10 +634,54 @@ fn opening_a_failed_job_paints_its_steps_then_only_the_failed_steps_log() {
 }
 
 #[test]
-fn steps_and_groups_open_and_close() {
+fn a_log_that_comes_before_the_steps_waits_for_them() {
     let mut d = pr();
     press(&mut d, "4\r");
     let job = govulncheck(&d);
+    log_came(&mut d, job);
+    assert!(screen(&d, 100, 40).contains("Loading the steps…"));
+    steps_came(&mut d, job, govulncheck_run());
+    let shown = screen(&d, 100, 60);
+    assert!(
+        shown.contains("40  Error: Process completed with exit code 1."),
+        "{shown}"
+    );
+}
+
+#[test]
+fn steps_that_failed_to_load_show_the_whole_log() {
+    let mut d = pr();
+    press(&mut d, "4\r");
+    let job = govulncheck(&d);
+    d.done(&Done::Steps {
+        item: item(15111),
+        job,
+        result: Err(ForgeError::Failed("HTTP 502".into())),
+    });
+    log_came(&mut d, job);
+    let shown = screen(&d, 100, 60);
+    assert!(
+        shown.contains("Process completed with exit code 1."),
+        "{shown}"
+    );
+    press(&mut d, "g");
+    let shown = screen(&d, 100, 60);
+    assert!(
+        shown.contains("Couldn't load the steps: HTTP 502"),
+        "{shown}"
+    );
+    assert!(shown.contains("▾ ✗  Log"), "{shown}");
+    assert_eq!(
+        fetches(&press(&mut d, "R")).last(),
+        Some(&steps_job(job, None)),
+        "R asks again"
+    );
+}
+
+#[test]
+fn steps_and_groups_open_and_close() {
+    let mut d = pr();
+    let job = open_govulncheck(&mut d);
     log_came(&mut d, job);
     press(&mut d, "kk\r");
     let shown = screen(&d, 100, 40);
@@ -614,8 +709,7 @@ fn steps_and_groups_open_and_close() {
 #[test]
 fn n_and_n_shifted_go_between_error_lines() {
     let mut d = pr();
-    press(&mut d, "4\r");
-    let job = govulncheck(&d);
+    let job = open_govulncheck(&mut d);
     log_came(&mut d, job);
     let effects = press(&mut d, "n");
     assert!(
@@ -640,11 +734,10 @@ fn n_and_n_shifted_go_between_error_lines() {
 #[test]
 fn y_in_a_job_copies_the_picked_steps_log() {
     let mut d = pr();
-    press(&mut d, "4\r");
+    let job = open_govulncheck(&mut d);
     assert!(
         matches!(press(&mut d, "y").as_slice(), [Effect::Say(s)] if s == "Still loading the log…")
     );
-    let job = govulncheck(&d);
     log_came(&mut d, job);
     match press(&mut d, "y").as_slice() {
         [Effect::Copy { text, what }] => {
@@ -674,29 +767,30 @@ fn esc_goes_back_to_the_check_that_was_open_even_after_the_list_reorders() {
     assert!(shown.contains("   ✗  govulncheck"), "{shown}");
 }
 
+/// A commit status from another service: `outcome` as it stands.
+fn status(name: &str, outcome: Outcome) -> CheckGroup {
+    CheckGroup {
+        name: "Statuses".into(),
+        run: None,
+        number: None,
+        attempt: None,
+        commit: HEAD.into(),
+        jobs: vec![CheckJob {
+            id: None,
+            name: name.into(),
+            outcome,
+            started: None,
+            finished: None,
+            url: Some("https://ci.example/1".into()),
+        }],
+    }
+}
+
 #[test]
 fn a_check_from_outside_actions_says_so_and_o_opens_it() {
     let mut d = pr();
     if let Some(groups) = d.checks.value.as_mut() {
-        groups.insert(
-            0,
-            CheckGroup {
-                name: "Statuses".into(),
-                run: None,
-                number: None,
-                attempt: None,
-                commit: HEAD.into(),
-                jobs: vec![CheckJob {
-                    id: None,
-                    name: "ci/external".into(),
-                    outcome: Outcome::Failed,
-                    started: None,
-                    finished: None,
-                    url: Some("https://ci.example/1".into()),
-                    steps: vec![],
-                }],
-            },
-        );
+        groups.insert(0, status("ci/external", Outcome::Failed));
     }
     press(&mut d, "4");
     assert!(fetches(&press(&mut d, "\r")).is_empty());
@@ -715,6 +809,22 @@ fn a_check_from_outside_actions_says_so_and_o_opens_it() {
 }
 
 #[test]
+fn a_pending_status_is_waiting_not_running() {
+    let mut d = pr();
+    let mut checks = d.checks.value.clone().unwrap();
+    checks.push(status("ci/expected", Outcome::Waiting));
+    checks_came(&mut d, checks);
+    press(&mut d, "4");
+    let shown = screen(&d, 100, 60);
+    assert!(
+        rows_from(&shown, "1 failing ·")[0].ends_with("1 waiting · 10 passed"),
+        "{shown}"
+    );
+    assert!(shown.contains("   ○  ci/expected"), "{shown}");
+    assert!(!shown.contains("running"), "{shown}");
+}
+
+#[test]
 fn the_job_header_names_the_run_and_a_later_attempt() {
     let mut d = pr();
     if let Some(groups) = d.checks.value.as_mut() {
@@ -729,13 +839,21 @@ fn the_job_header_names_the_run_and_a_later_attempt() {
     );
 }
 
-/// The recorded checks with govulncheck still running its fourth step.
-fn running(step: u32) -> Vec<CheckGroup> {
+/// The recorded checks with govulncheck still running.
+fn running_checks() -> Vec<CheckGroup> {
     let (_, _, mut checks, _) = crate::forge::github::sample().unwrap();
     let job = &mut checks[0].jobs[0];
     job.outcome = Outcome::Running;
     job.finished = None;
-    for s in &mut job.steps {
+    checks
+}
+
+/// govulncheck's steps with `step` running and those after it queued.
+fn running(step: u32) -> JobRun {
+    let mut run = govulncheck_run();
+    run.outcome = Outcome::Running;
+    run.finished = None;
+    for s in &mut run.steps {
         if s.number == step {
             s.outcome = Outcome::Running;
             s.finished = None;
@@ -747,7 +865,7 @@ fn running(step: u32) -> Vec<CheckGroup> {
             s.outcome = Outcome::Passed;
         }
     }
-    checks
+    run
 }
 
 fn checks_came(d: &mut Detail, checks: Vec<CheckGroup>) -> Vec<Effect> {
@@ -757,18 +875,33 @@ fn checks_came(d: &mut Detail, checks: Vec<CheckGroup>) -> Vec<Effect> {
     })
 }
 
+fn wakes_in(effects: &[Effect]) -> Option<Duration> {
+    effects.iter().find_map(|e| match e {
+        Effect::WakeIn(t) => Some(*t),
+        _ => None,
+    })
+}
+
+/// Moves this test's clock on by `secs`.
+fn later(secs: i64) {
+    CLOCK.with(|c| c.set(c.get().map(|t| t + jiff::SignedDuration::from_secs(secs))));
+}
+
 #[test]
 fn a_running_job_refreshes_keeping_its_folds_and_opens_the_failure_when_done() {
+    clock(now());
     let mut d = pr();
-    checks_came(&mut d, running(3));
+    checks_came(&mut d, running_checks());
     press(&mut d, "4");
     let effects = press(&mut d, "\r");
-    assert!(fetches(&effects).is_empty(), "no log while it runs");
-    assert!(
-        effects
-            .iter()
-            .any(|e| matches!(e, Effect::WakeIn(t) if *t == POLL))
+    let job = govulncheck(&d);
+    assert_eq!(
+        fetches(&effects),
+        [steps_job(job, None)],
+        "no log while it runs"
     );
+    assert_eq!(wakes_in(&effects), Some(POLL));
+    steps_came(&mut d, job, running(3));
     let shown = screen(&d, 100, 40);
     assert!(shown.contains(" ▌ ▾ ●  Set up Go"), "{shown}");
     assert!(
@@ -781,17 +914,17 @@ fn a_running_job_refreshes_keeping_its_folds_and_opens_the_failure_when_done() {
     );
     press(&mut d, "kk\r");
 
+    later(10);
     assert_eq!(
         fetches(&d.wake()),
-        [Job::Checks(item(15111))],
-        "the Checks tab asks again"
+        [
+            Job::Checks(item(15111)),
+            steps_job(job, Some("W/\"145313631391\""))
+        ],
+        "the Checks tab asks again, for the open job's steps with their tag"
     );
-    let effects = checks_came(&mut d, running(4));
-    assert!(
-        effects
-            .iter()
-            .any(|e| matches!(e, Effect::WakeIn(t) if *t == POLL))
-    );
+    let effects = steps_came(&mut d, job, running(4));
+    assert_eq!(wakes_in(&effects), Some(POLL), "a change");
     let shown = screen(&d, 100, 40);
     assert!(
         shown.contains(" ▌ ▾ ✓  Set up job"),
@@ -803,26 +936,29 @@ fn a_running_job_refreshes_keeping_its_folds_and_opens_the_failure_when_done() {
     );
 
     press(&mut d, "1");
+    later(10);
     assert!(
-        matches!(d.wake().as_slice(), [Effect::WakeIn(t)] if *t == POLL),
-        "another tab only keeps time"
+        fetches(&d.wake()).is_empty(),
+        "another tab asks for nothing"
     );
-    press(&mut d, "4");
+    let effects = press(&mut d, "4");
+    assert_eq!(wakes_in(&effects), Some(POLL), "coming back starts over");
 
     let (_, _, done, _) = crate::forge::github::sample().unwrap();
     let effects = checks_came(&mut d, done);
-    let job = govulncheck(&d);
     assert_eq!(
         fetches(&effects),
-        [Job::Log {
-            item: item(15111),
-            job
-        }]
+        [
+            Job::Log {
+                item: item(15111),
+                job
+            },
+            steps_job(job, Some("W/\"145313631391\""))
+        ],
+        "its log, and its steps as they ended"
     );
-    assert!(
-        !effects.iter().any(|e| matches!(e, Effect::WakeIn(_))),
-        "nothing runs now"
-    );
+    let effects = steps_came(&mut d, job, govulncheck_run());
+    assert!(fetches(&effects).is_empty(), "the log is on its way");
     log_came(&mut d, job);
     let shown = screen(&d, 100, 40);
     assert!(
@@ -839,6 +975,205 @@ fn a_running_job_refreshes_keeping_its_folds_and_opens_the_failure_when_done() {
         shown.contains("1  Current runner version: '2.338.2'"),
         "Set up job is still open:\n{shown}"
     );
+    later(10);
+    assert!(fetches(&d.wake()).is_empty(), "nothing runs now");
+}
+
+#[test]
+fn only_the_open_jobs_steps_are_asked_for() {
+    clock(now());
+    let mut d = pr();
+    let mut checks = running_checks();
+    checks[0].jobs[1].outcome = Outcome::Running;
+    checks_came(&mut d, checks);
+    press(&mut d, "4");
+    later(10);
+    assert_eq!(fetches(&d.wake()), [Job::Checks(item(15111))]);
+    let effects = press(&mut d, "\r");
+    let job = govulncheck(&d);
+    assert_eq!(fetches(&effects), [steps_job(job, None)]);
+    steps_came(&mut d, job, running(3));
+    later(10);
+    let lint = d.checks.value.as_ref().unwrap()[0].jobs[1].id.unwrap();
+    let asked = fetches(&d.wake());
+    assert!(
+        asked.contains(&steps_job(job, Some("W/\"145313631391\""))),
+        "{asked:?}"
+    );
+    assert!(
+        !asked
+            .iter()
+            .any(|j| matches!(j, Job::Steps { job, .. } if *job == lint)),
+        "{asked:?}"
+    );
+    press(&mut d, "q");
+    later(30);
+    assert_eq!(
+        fetches(&d.wake()),
+        [Job::Checks(item(15111))],
+        "none once closed"
+    );
+}
+
+/// Wakes this test's Detail when it asked to be woken, `answer` answering
+/// each ask it makes; the waits it asked for, until it stops asking or
+/// `limit` asks.
+fn poll_waits(
+    d: &mut Detail,
+    first: Option<Duration>,
+    limit: usize,
+    answer: &mut dyn FnMut(&mut Detail) -> Vec<Effect>,
+) -> Vec<u64> {
+    let mut waits = Vec::new();
+    let mut wait = first;
+    for _ in 0..limit {
+        let Some(t) = wait else { break };
+        later(t.as_secs() as i64);
+        let effects = d.wake();
+        if fetches(&effects).is_empty() {
+            break;
+        }
+        let answered = answer(d);
+        wait = wakes_in(&answered).or(wakes_in(&effects));
+        if let Some(t) = wait {
+            waits.push(t.as_secs());
+        }
+    }
+    waits
+}
+
+#[test]
+fn polls_wait_longer_while_nothing_changes_and_start_over_when_asked() {
+    clock(now());
+    let mut d = pr();
+    checks_came(&mut d, running_checks());
+    let first = wakes_in(&press(&mut d, "4"));
+    let mut same = |d: &mut Detail| checks_came(d, running_checks());
+    assert_eq!(
+        poll_waits(&mut d, first, 6, &mut same),
+        [20, 40, 80, 120, 120, 120]
+    );
+    let mut changed = running_checks();
+    changed[0].jobs[1].outcome = Outcome::Running;
+    assert_eq!(
+        wakes_in(&checks_came(&mut d, changed)),
+        Some(POLL),
+        "a change"
+    );
+    later(120);
+    assert_eq!(wakes_in(&press(&mut d, "R")), Some(POLL), "R");
+}
+
+#[test]
+fn a_check_that_may_never_report_stops_being_asked_for_after_15_min() {
+    clock(now());
+    let mut d = pr();
+    let (_, _, mut checks, _) = crate::forge::github::sample().unwrap();
+    checks.push(status("ci/expected", Outcome::Waiting));
+    checks_came(&mut d, checks.clone());
+    let first = wakes_in(&press(&mut d, "4"));
+    let mut same = |d: &mut Detail| checks_came(d, checks.clone());
+    let waits = poll_waits(&mut d, first, 50, &mut same);
+    assert_eq!(waits.len(), 10, "{waits:?}");
+    let shown = screen(&d, 100, 30);
+    assert!(
+        shown.contains("Stopped checking: nothing changed in 15 min · R checks again"),
+        "{shown}"
+    );
+    let effects = press(&mut d, "R");
+    assert_eq!(wakes_in(&effects), Some(POLL));
+    assert!(!screen(&d, 100, 30).contains("Stopped checking"));
+}
+
+#[test]
+fn watching_stops_after_two_hours_without_the_person_asking() {
+    clock(now());
+    let mut d = pr();
+    checks_came(&mut d, running_checks());
+    let first = wakes_in(&press(&mut d, "4"));
+    let mut minute = 0i64;
+    let mut moving = |d: &mut Detail| {
+        minute += 1;
+        let mut checks = running_checks();
+        checks[0].jobs[0].started = Some(now() + jiff::SignedDuration::from_mins(minute));
+        checks_came(d, checks)
+    };
+    let waits = poll_waits(&mut d, first, 2000, &mut moving);
+    assert!(waits.iter().all(|&w| w == 10), "it keeps changing");
+    assert_eq!(waits.len(), 719, "two hours of asks every 10 s");
+    assert!(screen(&d, 100, 30).contains("Stopped checking after 2 h · R checks again"));
+}
+
+#[test]
+fn githubs_rate_limit_pauses_the_polls() {
+    clock(now());
+    let mut d = pr();
+    checks_came(&mut d, running_checks());
+    press(&mut d, "4");
+    let job = govulncheck(&d);
+    press(&mut d, "\r");
+    steps_came(&mut d, job, running(3));
+    later(10);
+    assert!(!fetches(&d.wake()).is_empty());
+    let limited = Err(ForgeError::RateLimited("API rate limit exceeded".into()));
+    let effects = d.done(&Done::Checks {
+        item: item(15111),
+        result: limited.clone(),
+    });
+    assert_eq!(wakes_in(&effects), Some(Duration::from_secs(60)));
+    let shown = screen(&d, 100, 30);
+    assert!(
+        shown.contains("GitHub's rate limit: checking again in"),
+        "{shown}"
+    );
+    let effects = steps_came(&mut d, job, running(4));
+    assert_eq!(
+        wakes_in(&effects),
+        Some(Duration::from_secs(60)),
+        "a change doesn't ask sooner"
+    );
+    later(30);
+    assert!(
+        fetches(&d.wake()).is_empty(),
+        "nor does a wake inside the pause"
+    );
+    later(30);
+    assert!(!fetches(&d.wake()).is_empty());
+    let effects = d.done(&Done::Checks {
+        item: item(15111),
+        result: limited,
+    });
+    assert_eq!(
+        wakes_in(&effects),
+        Some(Duration::from_secs(120)),
+        "again: twice as long"
+    );
+}
+
+#[test]
+fn an_unchanged_jobs_answer_keeps_its_steps_and_counts_as_no_change() {
+    clock(now());
+    let mut d = pr();
+    checks_came(&mut d, running_checks());
+    press(&mut d, "4");
+    let job = govulncheck(&d);
+    press(&mut d, "\r");
+    steps_came(&mut d, job, running(3));
+    let mut unchanged = |d: &mut Detail| {
+        let mut effects = checks_came(d, running_checks());
+        effects.extend(d.done(&Done::Steps {
+            item: item(15111),
+            job,
+            result: Ok(JobAnswer::Unchanged),
+        }));
+        effects
+    };
+    assert_eq!(
+        poll_waits(&mut d, Some(POLL), 4, &mut unchanged),
+        [10, 20, 40, 80],
+        "the first steps were a change; after them, nothing"
+    );
+    assert!(screen(&d, 100, 40).contains(" ▌ ▾ ●  Set up Go"));
 }
 
 #[test]
@@ -1253,8 +1588,7 @@ fn a_title_without_spaces_still_wraps_to_its_second_line() {
 #[test]
 fn a_step_scrolled_to_the_top_shows_its_own_row_there() {
     let mut d = pr();
-    press(&mut d, "4\r");
-    let job = govulncheck(&d);
+    let job = open_govulncheck(&mut d);
     log_came(&mut d, job);
     let rows = rows_from(&screen(&d, 100, 80), "Set up job");
     let post = rows
@@ -1277,9 +1611,10 @@ fn a_step_scrolled_to_the_top_shows_its_own_row_there() {
 #[test]
 fn a_poll_while_the_log_downloads_doesnt_ask_for_it_again() {
     let mut d = pr();
-    checks_came(&mut d, running(3));
+    checks_came(&mut d, running_checks());
     press(&mut d, "4\r");
     let job = govulncheck(&d);
+    steps_came(&mut d, job, running(3));
     let (_, _, mut done, _) = crate::forge::github::sample().unwrap();
     let lint = &mut done[0].jobs[1];
     lint.outcome = Outcome::Running;
@@ -1289,7 +1624,7 @@ fn a_poll_while_the_log_downloads_doesnt_ask_for_it_again() {
         job,
     };
     let effects = checks_came(&mut d, done.clone());
-    assert_eq!(fetches(&effects), std::slice::from_ref(&log), "it finished");
+    assert!(fetches(&effects).contains(&log), "it finished");
     let effects = checks_came(&mut d, done);
     assert!(fetches(&effects).is_empty(), "the log is on its way");
     assert!(
@@ -1300,9 +1635,9 @@ fn a_poll_while_the_log_downloads_doesnt_ask_for_it_again() {
 
 #[test]
 fn a_finished_jobs_log_that_failed_to_load_is_asked_for_again_a_few_times() {
+    clock(now());
     let mut d = pr();
-    press(&mut d, "4\r");
-    let job = govulncheck(&d);
+    let job = open_govulncheck(&mut d);
     let log = Job::Log {
         item: item(15111),
         job,
@@ -1320,9 +1655,11 @@ fn a_finished_jobs_log_that_failed_to_load_is_asked_for_again_a_few_times() {
             matches!(effects.as_slice(), [Effect::WakeIn(t)] if *t == POLL),
             "not uploaded yet, perhaps: {effects:?}"
         );
+        later(10);
         assert_eq!(fetches(&d.wake()), std::slice::from_ref(&log));
     }
     assert!(failed(&mut d).is_empty(), "a log that isn't there stops");
+    later(10);
     assert!(fetches(&d.wake()).is_empty());
     assert!(screen(&d, 100, 40).contains("Couldn't load the log: HTTP 404"));
     assert_eq!(

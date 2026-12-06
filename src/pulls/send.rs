@@ -434,7 +434,6 @@ mod tests {
             started: None,
             finished: None,
             url: None,
-            steps: Vec::new(),
         };
         let forge = Fake {
             threads: vec![thread(10, false, &[("ann", "why?")])],

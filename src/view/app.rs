@@ -12,8 +12,8 @@ use crate::agent::gather::{Origin, PrOrigin};
 use crate::agent::sendbox::{Mode, SendBox};
 use crate::dev::preview::Preview;
 use crate::forge::{
-    Action, CheckGroup, Depth, Detail, DetailKind, Forge, ForgeError, ItemRef, ItemState, JobLog,
-    Kind, Listing, PrHead, Scope, Thread,
+    Action, CheckGroup, Depth, Detail, DetailKind, Forge, ForgeError, ItemRef, ItemState,
+    JobAnswer, JobLog, Kind, Listing, PrHead, Scope, Thread,
 };
 use crate::paths::Dirs;
 use crate::pulls::cache::{self, Epoch, Part, PartData, Saved};
@@ -199,6 +199,13 @@ pub enum Job {
         item: ItemRef,
         job: u64,
     },
+    /// An Actions job's state and steps, asked for with the tag of the
+    /// last answer. A finished job's kept steps are used, with no call.
+    Steps {
+        item: ItemRef,
+        job: u64,
+        etag: Option<String>,
+    },
     Act {
         item: ItemRef,
         action: Action,
@@ -246,6 +253,11 @@ impl Job {
                 result: Err(err),
             },
             Job::Log { item, job } => Done::Log {
+                item,
+                job,
+                result: Err(err),
+            },
+            Job::Steps { item, job, .. } => Done::Steps {
                 item,
                 job,
                 result: Err(err),
@@ -300,6 +312,11 @@ pub enum Done {
         item: ItemRef,
         job: u64,
         result: Result<JobLog, ForgeError>,
+    },
+    Steps {
+        item: ItemRef,
+        job: u64,
+        result: Result<JobAnswer, ForgeError>,
     },
     Acted {
         item: ItemRef,
@@ -363,6 +380,11 @@ fn work(forge: &dyn Forge, job: Job) -> Done {
         },
         Job::Log { item, job } => Done::Log {
             result: forge.job_log(&item, job),
+            item,
+            job,
+        },
+        Job::Steps { item, job, etag } => Done::Steps {
+            result: forge.job_run(&item, job, etag.as_deref()),
             item,
             job,
         },
@@ -975,6 +997,13 @@ impl App {
                         result: Ok(log),
                     })
                 }
+                Job::Steps { item, job: id, .. } => {
+                    cache::load_run(&cache_dir, *id).map(|run| Done::Steps {
+                        item: item.clone(),
+                        job: *id,
+                        result: Ok(JobAnswer::Changed { run, etag: None }),
+                    })
+                }
                 _ => None,
             };
             if let Some(done) = kept {
@@ -989,6 +1018,15 @@ impl App {
             } = &done
             {
                 let _ = cache::store_log(&cache_dir, *job, log);
+            }
+            if let Done::Steps {
+                job,
+                result: Ok(JobAnswer::Changed { run, .. }),
+                ..
+            } = &done
+                && run.outcome.finished()
+            {
+                let _ = cache::store_run(&cache_dir, *job, run);
             }
             if let Done::Listing {
                 result: Ok(listing),
@@ -1758,6 +1796,56 @@ mod tests {
             fetch(Fake::default()),
             first,
             "the kept log, with no gh call"
+        );
+    }
+
+    #[test]
+    fn a_finished_jobs_steps_are_kept_and_read_back_without_gh_and_a_running_ones_arent() {
+        let home = tempfile::tempdir().unwrap();
+        let run = |outcome| crate::forge::JobRun {
+            outcome,
+            started: None,
+            finished: None,
+            steps: vec![],
+        };
+        let fetch = |fake: &Arc<Fake>, job: u64| {
+            let (mut app, rx) = app(home.path(), fake);
+            app.start(Job::Steps {
+                item: item(7),
+                job,
+                etag: None,
+            });
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(Msg::Done(done)) => match *done {
+                    Done::Steps { result, .. } => result,
+                    other => panic!("{other:?}"),
+                },
+                _ => panic!("no steps came"),
+            }
+        };
+        let fake = Arc::new(Fake {
+            runs: [
+                (5, run(crate::forge::Outcome::Failed)),
+                (6, run(crate::forge::Outcome::Running)),
+            ]
+            .into(),
+            ..Fake::default()
+        });
+        fetch(&fake, 5).unwrap();
+        fetch(&fake, 6).unwrap();
+        let none = Arc::new(Fake::default());
+        assert_eq!(
+            fetch(&none, 5),
+            Ok(JobAnswer::Changed {
+                run: run(crate::forge::Outcome::Failed),
+                etag: None
+            }),
+            "the kept steps, with no gh call"
+        );
+        assert!(none.runs_asked.lock().unwrap().is_empty());
+        assert!(
+            fetch(&none, 6).is_err(),
+            "a running job's steps aren't kept"
         );
     }
 

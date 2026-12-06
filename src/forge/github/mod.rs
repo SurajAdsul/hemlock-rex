@@ -9,7 +9,7 @@ mod review;
 
 use super::{
     Action, Anchor, Blob, CheckGroup, CloseReason, Depth, Detail, Forge, ForgeError, ItemRef,
-    ItemState, JobLog, Kind, Listing, MergeMethod, PrHead, RepoId, Rows, Scope, Thread,
+    ItemState, JobAnswer, JobLog, Kind, Listing, MergeMethod, PrHead, RepoId, Rows, Scope, Thread,
 };
 use gh::Gh;
 use serde_json::{Value, json};
@@ -86,6 +86,19 @@ impl Forge for GitHub {
         let path = format!("repos/{}/actions/jobs/{job}/logs", pr.repo);
         let raw = self.gh.text(&["api", "--allow-escape-sequences", &path])?;
         Ok(JobLog::parse(raw.as_bytes()))
+    }
+
+    /// One REST call: the REST budget is apart from GraphQL's, and an
+    /// answer GitHub says hasn't changed (`304`) isn't counted at all.
+    fn job_run(&self, pr: &ItemRef, job: u64, etag: Option<&str>) -> Result<JobAnswer, ForgeError> {
+        let path = format!("repos/{}/actions/jobs/{job}", pr.repo);
+        match self.gh.get_tagged(&path, etag)? {
+            gh::Tagged::Unchanged => Ok(JobAnswer::Unchanged),
+            gh::Tagged::Changed { body, etag } => Ok(JobAnswer::Changed {
+                run: detail::job_run(&body).map_err(failed)?,
+                etag,
+            }),
+        }
     }
 
     fn diff(&self, pr: &ItemRef) -> Result<String, ForgeError> {
@@ -335,6 +348,23 @@ pub fn sample() -> anyhow::Result<(Detail, Vec<Thread>, Vec<CheckGroup>, String)
         detail::checks(&data(include_str!("fixtures/checks.json"))?)?,
         include_str!("fixtures/job-log.txt").to_owned(),
     ))
+}
+
+/// The REST answers of two of [`sample`]'s jobs, by id: govulncheck,
+/// which failed in its fourth step, and the Windows integration tests.
+pub fn sample_runs() -> anyhow::Result<std::collections::HashMap<u64, crate::forge::JobRun>> {
+    let run = |text: &str| detail::job_run(&serde_json::from_str(text)?);
+    Ok([
+        (
+            145313631391,
+            run(include_str!("fixtures/job-145313631391.json"))?,
+        ),
+        (
+            145313665102,
+            run(include_str!("fixtures/job-145313665102.json"))?,
+        ),
+    ]
+    .into())
 }
 
 fn review_requested(repo: &RepoId, who: &str) -> String {
@@ -786,8 +816,13 @@ mod tests {
 
     #[test]
     fn checks_group_jobs_by_workflow_run_failures_first() {
-        let (github, _) = replay(Replay::file("checks.json"));
+        let (github, replay) = replay(Replay::file("checks.json"));
         let groups = github.checks(&cli_item(15111)).unwrap();
+        let sent = replay.sent.lock().unwrap()[0]["query"].to_string();
+        assert!(
+            sent.contains("checkRuns(first: 50)") && !sent.contains("steps"),
+            "the checks cost one point without each job's steps: {sent}"
+        );
         let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(names[0], "Lint", "the failing group first: {names:?}");
         assert!(names.contains(&"GitHub Advanced Security"), "{names:?}");
@@ -796,12 +831,6 @@ mod tests {
         assert_eq!(lint.jobs[0].name, "govulncheck");
         assert_eq!(lint.jobs[0].outcome, Outcome::Failed);
         assert_eq!(lint.jobs[1].outcome, Outcome::Passed);
-        let failed = lint.jobs[0]
-            .steps
-            .iter()
-            .find(|s| s.outcome == Outcome::Failed)
-            .unwrap();
-        assert_eq!(failed.name, "Check Go vulnerabilities");
         assert!(lint.jobs[0].finished > lint.jobs[0].started);
         assert!(lint.jobs[0].url.as_deref().unwrap().contains("/job/"));
         let advanced = groups
@@ -809,6 +838,142 @@ mod tests {
             .find(|g| g.name == "GitHub Advanced Security")
             .unwrap();
         assert_eq!(advanced.run, None, "not an Actions run");
+    }
+
+    /// A commit status that's pending or expected may never report, so
+    /// it reads as waiting, not running.
+    #[test]
+    fn pending_and_expected_statuses_are_waiting() {
+        let reply = json!({ "data": { "repository": { "pullRequest": { "commits": { "nodes": [
+            { "commit": { "oid": "abc", "checkSuites": { "nodes": [] }, "status": { "contexts": [
+                { "context": "ci/pending", "state": "PENDING", "targetUrl": null, "createdAt": null },
+                { "context": "ci/expected", "state": "EXPECTED", "targetUrl": null, "createdAt": null },
+                { "context": "ci/ok", "state": "SUCCESS", "targetUrl": null, "createdAt": null }
+            ] } } }
+        ] } } } } });
+        let (github, _) = replay(Replay::ok(reply.to_string()));
+        let groups = github.checks(&cli_item(15111)).unwrap();
+        let outcomes: Vec<(&str, Outcome)> = groups[0]
+            .jobs
+            .iter()
+            .map(|j| (j.name.as_str(), j.outcome))
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                ("ci/pending", Outcome::Waiting),
+                ("ci/expected", Outcome::Waiting),
+                ("ci/ok", Outcome::Passed)
+            ]
+        );
+    }
+
+    /// `gh api -i`'s output: the status line, headers, a blank line, then
+    /// the body.
+    fn with_head(status: &str, etag: &str, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/2.0 {status}\nContent-Type: application/json\r\nEtag: {etag}\r\nX-Ratelimit-Remaining: 4996\r\n\r\n{body}"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_jobs_steps_come_from_its_rest_answer_with_its_tag() {
+        let body = include_str!("fixtures/job-145313631391.json");
+        let (github, replay) = replay(Replay::ok(with_head("200 OK", "W/\"abc\"", body)));
+        let answer = github
+            .job_run(&cli_item(15111), 145313631391, None)
+            .unwrap();
+        let JobAnswer::Changed { run, etag } = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(etag.as_deref(), Some("W/\"abc\""));
+        assert_eq!(run.outcome, crate::forge::Outcome::Failed);
+        let failed: Vec<&str> = run
+            .steps
+            .iter()
+            .filter(|s| s.outcome == Outcome::Failed)
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(failed, ["Check Go vulnerabilities"]);
+        assert_eq!(run.steps.len(), 7);
+        assert!(run.steps.iter().all(|s| s.started.is_some()));
+        assert_eq!(
+            replay.args.lock().unwrap()[0],
+            ["api", "-i", "repos/cli/cli/actions/jobs/145313631391"]
+        );
+    }
+
+    /// gh takes GitHub's 304 as a failure: exit 1, `gh: HTTP 304`, and the
+    /// headers alone on stdout (probed 2026-12-06 on hemlock-sandbox).
+    #[test]
+    fn an_unchanged_job_is_asked_with_its_tag_and_reads_as_unchanged() {
+        let reply = Replay::exit(
+            Some(1),
+            with_head("304 Not Modified", "\"abc\"", ""),
+            "gh: HTTP 304\n",
+        );
+        let (github, replay) = replay(reply);
+        let answer = github.job_run(&cli_item(15111), 7, Some("W/\"abc\""));
+        assert_eq!(answer, Ok(JobAnswer::Unchanged));
+        assert_eq!(
+            replay.args.lock().unwrap()[0],
+            [
+                "api",
+                "-i",
+                "repos/cli/cli/actions/jobs/7",
+                "-H",
+                "If-None-Match: W/\"abc\""
+            ]
+        );
+    }
+
+    #[test]
+    fn githubs_rate_limit_reads_as_such_and_other_refusals_dont() {
+        let limited = Replay::exit(
+            Some(1),
+            with_head(
+                "403 Forbidden",
+                "\"x\"",
+                r#"{"message":"API rate limit exceeded for user ID 1."}"#,
+            ),
+            "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n",
+        );
+        let (github, _) = replay(limited);
+        assert!(matches!(
+            github.job_run(&cli_item(15111), 7, None),
+            Err(ForgeError::RateLimited(why)) if why.contains("API rate limit exceeded")
+        ));
+        let secondary = Replay::exit(
+            Some(1),
+            r#"{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]}"#,
+            "gh: You have exceeded a secondary rate limit.\n",
+        );
+        let (github, _) = replay(secondary);
+        assert!(matches!(
+            github.checks(&cli_item(15111)),
+            Err(ForgeError::RateLimited(_))
+        ));
+        let too_many = Replay::exit(Some(1), "", "gh: HTTP 429\n");
+        let (github, _) = replay(too_many);
+        assert!(matches!(
+            github.job_run(&cli_item(15111), 7, None),
+            Err(ForgeError::RateLimited(_))
+        ));
+        let forbidden = Replay::exit(
+            Some(1),
+            with_head(
+                "403 Forbidden",
+                "\"x\"",
+                r#"{"message":"Resource not accessible by integration"}"#,
+            ),
+            "gh: Resource not accessible by integration (HTTP 403)\n",
+        );
+        let (github, _) = replay(forbidden);
+        assert!(matches!(
+            github.job_run(&cli_item(15111), 7, None),
+            Err(ForgeError::Failed(why)) if why.contains("not accessible")
+        ));
     }
 
     #[test]

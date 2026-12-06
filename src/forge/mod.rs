@@ -280,6 +280,8 @@ pub enum ForgeError {
     Network(String),
     /// The PR's head moved off the commit an action was pinned to.
     HeadMoved,
+    /// GitHub's rate limit, hourly or per minute, in its own words.
+    RateLimited(String),
     Failed(String),
 }
 
@@ -296,6 +298,7 @@ impl fmt::Display for ForgeError {
             ForgeError::HeadMoved => {
                 f.write_str("the PR changed since you loaded it; press R to reload")
             }
+            ForgeError::RateLimited(why) => write!(f, "GitHub's rate limit: {why}"),
             ForgeError::Failed(why) => f.write_str(why),
         }
     }
@@ -321,6 +324,9 @@ pub trait Forge: Send + Sync {
     /// A finished job's log, its tail kept when it's long. A job that is
     /// still running has none yet.
     fn job_log(&self, pr: &ItemRef, job: u64) -> Result<JobLog, ForgeError>;
+    /// An Actions job's state and steps, unless they haven't changed since
+    /// the answer `etag` tagged.
+    fn job_run(&self, pr: &ItemRef, job: u64, etag: Option<&str>) -> Result<JobAnswer, ForgeError>;
     /// The PR's changes as a unified diff, as GitHub has them when it
     /// answers. It names no commit: a head read before it pairs it with
     /// one, and only a head read after it that agrees confirms the pair.

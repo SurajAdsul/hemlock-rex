@@ -86,6 +86,42 @@ impl Gh {
             .map_err(|e| ForgeError::Failed(format!("gh printed something other than JSON: {e}")))
     }
 
+    /// One REST GET sent with `If-None-Match: etag` when there's a tag.
+    /// gh prints the headers with `-i`, so the reply's `ETag` comes back
+    /// with its body. gh takes GitHub's `304 Not Modified` as a failure:
+    /// exit 1, `gh: HTTP 304` on stderr, the headers on stdout (probed
+    /// 2026-12-06), which reads here as [`Tagged::Unchanged`].
+    pub fn get_tagged(&self, path: &str, etag: Option<&str>) -> Result<Tagged, ForgeError> {
+        let header = etag.map(|tag| format!("If-None-Match: {tag}"));
+        let mut args = vec!["api", "-i", path];
+        if let Some(header) = &header {
+            args.extend(["-H", header]);
+        }
+        let reply = self.run(&args, b"")?;
+        let (head, body) = split_head(&reply.stdout);
+        if head
+            .lines()
+            .next()
+            .is_some_and(|l| l.split(' ').nth(1) == Some("304"))
+        {
+            return Ok(Tagged::Unchanged);
+        }
+        let reply = Reply {
+            stdout: body.to_vec(),
+            ..reply
+        };
+        ok(&reply)?;
+        let etag = head.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("etag")
+                .then(|| value.trim().to_owned())
+        });
+        let body = serde_json::from_slice(&reply.stdout).map_err(|e| {
+            ForgeError::Failed(format!("gh printed something other than JSON: {e}"))
+        })?;
+        Ok(Tagged::Changed { body, etag })
+    }
+
     /// Runs a `gh` subcommand and returns what it printed.
     pub fn text(&self, args: &[&str]) -> Result<String, ForgeError> {
         let reply = self.run(args, b"")?;
@@ -112,6 +148,35 @@ impl Gh {
             _ if is_network(&reply.stderr) => Err(ForgeError::Network(first_line(&reply.stderr))),
             _ => Err(NOT_LOGGED_IN),
         }
+    }
+}
+
+/// A tagged GET's answer.
+#[derive(Debug, PartialEq)]
+pub enum Tagged {
+    Changed { body: Value, etag: Option<String> },
+    Unchanged,
+}
+
+/// `gh api -i`'s output: the status line and headers, then the body after
+/// the first blank line.
+fn split_head(out: &[u8]) -> (String, &[u8]) {
+    let end = out
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|at| (at, at + 4))
+        .or_else(|| {
+            out.windows(2)
+                .position(|w| w == b"\n\n")
+                .map(|at| (at, at + 2))
+        });
+    match end {
+        Some((head, body)) => (
+            String::from_utf8_lossy(&out[..head]).into_owned(),
+            &out[body..],
+        ),
+        None if out.starts_with(b"HTTP/") => (String::from_utf8_lossy(out).into_owned(), &[]),
+        None => (String::new(), out),
     }
 }
 
@@ -145,13 +210,20 @@ fn ok(reply: &Reply) -> Result<(), ForgeError> {
     }
     let body: Option<Value> = serde_json::from_slice(&reply.stdout).ok();
     let said = body.as_ref().and_then(github_said);
+    let failed = reply.code != Some(0);
     if let Some(said) = said
-        && (reply.code != Some(0) || body.as_ref().is_some_and(|b| b.get("errors").is_some()))
+        && (failed || body.as_ref().is_some_and(|b| b.get("errors").is_some()))
     {
+        if is_rate_limit(&said) {
+            return Err(ForgeError::RateLimited(said));
+        }
         return Err(ForgeError::Failed(format!("GitHub said: {said}")));
     }
-    if reply.code == Some(0) {
+    if !failed {
         return Ok(());
+    }
+    if is_rate_limit(&reply.stderr) || reply.stderr.contains("HTTP 429") {
+        return Err(ForgeError::RateLimited(first_line(&reply.stderr)));
     }
     if is_network(&reply.stderr) {
         return Err(ForgeError::Network(first_line(&reply.stderr)));
@@ -174,6 +246,13 @@ fn github_said(body: &Value) -> Option<String> {
         return Some(errors.join("; "));
     }
     body.get("message")?.as_str().map(str::to_owned)
+}
+
+/// GitHub's words for its limits: "API rate limit exceeded for user …"
+/// and "You have exceeded a secondary rate limit". A 403 for any other
+/// reason (a permission) doesn't say it, and isn't one.
+fn is_rate_limit(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("rate limit")
 }
 
 fn is_network(stderr: &str) -> bool {
