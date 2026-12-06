@@ -442,6 +442,27 @@ mod tests {
     }
 
     #[test]
+    fn two_viewers_commenting_at_the_same_instant_keep_both_comments() {
+        let state = tempfile::tempdir().unwrap();
+        let mut a = Review::load(state.path(), "k").unwrap();
+        let mut b = Review::load(state.path(), "k").unwrap();
+        let now = at("2026-12-06T10:00:00Z");
+        a.add(Target::Change, "from a".into(), now);
+        a.save(state.path()).unwrap();
+        b.add(Target::Change, "from b".into(), now);
+        b.save(state.path()).unwrap();
+
+        let mut bodies: Vec<String> = Review::load(state.path(), "k")
+            .unwrap()
+            .comments
+            .into_iter()
+            .map(|c| c.body)
+            .collect();
+        bodies.sort();
+        assert_eq!(bodies, ["from a", "from b"]);
+    }
+
+    #[test]
     fn a_viewed_mark_lapses_when_the_file_changes() {
         let mut review = Review::default();
         assert!(review.toggle_viewed("a.rs", 1));
