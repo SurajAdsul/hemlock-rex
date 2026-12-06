@@ -457,6 +457,39 @@ fn lines_of_an_opened_fold_can_be_asked_about_but_github_cant_take_them() {
 }
 
 #[test]
+fn an_old_comment_on_lines_outside_every_hunk_quotes_at_most_200_of_them() {
+    let old: String = (1..=1000).map(|n| format!("line {n}\n")).collect();
+    let new = old.replace("line 5\n", "LINE 5\n");
+    let (_repo, mut screen) = repo_screen(&old, &new, Mode::Inline);
+    let at = |no| LineNo {
+        side: Side::New,
+        no,
+    };
+    let target = Target::Line {
+        file: "src/lib.rs".into(),
+        start: at(10),
+        end: at(900),
+    };
+    screen
+        .review
+        .add(target, None, "all of it".into(), jiff::Timestamp::now());
+    key(&mut screen, 'm');
+    let effects = press(&mut screen, KeyCode::Char('y'));
+    let [Effect::Copy { text, .. }] = &effects[..] else {
+        panic!("{effects:?}");
+    };
+    assert!(
+        text.contains("\n line 10\n") && text.contains("\n line 209\n"),
+        "{text}"
+    );
+    assert!(!text.contains(" line 210\n"), "cut after 200 lines");
+    assert!(
+        text.contains("\n… cut here: lines 210-900 aren't quoted\n```"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_question_from_the_rex_palette_is_asked_at_once_about_the_line() {
     let (_repo, mut screen) = rust_screen();
     to_text(&mut screen, "retries = 5");

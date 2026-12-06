@@ -39,6 +39,9 @@ const OUTLINE_WIDTH: u16 = 32;
 const OUTLINE_MIN: u16 = 16;
 const OUTLINE_MAX: u16 = 80;
 
+/// The most lines outside every hunk an ask or a comment quotes.
+const MAX_PLAIN_LINES: u32 = 200;
+
 pub struct DiffScreen {
     spec: Spec,
     cwd: PathBuf,
@@ -867,19 +870,28 @@ impl DiffScreen {
     }
 
     /// Lines `start..=end` of one side, unchanged, as patch text: the code
-    /// an ask quotes for lines outside every hunk.
+    /// an ask quotes for lines outside every hunk. Only the first
+    /// [`MAX_PLAIN_LINES`] are quoted, and a last line says where it was cut.
     fn plain_lines(&self, file: usize, start: LineNo, end: LineNo) -> Option<String> {
         if start.side != end.side {
             return None;
         }
-        let lines: Option<Vec<String>> = (start.no..=end.no)
+        let last = end.no.min(start.no.saturating_add(MAX_PLAIN_LINES - 1));
+        let mut lines: Vec<String> = (start.no..=last)
             .map(|no| {
                 self.syntax
                     .line(file, end.side, no)
                     .map(|t| format!(" {t}"))
             })
-            .collect();
-        Some(lines?.join("\n"))
+            .collect::<Option<_>>()?;
+        if last < end.no {
+            lines.push(format!(
+                "… cut here: lines {}-{} aren't quoted",
+                last + 1,
+                end.no
+            ));
+        }
+        Some(lines.join("\n"))
     }
 
     /// The text an ask about `target` sends, a comment on it carries to an
