@@ -173,6 +173,9 @@ A PR opens in five tabs: **Summary**, **Timeline**, **Comments**, **Checks**, an
 | o | Open on GitHub: the item, or the picked comment or job |
 | y | Copy `gh pr checkout <number>` for a PR, with `-R owner/repo` for another repo. Copy the link for an issue. |
 | Y | Copy the link |
+| n | Copy the number |
+| R | Reload |
+| q, Esc | Go back to the list, or quit |
 
 **Checks** lists each workflow's checks under its name, failing ones first, with a tally on top. Enter opens a check as GitHub's checks page does: its steps, with the failed step open to its own part of the log, scrolled to its last error. While a check runs, the tab refreshes every 10 seconds; GitHub has a job's log only once the job finishes. A check from another service (a commit status or another app's check) has no log here, and `o` opens its page.
 
@@ -186,9 +189,6 @@ A PR opens in five tabs: **Summary**, **Timeline**, **Comments**, **Checks**, an
 | r | Re-run the failed jobs of its workflow run |
 | PageDown, PageUp, Ctrl+D, Ctrl+U | Scroll the log |
 | Esc, q | Back to the checks, on the same one |
-| n | Copy the number |
-| R | Reload |
-| q, Esc | Go back to the list, or quit |
 
 Merge, close, reopen, draft changes, and re-runs ask you to confirm with Enter or `y`. A reply to a review thread goes into that thread. A reply to a conversation comment posts a new comment that quotes it. In a comment box, Enter sends, and Alt+Enter, Shift+Enter, or Ctrl+J starts a new line. Esc cancels.
 

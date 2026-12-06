@@ -1331,3 +1331,37 @@ fn a_finished_jobs_log_that_failed_to_load_is_asked_for_again_a_few_times() {
         "R still does"
     );
 }
+
+/// The README's tables for a PR or an issue: rows of `|` lines, split at
+/// any other line.
+fn readme_tables() -> Vec<Vec<&'static str>> {
+    let readme = include_str!("../../../README.md");
+    let section = readme
+        .split("### A PR or an issue")
+        .nth(1)
+        .and_then(|s| s.split("\n### ").next())
+        .unwrap();
+    let mut tables: Vec<Vec<&str>> = vec![];
+    let mut in_table = false;
+    for line in section.lines() {
+        match (line.starts_with('|'), in_table) {
+            (true, false) => tables.push(vec![line]),
+            (true, true) => tables.last_mut().unwrap().push(line),
+            _ => {}
+        }
+        in_table = line.starts_with('|');
+    }
+    tables
+}
+
+#[test]
+fn the_readme_lists_the_page_keys_in_one_table_and_an_open_checks_after_it() {
+    let tables = readme_tables();
+    let has = |table: &[&str], key: &str| table.iter().any(|r| r.starts_with(key));
+    assert!(tables[0][0].starts_with("| Key | Action |"), "{tables:?}");
+    for key in ["| n |", "| R |", "| q, Esc |", "| Y |"] {
+        assert!(has(&tables[0], key), "{key} in the page's keys: {tables:?}");
+    }
+    assert!(tables[1][0].starts_with("| Key in an open check |"));
+    assert!(!has(&tables[1], "| R |"), "{:?}", tables[1]);
+}
