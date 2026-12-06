@@ -1702,3 +1702,38 @@ fn the_readme_lists_the_page_keys_in_one_table_and_an_open_checks_after_it() {
     assert!(tables[1][0].starts_with("| Key in an open check |"));
     assert!(!has(&tables[1], "| R |"), "{:?}", tables[1]);
 }
+
+/// The checks see the job end and its log and steps go out together; the
+/// log lands first, while the steps still have it at step 3.
+#[test]
+fn a_log_that_comes_before_the_final_steps_opens_at_their_last_error() {
+    clock(now());
+    let mut d = pr();
+    checks_came(&mut d, running_checks());
+    press(&mut d, "4\r");
+    let job = govulncheck(&d);
+    steps_came(&mut d, job, running(3));
+    let (_, _, done, _) = crate::forge::github::sample().unwrap();
+    let effects = checks_came(&mut d, done);
+    assert_eq!(
+        fetches(&effects),
+        [
+            Job::Log {
+                item: item(15111),
+                job
+            },
+            steps_job(job, Some("W/\"145313631391\""))
+        ]
+    );
+    log_came(&mut d, job);
+    steps_came(&mut d, job, govulncheck_run());
+    let shown = screen(&d, 100, 30);
+    assert!(
+        shown.contains("40  Error: Process completed with exit code 1."),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(" ▌ ▾ ✗  Check Go vulnerabilities"),
+        "the failed step opens, picked:\n{shown}"
+    );
+}

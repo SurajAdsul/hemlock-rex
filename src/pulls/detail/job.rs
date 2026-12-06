@@ -307,9 +307,9 @@ impl JobView {
 
     /// Its steps as the job's own answer has them. A running step that
     /// moved on opens the next, and the cursor follows it if it was on the
-    /// last; once the job finishes its failed steps open and its log is
-    /// fetched: the job's id when that's now, once. Folds the person
-    /// opened stay open.
+    /// last; once the steps say the job finished its failed steps open,
+    /// and its log is fetched: the job's id when that's now, once. Folds
+    /// the person opened stay open.
     pub fn steps_came(&mut self, result: &Result<JobAnswer, ForgeError>) -> Option<u64> {
         self.steps_asked = false;
         let (run, etag) = match result {
@@ -328,6 +328,7 @@ impl JobView {
         self.steps_error = None;
         let first = self.steps.is_none();
         let was_running = self.steps.as_ref().and_then(|r| running_step(&r.steps));
+        let was_finished = self.steps.as_ref().is_some_and(|r| r.outcome.finished());
         if self.steps.as_ref() == Some(run) {
             return None;
         }
@@ -335,6 +336,8 @@ impl JobView {
         self.generation += 1;
         if first {
             self.first_steps();
+        } else if run.outcome.finished() && !was_finished {
+            self.open_failed_or_running();
         } else if let Some(now) = running_step(&run.steps)
             && Some(now) != was_running
         {
@@ -379,9 +382,10 @@ impl JobView {
         }
     }
 
-    /// Deals the log out to the steps, once both are here. The first time,
-    /// each failed step that's open opens the group with its last error,
-    /// and the view goes to the first one's last error.
+    /// Deals the log out to the steps, once both are here. The first time
+    /// against the steps as the job ended (steps read while it ran split
+    /// it for now), each failed step that's open opens the group with its
+    /// last error, and the view goes to the first one's last error.
     fn deal(&mut self) {
         let Some(log) = &self.raw else {
             return;
@@ -392,7 +396,8 @@ impl JobView {
         }
         let split = log.split(&steps);
         self.generation += 1;
-        if self.settled {
+        let ended = self.steps.as_ref().is_none_or(|r| r.outcome.finished());
+        if self.settled || !ended {
             self.log = LogState::Ready(split);
             return;
         }
