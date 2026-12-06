@@ -124,6 +124,11 @@ pub fn page_jobs(item: &ItemRef, pr: Option<bool>) -> Vec<Job> {
 /// before a log that failed to load is asked for again.
 const POLL: Duration = poll::FIRST;
 
+/// The checks' own wait while a job is open: its steps stay live on the
+/// poll's waits, by REST asks whose unchanged answers cost nothing, while
+/// the list under it, a GraphQL point an ask, is asked for every 2 min.
+const CHECKS_GAP: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
+
 /// What the keys do right now: browse, or answer a prompt.
 #[derive(Debug)]
 enum Mode {
@@ -223,6 +228,8 @@ pub struct Detail {
     log: Option<JobView>,
     /// When the checks and the open job's steps are asked for again.
     poll: Poll,
+    /// When the checks were last asked for, for [`CHECKS_GAP`].
+    checks_asked: jiff::Timestamp,
     /// When the open job's log, which failed to load, or its steps, which
     /// came behind the checks, are asked for again; not inside a rate
     /// limit's pause.
@@ -258,6 +265,7 @@ impl Detail {
             code: 0,
             log: None,
             poll: Poll::new(now()),
+            checks_asked: now(),
             retry_at: None,
             mode: Mode::Browse,
             busy: None,
@@ -297,7 +305,10 @@ impl Detail {
                         self.threads.loading = true;
                     }
                 }
-                Job::Checks(_) => self.checks.loading = true,
+                Job::Checks(_) => {
+                    self.checks.loading = true;
+                    self.checks_asked = now();
+                }
                 _ => {}
             }
         }
@@ -489,9 +500,17 @@ impl Detail {
         }
     }
 
-    /// Asks to be woken when the next poll or retry is due.
+    /// When the checks are next asked for while a job is open and the
+    /// poll watches; `None` while they ride the poll's own waits.
+    fn checks_due(&self) -> Option<jiff::Timestamp> {
+        let watching = self.tab == Tab::Checks && self.poll.next().is_some();
+        (self.log.is_some() && watching)
+            .then(|| self.poll.not_before(self.checks_asked + CHECKS_GAP))
+    }
+
+    /// Asks to be woken when the next poll, checks or retry is due.
     fn arm(&self, now: jiff::Timestamp) -> Vec<Effect> {
-        let at = [self.poll.next(), self.retry_due()]
+        let at = [self.poll.next(), self.checks_due(), self.retry_due()]
             .into_iter()
             .flatten()
             .min();
@@ -1239,11 +1258,12 @@ impl Screen for Detail {
         vec![]
     }
 
-    /// The one wake for both: an open job's log that failed to load, or
+    /// The one wake for all: an open job's log that failed to load, or
     /// its steps that came behind the checks, are asked for again, and
     /// while a check runs the Checks tab asks for the checks and the open
-    /// running job's steps as [`Poll`] says. On another tab the checks
-    /// aren't asked for until the Checks tab is back.
+    /// running job's steps as [`Poll`] says, the checks every
+    /// [`CHECKS_GAP`] instead while a job is open. On another tab the
+    /// checks aren't asked for until the Checks tab is back.
     fn wake(&mut self) -> Vec<Effect> {
         let now = now();
         let mut effects = Vec::new();
@@ -1256,16 +1276,23 @@ impl Screen for Detail {
                 effects.push(self.fetch_steps(job, etag));
             }
         }
+        let (mut checks, mut steps) = (false, None);
         if self.poll.due(now) {
             if self.tab != Tab::Checks {
                 self.poll.suspend();
             } else if self.poll.tick(now, self.watch()) {
-                effects.push(Effect::Fetch(Job::Checks(self.item.clone())));
-                if let Some((job, etag)) = self.log.as_mut().and_then(JobView::poll_steps) {
-                    effects.push(self.fetch_steps(job, etag));
-                }
+                checks = true;
+                steps = self.log.as_mut().and_then(JobView::poll_steps);
             }
         }
+        if let Some(at) = self.checks_due() {
+            checks = at <= now;
+        }
+        if checks {
+            self.checks_asked = now;
+            effects.push(Effect::Fetch(Job::Checks(self.item.clone())));
+        }
+        effects.extend(steps.map(|(job, etag)| self.fetch_steps(job, etag)));
         effects.extend(self.arm(now));
         effects
     }

@@ -465,11 +465,13 @@ fn opening_5_prs_and_every_tab() {
 }
 
 /// A PR page on the Checks tab with its one running job open for 15 min,
-/// the job moving to its next step each minute, then finishing. 57 points
-/// (58 at 3 a page) and 18 REST: the page 2, its patch 2 and 1 REST, 53
-/// polls of the checks at 1 point each, and the job's steps 54 times, 16
-/// of them changed at 1 REST each (opened, 14 moves, finished) and 38
-/// unchanged 304s that cost nothing; then the log, once, 1 REST.
+/// the job moving to its next step each minute, then finishing. 12 points
+/// and 18 REST: the page 2, its patch 2 and 1 REST, the checks every
+/// 2 min while the job is open, 8 points, and the job's steps 54 times on
+/// the poll's waits, 16 of them changed at 1 REST each (opened, 14 moves,
+/// finished) and 38 unchanged 304s that cost nothing; then the log, once,
+/// 1 REST. It was 57 points while the checks came with each ask for the
+/// steps, 53 times (58 at 3 a page).
 #[test]
 fn watching_a_running_job_for_15_min() {
     let home = tempfile::tempdir().unwrap();
@@ -486,7 +488,7 @@ fn watching_a_running_job_for_15_min() {
     advance(&mut [&mut page], &meter, t0() + mins(30));
     let spent = meter.spent();
     assert_eq!(spent.count(Call::JobLog), 1, "its log, once: {spent}");
-    within(&spent, 57, 18);
+    within(&spent, 12, 18);
 }
 
 /// A PR page on the Checks tab whose only check is a commit status that's
@@ -530,10 +532,12 @@ fn a_pending_status_watched_for_30_min() {
 /// copies on disk under 5 min old and reads none; it read all 10 again, 129
 /// points in all at 3 a page, when only the copy in memory counted), each
 /// pane's open of the page 4, the opened PR's patch once 2 and 1 REST
-/// (the second pane finds it kept), 34 polls of the checks, 17 a pane,
-/// and the job's steps changed 10 times, 5 a pane, at 1 REST each: 69
-/// points and 11 REST. It was 99 at 3 a page, and 87 and 20 REST while
-/// each of the 10 rows' patches was fetched ahead.
+/// (the second pane finds it kept), 4 asks for the checks, 2 a pane, one
+/// every 2 min while the job is open, and the job's steps changed 10
+/// times, 5 a pane, at 1 REST each: 39 points and 11 REST. It was 69
+/// while the checks came with each ask for the steps (34 asks), 99 at 3 a
+/// page, and 87 and 20 REST while each of the 10 rows' patches was
+/// fetched ahead.
 #[test]
 fn two_panes_on_one_repo() {
     let home = tempfile::tempdir().unwrap();
@@ -558,5 +562,5 @@ fn two_panes_on_one_repo() {
         advance(&mut [&mut a, &mut b], &meter, opened + mins(minute));
         move_job(&fake, u32::try_from(minute).unwrap() + 1);
     }
-    within(&meter.spent(), 69, 11);
+    within(&meter.spent(), 39, 11);
 }

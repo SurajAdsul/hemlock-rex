@@ -911,11 +911,8 @@ fn a_running_job_refreshes_keeping_its_folds_and_opens_the_failure_when_done() {
     later(10);
     assert_eq!(
         fetches(&d.wake()),
-        [
-            Job::Checks(item(15111)),
-            steps_job(job, Some("W/\"145313631391\""))
-        ],
-        "the Checks tab asks again, for the open job's steps with their tag"
+        [steps_job(job, Some("W/\"145313631391\""))],
+        "the Checks tab asks again for the open job's steps, with their tag; the checks wait their 2 min"
     );
     let effects = steps_came(&mut d, job, running(4));
     assert_eq!(wakes_in(&effects), Some(POLL), "a change");
@@ -1144,8 +1141,11 @@ fn githubs_rate_limit_pauses_the_polls() {
     );
 }
 
+/// While a job is open, its steps are asked for on the poll's waits, an
+/// unchanged answer counting as no change, and the checks under it every
+/// 2 min; closed, the checks go back to the poll's waits.
 #[test]
-fn an_unchanged_jobs_answer_keeps_its_steps_and_counts_as_no_change() {
+fn an_open_jobs_steps_keep_the_polls_waits_and_its_checks_come_every_2_min() {
     clock(now());
     let mut d = pr();
     checks_came(&mut d, running_checks());
@@ -1153,21 +1153,51 @@ fn an_unchanged_jobs_answer_keeps_its_steps_and_counts_as_no_change() {
     let job = govulncheck(&d);
     press(&mut d, "\r");
     steps_came(&mut d, job, running(3));
-    let mut unchanged = |d: &mut Detail| {
-        let mut effects = checks_came(d, running_checks());
-        effects.extend(d.done(&Done::Steps {
-            item: item(15111),
-            job,
-            result: Ok(JobAnswer::Unchanged),
-        }));
-        effects
-    };
+    let (mut steps, mut checks) = (Vec::new(), Vec::new());
+    let mut wait = Some(POLL);
+    while let Some(t) = wait.filter(|_| crate::clock::now().duration_since(now()).as_secs() < 300) {
+        later(t.as_secs() as i64);
+        let at = crate::clock::now().duration_since(now()).as_secs();
+        let mut effects = d.wake();
+        let asked = fetches(&effects);
+        for asked in &asked {
+            match asked {
+                Job::Checks(_) => {
+                    checks.push(at);
+                    effects.extend(checks_came(&mut d, running_checks()));
+                }
+                Job::Steps { .. } => {
+                    steps.push(at);
+                    effects.extend(d.done(&Done::Steps {
+                        item: item(15111),
+                        job,
+                        result: Ok(JobAnswer::Unchanged),
+                    }));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        wait = effects.iter().rev().find_map(|e| match e {
+            Effect::WakeIn(t) => Some(*t),
+            _ => None,
+        });
+    }
     assert_eq!(
-        poll_waits(&mut d, Some(POLL), 4, &mut unchanged),
-        [10, 20, 40, 80],
-        "the first steps were a change; after them, nothing"
+        steps,
+        [10, 20, 40, 80, 160, 280],
+        "the steps on the poll's waits"
     );
+    assert_eq!(checks, [120, 240, 360], "the checks every 2 min");
     assert!(screen(&d, 100, 40).contains(" ▌ ▾ ●  Set up Go"));
+
+    press(&mut d, "\x1b");
+    let tick = d.poll.next().unwrap();
+    clock(tick);
+    assert_eq!(
+        fetches(&d.wake()),
+        [Job::Checks(item(15111))],
+        "the list's checks on the poll's waits"
+    );
 }
 
 #[test]
@@ -1704,14 +1734,14 @@ fn lint_running() -> Vec<CheckGroup> {
     checks
 }
 
-/// govulncheck runs with its job open at step 3, the tick asks for the
-/// checks and its steps, and the checks come back with it done.
+/// govulncheck runs with its job open at step 3, the tick 2 min on asks
+/// for the checks and its steps, and the checks come back with it done.
 fn ended_while_its_steps_were_asked(d: &mut Detail) -> u64 {
     checks_came(d, running_checks());
     press(d, "4\r");
     let job = govulncheck(d);
     steps_came(d, job, running(3));
-    later(10);
+    later(120);
     let asked = fetches(&d.wake());
     assert_eq!(
         asked,
@@ -1958,8 +1988,8 @@ fn an_open_job_gone_from_the_checks_is_watched_until_it_finishes() {
     steps_came(&mut d, job, running(3));
     let (_, _, mut moved, _) = crate::forge::github::sample().unwrap();
     moved[0].jobs.remove(0);
-    let effects = checks_came(&mut d, moved.clone());
-    later(wakes_in(&effects).unwrap().as_secs() as i64);
+    checks_came(&mut d, moved.clone());
+    later(120);
     assert_eq!(
         fetches(&d.wake()),
         [
