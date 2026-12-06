@@ -884,6 +884,18 @@ impl DiffScreen {
         file.is_some_and(|(_, diff)| ask::moved(diff, comment))
     }
 
+    /// What the comments list adds when `comment`'s code has moved: that
+    /// its lines left the diff, or show other code now.
+    fn drift(&self, comment: &Comment) -> &'static str {
+        if !self.code_moved(comment) {
+            ""
+        } else if self.quoted(&comment.target).is_none() {
+            " · not in the diff now"
+        } else {
+            " · code changed"
+        }
+    }
+
     /// Lines `start..=end` of one side, unchanged, as patch text: the code
     /// an ask quotes for lines outside every hunk. Only the first
     /// [`MAX_PLAIN_LINES`] are quoted, and a last line says where it was cut.
@@ -2276,14 +2288,7 @@ impl DiffScreen {
                     Span::styled(format!("{}  ", c.place()), Style::new().fg(Color::Blue)),
                     Span::styled(first, Style::new().fg(Color::Yellow)),
                     Span::styled(format!("  {}", c.state.label()), Style::new().fg(colour)),
-                    Span::styled(
-                        if self.code_moved(c) {
-                            " · code changed"
-                        } else {
-                            ""
-                        },
-                        Style::new().fg(Color::Red),
-                    ),
+                    Span::styled(self.drift(c), Style::new().fg(Color::Red)),
                 ]);
                 if n == selected {
                     line.add_modifier(Modifier::BOLD)

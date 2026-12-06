@@ -721,3 +721,35 @@ fn code_moving_while_the_question_is_open_isnt_posted() {
         shown(&screen)
     );
 }
+
+#[test]
+fn lines_that_left_the_diff_are_called_gone_not_changed() {
+    let lines: Vec<String> = (1..=20).map(|n| format!("line {n}")).collect();
+    let old = lines.join("\n") + "\n";
+    let repo = repo(|repo| {
+        repo.write("app.rs", &old);
+        repo.commit("twenty");
+        repo.write("app.rs", &old.replace("line 2\n", "line two\n"));
+    });
+    let state = tempfile::tempdir().unwrap();
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let (on_line_two, comment_and_save) = ("jj", "cnote\r");
+    press(&mut screen, &[on_line_two, comment_and_save].concat());
+    assert_eq!(saved(state.path(), &key_of(&repo)).place(), "app.rs:2");
+    // Undo that change and change a far line instead: the file stays in
+    // the diff, its line 2 doesn't.
+    repo.write("app.rs", &old.replace("line 19\n", "line nineteen\n"));
+    reload(&mut screen, &repo);
+    let rows = shown(&screen);
+    assert!(
+        rows.contains("app.rs:2 · not in the diff now · note"),
+        "{rows}"
+    );
+    assert!(!rows.contains("its code changed"), "{rows}");
+    press(&mut screen, "m");
+    let list = shown(&screen);
+    assert!(
+        list.contains("app.rs:2  note  draft · not in the diff now"),
+        "{list}"
+    );
+}

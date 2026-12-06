@@ -278,7 +278,13 @@ impl Builder {
                         placed: Placed::On,
                     });
                 }
-                Target::Line { .. } if super::ask::moved(file, comment) => moved.push(comment.id),
+                Target::Line { start, end, .. } if super::ask::moved(file, comment) => {
+                    let placed = match super::ask::quoted(file, start, end) {
+                        None => Placed::Gone,
+                        Some(_) => Placed::Moved,
+                    };
+                    moved.push((comment.id, placed));
+                }
                 Target::Line { start, end, .. } => {
                     for line in [start, end] {
                         self.layout
@@ -320,10 +326,8 @@ impl Builder {
             Body::Text(hunks) => self.hunks(index, file, hunks, contents, folds),
         }
         let gone = self.pending.drain().flat_map(|(_, ids)| ids);
-        let mut away: Vec<(CommentId, Placed)> = gone
-            .map(|id| (id, Placed::Gone))
-            .chain(moved.into_iter().map(|id| (id, Placed::Moved)))
-            .collect();
+        let mut away: Vec<(CommentId, Placed)> =
+            gone.map(|id| (id, Placed::Gone)).chain(moved).collect();
         away.sort_unstable_by_key(|(id, _)| (review.get(*id).map(|c| c.created), *id));
         for (id, placed) in away {
             self.push(Row::Comment { id, placed });
