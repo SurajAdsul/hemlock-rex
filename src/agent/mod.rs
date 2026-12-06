@@ -411,6 +411,20 @@ pub fn fence(body: &str) -> String {
     fence_tagged("", body)
 }
 
+/// `text` as Markdown inline code: in a backtick run longer than any inside
+/// it, and padded with a space either side when it starts or ends with a
+/// backtick, so it reads back as written.
+pub fn code_span(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let ticks = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{ticks}{pad}{text}{pad}{ticks}")
+}
+
 /// [`fence`] with an info string, such as `diff`.
 pub fn fence_tagged(tag: &str, body: &str) -> String {
     let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);

@@ -174,7 +174,7 @@ pub fn title(file: &FileDiff, target: &Target) -> Option<String> {
 pub fn payload(heading: &str, scope: Option<&str>, code: Option<&str>, body: &str) -> String {
     let mut out = heading.to_owned();
     if let Some(scope) = scope {
-        out.push_str(&format!(", in `{scope}`"));
+        out.push_str(&format!(", in {}", crate::agent::code_span(scope)));
     }
     out.push(':');
     if let Some(code) = code {
@@ -286,6 +286,21 @@ mod tests {
             payload(&heading, None, Some(&code), " both new \n"),
             "src/main.rs lines 11-12 (new side):\n\n```diff\n@@ -10,3 +10,4 @@ fn main() {\n let a = 1;\n-let b = 2;\n+let b = 3;\n+let c = 4;\n }\n```\n\nboth new\n"
         );
+    }
+
+    #[test]
+    fn a_scope_with_backticks_in_it_reads_back_whole_as_inline_code() {
+        use pulldown_cmark::{Event, Parser};
+        for scope in ["fn plain()", "## Run `hl diff`", "`tick` and ``two``"] {
+            let text = payload("src/a.md line 3 (new side)", Some(scope), None, "");
+            let code: Vec<String> = Parser::new(&text)
+                .filter_map(|event| match event {
+                    Event::Code(code) => Some(code.into_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(code, [scope], "{text}");
+        }
     }
 
     #[test]
