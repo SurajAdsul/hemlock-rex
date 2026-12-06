@@ -49,8 +49,9 @@ pub struct Preview {
     /// Why the last read of `ui.toml` failed, while it still does.
     error: Option<String>,
     ui: PathBuf,
-    /// `ui.toml`'s modified time when last read; `None` when there's none.
-    seen: Option<SystemTime>,
+    /// `ui.toml`'s modified time and length when last read; `None` when
+    /// there's none.
+    seen: Option<(SystemTime, u64)>,
     view: View,
     snap: Arc<Snapshot>,
     /// Where the snapshot came from, for the preview's line.
@@ -136,20 +137,32 @@ impl Preview {
     }
 
     /// Reads `ui.toml` again if it changed since it was last read.
+    /// The length too, as two saves within the clock's tick share a
+    /// modified time.
     pub fn poll(&mut self) {
-        let modified = std::fs::metadata(&self.ui).and_then(|m| m.modified()).ok();
-        if modified != self.seen {
+        if stamp(&std::fs::metadata(&self.ui)) != self.seen {
             self.read();
         }
     }
 
     fn read(&mut self) {
-        self.seen = std::fs::metadata(&self.ui).and_then(|m| m.modified()).ok();
-        let text = match std::fs::read_to_string(&self.ui) {
+        let meta = std::fs::metadata(&self.ui);
+        self.seen = stamp(&meta);
+        let not_found = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+        let text = match meta {
+            Err(err) if not_found(&err) => Ok(String::new()),
+            Err(err) => Err(err.to_string()),
+            // A FIFO would block the viewer until something writes to it.
+            Ok(meta) if !meta.is_file() => Err("not a regular file".to_owned()),
+            Ok(_) => match std::fs::read_to_string(&self.ui) {
+                Err(err) if not_found(&err) => Ok(String::new()),
+                read => read.map_err(|err| err.to_string()),
+            },
+        };
+        let text = match text {
             Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(err) => {
-                self.error = Some(err.to_string());
+                self.error = Some(err);
                 return;
             }
         };
@@ -236,6 +249,12 @@ impl Preview {
         }
         effects
     }
+}
+
+/// A file's modified time and length, which change when it's saved.
+fn stamp(meta: &std::io::Result<std::fs::Metadata>) -> Option<(SystemTime, u64)> {
+    let meta = meta.as_ref().ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 /// `spans` cut to `width` columns.

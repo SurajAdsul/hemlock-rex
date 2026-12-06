@@ -514,3 +514,38 @@ fn a_killed_previews_scratch_folder_goes_once_a_day_old_and_nothing_else_does() 
     assert!(temp.path().join("hemlock-preview-link").exists());
     assert!(target.join("keep").exists());
 }
+
+#[test]
+fn a_ui_toml_saved_twice_in_one_mtime_tick_reloads_when_its_length_changed() {
+    let home = tempfile::tempdir().unwrap();
+    let ui = home.path().join("ui.toml");
+    save(&ui, "width = 90\n", 2000);
+    let mut p = preview(home.path());
+    assert_eq!(p.design().width, 90);
+    save(&ui, "width = 100\n", 2000);
+    p.poll();
+    assert_eq!(p.design().width, 100);
+}
+
+#[test]
+fn a_ui_toml_that_isnt_a_file_is_an_error_and_is_never_opened() {
+    let home = tempfile::tempdir().unwrap();
+    let ui = home.path().join("ui.toml");
+    let path = std::ffi::CString::new(ui.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    // Opening a FIFO with no writer blocks, so the preview runs apart.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dir = home.path().to_owned();
+    crate::panics::spawn(
+        move || {
+            let p = preview(&dir);
+            let _ = tx.send((p.design(), p.line(300).to_string()));
+        },
+        |_| {},
+    );
+    let (design, line) = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the preview started without blocking on the FIFO");
+    assert_eq!(design, Preset::Current.design());
+    assert!(line.contains("ui.toml: not a regular file"), "{line}");
+}
