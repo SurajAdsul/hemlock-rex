@@ -396,14 +396,11 @@ fn the_snapshot_forge_answers_from_the_snapshot_and_refuses_writes() {
     assert!(refused.is_err());
 }
 
-#[test]
-fn record_reads_the_repo_and_saves_it_only_under_the_cache_dir_kept_private() {
-    use std::os::unix::fs::PermissionsExt;
-    let bundled = snap();
-    let home = tempfile::tempdir().unwrap();
-    let cache = home.path().join("cache");
+/// A forge that answers `record` with the bundled snapshot's PRs, page,
+/// diff and files.
+fn recordable(bundled: &Snapshot) -> Fake {
     let diff = crate::diff::patch::parse(&bundled.patch).unwrap();
-    let fake = Fake {
+    Fake {
         listing: Some(bundled.prs.clone()),
         detail: Some(bundled.page.clone()),
         patch: Some(PrPatch {
@@ -422,7 +419,16 @@ fn record_reads_the_repo_and_saves_it_only_under_the_cache_dir_kept_private() {
             })
             .collect(),
         ..Fake::default()
-    };
+    }
+}
+
+#[test]
+fn record_reads_the_repo_and_saves_it_only_under_the_cache_dir_kept_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let bundled = snap();
+    let home = tempfile::tempdir().unwrap();
+    let cache = home.path().join("cache");
+    let fake = recordable(&bundled);
     let recorded = Snapshot::record(&fake, &bundled.repo).unwrap();
     let path = recorded.save(&cache).unwrap();
     assert!(
@@ -444,6 +450,52 @@ fn record_reads_the_repo_and_saves_it_only_under_the_cache_dir_kept_private() {
     assert_eq!(loaded.prs.len(), 16);
     assert_eq!(loaded.blobs, bundled.blobs);
     assert_eq!(loaded.page.title, bundled.page.title);
+}
+
+/// Each job's steps are a REST call, so `record` asks for the failed
+/// jobs', which the preview opens on, and a few more, not every job's.
+#[test]
+fn record_asks_for_the_failed_jobs_steps_and_a_few_more() {
+    use crate::forge::{CheckJob, Outcome};
+    let bundled = snap();
+    let mut checks = bundled.checks.clone();
+    let mut many = checks[0].clone();
+    many.jobs = (1..=7)
+        .map(|i| CheckJob {
+            id: Some(900 + i),
+            name: format!("job {i}"),
+            outcome: if i == 7 {
+                Outcome::Failed
+            } else {
+                Outcome::Passed
+            },
+            ..many.jobs[0].clone()
+        })
+        .collect();
+    checks.push(many);
+    let failed: Vec<u64> = checks
+        .iter()
+        .flat_map(|g| &g.jobs)
+        .filter(|j| j.outcome == Outcome::Failed)
+        .filter_map(|j| j.id)
+        .collect();
+    assert_eq!(failed.len(), 2, "govulncheck and job 7");
+    let fake = Fake {
+        checks,
+        runs: bundled.runs.clone().into_iter().collect(),
+        ..recordable(&bundled)
+    };
+    let recorded = Snapshot::record(&fake, &bundled.repo).unwrap();
+    let asked: Vec<u64> = fake
+        .runs_asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|a| a.0)
+        .collect();
+    assert_eq!(asked.len(), 5, "{asked:?}");
+    assert_eq!(asked[..2], failed, "the failed jobs first");
+    assert!(recorded.runs.contains_key(&failed[0]));
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

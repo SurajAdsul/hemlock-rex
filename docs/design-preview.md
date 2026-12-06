@@ -46,7 +46,7 @@ Only the preview reads `ui.toml`. The viewer itself always draws with `SHIPPED`.
 target/release/hemlock dev preview --record owner/repo
 ```
 
-`--record` reads, through `gh`, the repo's open PRs and issues, then the first PR's page, threads, checks, diff and file contents. It writes nothing to GitHub. The snapshot goes to `<cache dir>/preview/<owner>--<repo>.json` (for example `~/.cache/hemlock/preview/`), in a folder only you can read, and the five newest are kept. It can hold a private repo's titles and code, so it never goes in the repo.
+`--record` reads, through `gh`, the repo's open PRs and issues, then the first PR's page, threads, checks, diff and file contents, and the steps of five of its Actions jobs, failed ones first (one REST call each; opening another job says the snapshot has no steps for it). It writes nothing to GitHub. The snapshot goes to `<cache dir>/preview/<owner>--<repo>.json` (for example `~/.cache/hemlock/preview/`), in a folder only you can read, and the five newest are kept. It can hold a private repo's titles and code, so it never goes in the repo.
 
 Later runs use the snapshot saved last. `--snapshot owner/repo` picks a saved one and `--snapshot bundled` the built-in one: cli/cli#15111's page, threads and checks from the test fixtures, sixteen made-up PRs in every state around it, and a two-file diff.
 

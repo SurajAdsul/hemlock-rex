@@ -5,9 +5,9 @@
 //! under the cache dir.
 
 use crate::forge::{
-    Action, Anchor, Blob, CheckGroup, Ci, Depth, Detail, DetailKind, Forge, ForgeError,
+    Action, Anchor, Blob, CheckGroup, CheckJob, Ci, Depth, Detail, DetailKind, Forge, ForgeError,
     Involvement, IssueRow, IssueState, ItemRef, ItemState, JobAnswer, JobLog, JobRun, Kind,
-    Listing, PrHead, PrRow, PrState, RepoId, Review, Rows, Scope, Size, Thread,
+    Listing, Outcome, PrHead, PrRow, PrState, RepoId, Review, Rows, Scope, Size, Thread,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -141,10 +141,19 @@ impl Snapshot {
             .zip(found.into_iter().map(|b| b.and_then(|b| b.text)))
             .collect();
         let checks = forge.checks(&item).unwrap_or_default();
-        let runs = checks
+        // Each job's steps are a REST call: the failed jobs', which the
+        // preview opens on, then the next few in the list's order.
+        let mut jobs: Vec<&CheckJob> = checks
             .iter()
             .filter(|g| g.run.is_some())
-            .flat_map(|g| g.jobs.iter().filter_map(|j| j.id))
+            .flat_map(|g| &g.jobs)
+            .filter(|j| j.id.is_some())
+            .collect();
+        jobs.sort_by_key(|j| !matches!(j.outcome, Outcome::Failed | Outcome::Cancelled));
+        let runs = jobs
+            .iter()
+            .filter_map(|j| j.id)
+            .take(RECORDED_RUNS)
             .filter_map(|id| match forge.job_run(&item, id, None) {
                 Ok(JobAnswer::Changed { run, .. }) => Some((id, run)),
                 _ => None,
@@ -190,6 +199,10 @@ impl Snapshot {
 }
 
 const MAX_BLOB_BYTES: u64 = 2 * 1024 * 1024;
+
+/// How many jobs' steps `record` asks for, failed ones first; opening
+/// another says the snapshot has none for it.
+const RECORDED_RUNS: usize = 5;
 
 fn dir(cache: &Path) -> PathBuf {
     cache.join("preview")
