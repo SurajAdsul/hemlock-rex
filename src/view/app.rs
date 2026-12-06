@@ -516,8 +516,8 @@ struct ReadAhead {
     next: Option<(ItemRef, Kind)>,
 }
 
-/// A PR's patch is fetched ahead once its page's `Detail` is, so its Code
-/// tab paints with no network. One runs at a time, so reading pages ahead
+/// A PR's patch is fetched ahead once an opened page's `Detail` is (not a
+/// read-ahead's), so its Code tab paints with no network. One runs at a time, so reading pages ahead
 /// row after row costs one at once, and the latest asked waits for it,
 /// replacing any earlier one waiting. None runs twice for an item at one
 /// head in a run, whether it kept the patch or failed: a failure says
@@ -529,6 +529,13 @@ struct PatchPrefetch {
     next: Option<(ItemRef, PrHead)>,
     /// Each item and head oid started this run.
     started: HashSet<(ItemRef, String)>,
+    /// The items (by cache key) whose page was opened this run. Only
+    /// their patches are fetched ahead: a page shown for 3 s paints its
+    /// Code tab as fast from a patch fetched as it opened as from one
+    /// fetched from the list (measured 2026-12-06, cli/cli#14373 and
+    /// #15250), and fetching one for every row rested on cost 2 points
+    /// and a REST request each, 57 of the 155 points of scrolling 30 rows.
+    opened: HashSet<ItemRef>,
 }
 
 /// A prefetch running this long no longer holds up the next, as with
@@ -998,6 +1005,9 @@ impl App {
     /// runs, which this one joins.
     fn fetch_page(&mut self, job: Job, item: ItemRef, part: Part, trigger: &'static str) {
         let epoch = self.pages.epoch(&item);
+        if trigger == "screen" {
+            self.patches.opened.insert(cache::key(&item));
+        }
         if self.fetching.insert((cache::key(&item), part), epoch) != Some(epoch) {
             self.spawn(job, Some(epoch), trigger);
         }
@@ -1161,8 +1171,8 @@ impl App {
     }
 
     /// Fetches the patch of `item`, a PR whose page's `Detail` was just
-    /// fetched, opened or read ahead, at the head it names, unless that's
-    /// been done this run. Only a fetched `Detail`: a saved copy's head may
+    /// fetched, at the head it names, once its page has been opened, unless
+    /// that's been done this run. Only a fetched `Detail`: a saved copy's head may
     /// be a commit or more behind, which costs a second diff to put right,
     /// and showing a saved copy always fetches the page, which then comes
     /// here.
@@ -1170,6 +1180,9 @@ impl App {
         let DetailKind::Pr(pr) = &detail.kind else {
             return;
         };
+        if !self.patches.opened.contains(&cache::key(item)) {
+            return;
+        }
         if self
             .patches
             .started
@@ -2481,8 +2494,10 @@ mod tests {
             .map(|kept| kept.patch.head.oid)
     }
 
-    /// `detail` landing as a page fetch of `number` brings it.
+    /// `detail` landing as a page fetch of `number` brings it, for a page
+    /// that has been opened, so its patch is fetched ahead.
     fn land(app: &mut App, number: u64, detail: Detail) {
+        app.patches.opened.insert(item(number));
         let epoch = app.pages.epoch(&item(number));
         let effects = app.handle(Msg::Page {
             epoch,
@@ -2592,7 +2607,7 @@ mod tests {
     }
 
     #[test]
-    fn resting_on_a_list_row_reads_its_page_then_its_patch_ahead() {
+    fn resting_on_a_list_row_reads_its_page_and_opening_it_its_patch() {
         let home = tempfile::tempdir().unwrap();
         let fake = Arc::new(github());
         let (list, _) = crate::pulls::list::List::new(
@@ -2606,10 +2621,11 @@ mod tests {
         app.run_effects(woken).unwrap();
         settle(&mut app, &rx);
         assert_eq!(asked(&fake), ["checks #7", "detail #7"]);
-        assert_eq!(calls(&fake), ["diff", "head", "blobs"]);
+        assert!(calls(&fake).is_empty(), "no patch for a row only rested on");
 
         key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
         settle(&mut app, &rx);
+        assert_eq!(calls(&fake), ["diff", "head", "blobs"], "the opened page's");
         let diff = code_tab_while_gh_waits(&mut app, &rx, &fake);
         assert!(diff.contains("a freshly added line"), "{diff}");
     }

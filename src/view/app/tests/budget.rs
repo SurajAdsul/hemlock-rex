@@ -389,11 +389,12 @@ fn metered(fake: &Arc<Fake>) -> Arc<Metered> {
 }
 
 /// The cli/cli list loading with no cache, then the cursor resting 3 s on
-/// each of its 30 rows: each rest reads the row's page ahead, then its
-/// patch. 125 points and 30 REST: the list 5 (quick 1, full 3, issues
-/// 1), and per row its page 2 (item with threads, checks), its patch's
-/// head check and blobs 2, and its diff 1 REST. It was 155 when the
-/// threads were a call of their own, 3 a page.
+/// each of its 30 rows: each rest reads the row's page ahead. 65 points
+/// and no REST: the list 5 (quick 1, full 3, issues 1), and per row its
+/// page 2 (item with threads, checks). It was 155 and 30 REST when the
+/// threads were a call of their own, 3 a page, and each row's patch was
+/// fetched ahead too (head check and blobs 2, diff 1 REST); now only an
+/// opened page's is.
 #[test]
 fn scrolling_down_30_rows() {
     let home = tempfile::tempdir().unwrap();
@@ -404,7 +405,7 @@ fn scrolling_down_30_rows() {
     let mut reads = HashMap::new();
     scroll(&mut list, &fake, &meter, down(), secs(3), &mut reads);
     assert_eq!(reads.len(), 30, "every row was read ahead");
-    within(&meter.spent(), 125, 30);
+    within(&meter.spent(), 65, 0);
 }
 
 /// As [`scrolling_down_30_rows`], then straight back up the rows 1 s on
@@ -523,15 +524,16 @@ fn a_pending_status_watched_for_30_min() {
 /// Two panes on cli/cli sharing one cache, the second opened once the
 /// first's list is in: both rest 3 s on each of the same 10 rows, then
 /// both open the same PR's running job on its Checks tab for 5 min, the
-/// job moving to its next step each minute. 87 points and 20 REST: the
+/// job moving to its next step each minute. The
 /// lists 9 (the first's quick 1, each full 3 and issues 1), the first
 /// pane's read-ahead of the 10 pages 20 (the second finds the first's
 /// copies on disk under 30 s old and reads none; it read all 10 again, 129
 /// points in all at 3 a page, when only the copy in memory counted), each
-/// pane's open of the page 4, the 10 patches once 20 and 10 REST (the
-/// second pane finds them kept), 34 polls of the checks, 17 a pane, and
-/// the job's steps changed 10 times, 5 a pane, at 1 REST each. It was 99
-/// at 3 a page.
+/// pane's open of the page 4, the opened PR's patch once 2 and 1 REST
+/// (the second pane finds it kept), 34 polls of the checks, 17 a pane,
+/// and the job's steps changed 10 times, 5 a pane, at 1 REST each: 69
+/// points and 11 REST. It was 99 at 3 a page, and 87 and 20 REST while
+/// each of the 10 rows' patches was fetched ahead.
 #[test]
 fn two_panes_on_one_repo() {
     let home = tempfile::tempdir().unwrap();
@@ -556,5 +558,5 @@ fn two_panes_on_one_repo() {
         advance(&mut [&mut a, &mut b], &meter, opened + mins(minute));
         move_job(&fake, u32::try_from(minute).unwrap() + 1);
     }
-    within(&meter.spent(), 87, 20);
+    within(&meter.spent(), 69, 11);
 }
