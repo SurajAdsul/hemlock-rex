@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 /// 0.5 s (measured 2026-12-05); the calls for a large PR run at once.
 const BLOBS_PER_CALL: usize = 50;
 
-const HEAD: &str = "
+pub(super) const HEAD: &str = "
 query Head($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid headRefName baseRefName } }
 }";

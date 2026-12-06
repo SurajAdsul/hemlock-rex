@@ -199,3 +199,25 @@ mutation Reply($thread: ID!, $body: String!) {
     comment { url }
   }
 }";
+
+#[cfg(test)]
+mod tests {
+    /// Prints every page and list document as JSON, by operation, for
+    /// `scripts/budget-costs.py`, which prices each with GitHub's
+    /// `rateLimit(dryRun: true)`.
+    #[test]
+    #[ignore = "prints the documents for scripts/budget-costs.py"]
+    fn documents() {
+        let docs = serde_json::json!({
+            "RepoPrs": super::repo_prs(super::PR),
+            "RepoPrsQuick": super::repo_prs(super::PR_QUICK),
+            "Queue": super::queue_prs(super::PR),
+            "QueueQuick": super::queue_prs(super::PR_QUICK),
+            "Detail": super::detail(),
+            "Threads": super::THREADS,
+            "Checks": super::CHECKS,
+            "Head": super::super::review::HEAD,
+        });
+        println!("DOCUMENTS {docs}");
+    }
+}
