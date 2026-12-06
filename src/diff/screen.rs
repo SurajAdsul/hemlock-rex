@@ -986,11 +986,17 @@ impl DiffScreen {
     /// `c` and `@`: the box over the diff, for the lines clipped to one
     /// hunk, which become the selection shown.
     fn open_box(&mut self, ask: bool) -> Vec<Effect> {
+        self.try_open_box(ask)
+            .unwrap_or_else(|why| vec![Effect::Say(why.into())])
+    }
+
+    /// [`Self::open_box`], or why there's nothing to open it on.
+    fn try_open_box(&mut self, ask: bool) -> Result<Vec<Effect>, &'static str> {
         let picked = self.picked();
         let picked = match picked {
             Some(p) if !ask || matches!(p.target, Target::Line { .. }) => p,
-            _ if ask => return vec![Effect::Say("Move to a line to ask about it".into())],
-            _ => return vec![Effect::Say("Move to a line to comment on it".into())],
+            _ if ask => return Err("Move to a line to ask about it"),
+            _ => return Err("Move to a line to comment on it"),
         };
         if picked.from != picked.to {
             self.select_from = Some(picked.from);
@@ -1004,7 +1010,7 @@ impl DiffScreen {
         } else {
             Purpose::Comment(picked.target)
         };
-        self.input(purpose, String::new())
+        Ok(self.input(purpose, String::new()))
     }
 
     /// Sends comment `id` to the agent, which answers when it's there.
@@ -2422,17 +2428,17 @@ impl Screen for DiffScreen {
 
     /// ⇧⌘A from Rex: the same small ask box as `@`, over the diff; a
     /// question Rex's palette carried is asked at once, as leaf does.
-    fn ask(&mut self, question: Option<&str>) -> Option<Vec<Effect>> {
+    fn ask(&mut self, question: Option<&str>) -> Result<Vec<Effect>, String> {
         self.overlay = Overlay::None;
         self.overview = None;
         self.outline.focused = false;
         let mut effects = self.release_held();
-        effects.extend(self.open_box(true));
+        effects.extend(self.try_open_box(true)?);
         if let (Some(question), Overlay::Input { editor, .. }) = (question, &mut self.overlay) {
             editor.insert(question);
             effects.extend(self.finish_input(Edit::Enter));
         }
-        Some(effects)
+        Ok(effects)
     }
 
     fn done(&mut self, done: &Done) -> Vec<Effect> {

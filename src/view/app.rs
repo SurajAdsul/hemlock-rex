@@ -54,10 +54,10 @@ pub trait Screen {
         Vec::new()
     }
     /// A control request to ask an agent about what's selected (⇧⌘A),
-    /// with the question when Rex's palette carried one; `None` when this
-    /// screen has nothing to ask about.
-    fn ask(&mut self, _question: Option<&str>) -> Option<Vec<Effect>> {
-        None
+    /// with the question when Rex's palette carried one; why not, for Rex
+    /// to show, when this screen can't ask about anything now.
+    fn ask(&mut self, _question: Option<&str>) -> Result<Vec<Effect>, String> {
+        Err(NOTHING_TO_ASK.to_owned())
     }
     /// The time this screen asked for with `Effect::WakeIn` has come.
     fn wake(&mut self) -> Vec<Effect> {
@@ -166,6 +166,10 @@ pub enum ToAgent {
         what: String,
     },
 }
+
+/// What a control request to ask gets from a view with nothing to ask
+/// about.
+const NOTHING_TO_ASK: &str = "this view has nothing to ask about; open hl diff";
 
 /// What the design preview says to every send.
 pub const SENDING_OFF: &str = "Sending is off in the preview";
@@ -872,13 +876,10 @@ impl App {
             Msg::Control(Incoming { request, reply }) => {
                 let answer = match request {
                     Request::Open(args) => (self.env.open)(&args).map_err(|err| format!("{err:#}")),
-                    Request::Ask(question) => self
-                        .stack
-                        .last_mut()
-                        .and_then(|top| top.screen.ask(question.as_deref()))
-                        .ok_or_else(|| {
-                            "this view has nothing to ask about; open hl diff".to_owned()
-                        }),
+                    Request::Ask(question) => match self.stack.last_mut() {
+                        Some(top) => top.screen.ask(question.as_deref()),
+                        None => Err(NOTHING_TO_ASK.to_owned()),
+                    },
                 };
                 match answer {
                     Ok(effects) => {
@@ -2978,6 +2979,21 @@ mod tests {
         );
         let effects = app.handle(Msg::Input(Event::Key(key)));
         assert!(app.run_effects(effects).unwrap());
+    }
+
+    #[test]
+    fn a_palette_question_the_diff_cant_ask_yet_is_refused_so_rex_says_why() {
+        let home = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app(home.path(), &Arc::new(github()));
+        push_diff(&mut app, home.path());
+        let (reply, answer) = mpsc::channel();
+        let request = crate::view::control::Request::Ask(Some("why 5?".into()));
+        let effects = app.handle(Msg::Control(Incoming { request, reply }));
+        assert!(app.run_effects(effects).unwrap());
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            Err("Move to a line to ask about it".to_owned())
+        );
     }
 
     #[test]
