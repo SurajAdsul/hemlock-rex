@@ -394,8 +394,13 @@ mod tests {
         --- a/app.rs\n+++ b/app.rs\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n";
 
     fn pr_screen(state: &std::path::Path) -> DiffScreen {
+        pr_screen_of(state, PATCH, Mode::Split)
+    }
+
+    /// o/r#7 showing `patch` at head abc123, laid out in `mode`.
+    fn pr_screen_of(state: &std::path::Path, patch: &str, mode: Mode) -> DiffScreen {
         let forge = Fake {
-            patch: Some(pr_patch(PATCH, "abc123")),
+            patch: Some(pr_patch(patch, "abc123")),
             ..Fake::default()
         };
         let item = ItemRef {
@@ -407,13 +412,8 @@ mod tests {
             source: Source::Pr(item),
             paths: Vec::new(),
         };
-        let (mut screen, effects) = DiffScreen::new(
-            spec,
-            state.into(),
-            state.into(),
-            Mode::Split,
-            Theme::default(),
-        );
+        let (mut screen, effects) =
+            DiffScreen::new(spec, state.into(), state.into(), mode, Theme::default());
         let current = super::super::current(&effects, &loaded);
         screen.done(&answer(&effects, Ok(loaded)));
         screen.done(&current);
@@ -459,6 +459,37 @@ mod tests {
         let mut effects = record(state, &key, id, &result);
         effects.extend(screen.done(&Done::Diff(DiffDone::Posted { key, id, result })));
         effects
+    }
+
+    /// hemlock-sandbox#40's hunk: an added line above a later removed one.
+    const ADDED_ABOVE_REMOVED: &str = "diff --git a/src/app.rs b/src/app.rs\n\
+        index 3dd28f1..1111111 100644\n--- a/src/app.rs\n+++ b/src/app.rs\n\
+        @@ -1,11 +1,11 @@\n\
+        -pub fn greet(name: &str) -> String {\n+pub fn greet(name: &str) -> String { // hi\n\
+        \x20   format!(\"Hey, {name}!\")\n }\n \n pub fn add(a: i32, b: i32) -> i32 {\n\
+        \x20   a + b\n }\n \n\
+        -pub fn shout(text: &str) -> String {\n+pub fn shout(text: &str) -> String { // loud\n\
+        \x20   text.to_uppercase()\n-}\n+} // shout\n";
+
+    /// GitHub took this anchor live: hemlock-sandbox#40, discussion
+    /// r4818582093 (2026-12-07), start_side RIGHT line 9 to side LEFT line 11.
+    #[test]
+    fn a_selection_from_an_added_line_down_to_a_later_removed_one_posts_right_to_left() {
+        let state = tempfile::tempdir().unwrap();
+        let mut screen = pr_screen_of(state.path(), ADDED_ABOVE_REMOVED, Mode::Inline);
+        let effects = press(&mut screen, "jjjjjjjjjjjVjjcboth\x07y");
+        let (anchor, ..) = post_of(&effects).expect("a post");
+        assert_eq!(
+            anchor,
+            &Anchor::Line {
+                commit: "abc123".into(),
+                path: "src/app.rs".into(),
+                start_side: DiffSide::New,
+                start: 9,
+                side: DiffSide::Old,
+                end: 11,
+            }
+        );
     }
 
     #[test]
