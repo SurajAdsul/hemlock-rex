@@ -2,8 +2,9 @@
 //! head it was fetched at, painted before GitHub is asked whether the head
 //! moved, and blob texts by id, which never change, so a hit is never
 //! checked again. A missing, unreadable, truncated or old-version file is
-//! a miss. Each cache is bounded in bytes; writing prunes the oldest
-//! files. Both hold private repos' code, so only this user can read them.
+//! a miss. Each cache is bounded in bytes of disk; a hit marks its file
+//! used, and pruning removes the least recently used files. Both hold
+//! private repos' code, so only this user can read them.
 
 use crate::forge::{Blob, ItemRef, PrHead, PrPatch, RepoId};
 use crate::paths::write_atomic;
@@ -18,6 +19,10 @@ const PATCH_BYTES: u64 = 64 << 20;
 const BLOB_BYTES: u64 = 256 << 20;
 /// Bumped when a file's format, or what a blob's `none` means, changes.
 const VERSION: u32 = 1;
+/// The running estimate of a cache folder's size, in bytes of disk.
+const USAGE: &str = ".usage";
+/// The disk block a file's size is rounded up to in the estimate.
+const BLOCK: u64 = 4096;
 
 pub struct Cache {
     dir: PathBuf,
@@ -55,13 +60,17 @@ impl Cache {
         ))
     }
 
-    /// `item`'s patch as last fetched, whatever head it ends at.
+    /// `item`'s patch as last kept, whatever head it ends at.
     pub fn patch(&self, item: &ItemRef) -> Option<PrPatch> {
-        let bytes = std::fs::read(self.patch_file(item)).ok()?;
+        let path = self.patch_file(item);
+        let bytes = std::fs::read(&path).ok()?;
         let file: PatchFile = serde_json::from_slice(&bytes).ok()?;
         let ours = file.version == VERSION
             && file.repo == item.repo.to_string()
             && file.number == item.number;
+        if ours {
+            touch(&path);
+        }
         ours.then_some(PrPatch {
             diff: file.diff,
             head: PrHead {
@@ -72,6 +81,8 @@ impl Cache {
         })
     }
 
+    /// Keeps `patch` as `item`'s, unless it alone would take more than a
+    /// quarter of the cache.
     pub fn store_patch(&self, item: &ItemRef, patch: &PrPatch) -> Result<()> {
         let file = PatchFile {
             version: VERSION,
@@ -82,10 +93,14 @@ impl Cache {
             base: patch.head.base.clone(),
             diff: patch.diff.clone(),
         };
+        let bytes = serde_json::to_vec(&file)?;
+        if on_disk(bytes.len()) > PATCH_BYTES / 4 {
+            return Ok(());
+        }
         let dir = self.dir.join("pr");
         private_dir(&dir)?;
-        write_atomic(&self.patch_file(item), &serde_json::to_vec(&file)?)?;
-        prune(&dir, PATCH_BYTES);
+        write_atomic(&self.patch_file(item), &bytes)?;
+        grew(&dir, PATCH_BYTES, on_disk(bytes.len()));
         Ok(())
     }
 
@@ -111,18 +126,28 @@ impl Cache {
         Blobs { dir, oids }
     }
 
-    /// Keeps `blobs` of `repo`, each in a file named by its full id.
+    /// Keeps `blobs` of `repo`, each in a file named by its full id. One
+    /// that can't be written doesn't stop the rest; the first failure is
+    /// returned once they're all tried.
     pub fn store_blobs(&self, repo: &RepoId, blobs: &[&Blob]) -> Result<()> {
         if blobs.is_empty() {
             return Ok(());
         }
         let dir = self.blob_dir(repo);
         private_dir(&dir)?;
+        let mut first_err = None;
+        let mut written = 0;
         for blob in blobs.iter().filter(|b| is_oid(&b.oid)) {
-            write_atomic(&dir.join(&blob.oid), &encode(blob.text.as_deref()))?;
+            let bytes = encode(blob.text.as_deref());
+            match write_atomic(&dir.join(&blob.oid), &bytes) {
+                Ok(()) => written += on_disk(bytes.len()),
+                Err(err) => {
+                    first_err.get_or_insert(err);
+                }
+            }
         }
-        prune(&self.dir.join("blobs"), BLOB_BYTES);
-        Ok(())
+        grew(&self.dir.join("blobs"), BLOB_BYTES, written);
+        first_err.map_or(Ok(()), Err)
     }
 }
 
@@ -149,10 +174,12 @@ impl Blobs {
         {
             return None;
         }
-        let bytes = std::fs::read(self.dir.join(oid)).ok()?;
+        let path = self.dir.join(oid);
+        let text = decode(&std::fs::read(&path).ok()?)?;
+        touch(&path);
         Some(Blob {
             oid: oid.clone(),
-            text: decode(&bytes)?,
+            text,
         })
     }
 }
@@ -208,34 +235,67 @@ fn private_dir(dir: &Path) -> Result<()> {
         .with_context(|| format!("creating {}", dir.display()))
 }
 
-/// Removes the oldest files under `dir` until they total `max` bytes or
-/// less. A file that can't be read or removed is skipped.
-fn prune(dir: &Path, max: u64) {
+/// Marks `path` used now, for pruning to keep it.
+fn touch(path: &Path) {
+    if let Ok(file) = std::fs::File::options().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+/// The disk a file of `len` bytes takes, about.
+fn on_disk(len: usize) -> u64 {
+    (len as u64).div_ceil(BLOCK).max(1) * BLOCK
+}
+
+/// Adds `bytes` to the estimate of what the cache under `dir` holds. Only
+/// when it passes `max`, or there's no estimate yet, is the folder listed
+/// and pruned, down to three quarters of `max`, so the next prune is many
+/// writes away; the estimate is then what's left.
+fn grew(dir: &Path, max: u64, bytes: u64) {
+    let usage = dir.join(USAGE);
+    let estimate = std::fs::read_to_string(&usage)
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok());
+    let total = match estimate {
+        Some(estimate) if estimate.saturating_add(bytes) <= max => estimate + bytes,
+        _ => prune(dir, max, max / 4 * 3),
+    };
+    let _ = write_atomic(&usage, total.to_string().as_bytes());
+}
+
+/// When the files under `dir` take more than `max` bytes of disk, removes
+/// the least recently used until they take `to` or less. Returns what they
+/// take then. A file that can't be read or removed is skipped.
+fn prune(dir: &Path, max: u64, to: u64) -> u64 {
     let mut files = Vec::new();
     collect(dir, &mut files);
     let mut total: u64 = files.iter().map(|(_, len, _)| len).sum();
     if total <= max {
-        return;
+        return total;
     }
-    files.sort_unstable_by_key(|(modified, _, _)| *modified);
+    files.sort_unstable_by_key(|(used, _, _)| *used);
     for (_, len, path) in files {
-        if total <= max {
+        if total <= to {
             break;
         }
         if std::fs::remove_file(&path).is_ok() {
             total -= len;
         }
     }
+    total
 }
 
+/// Every file under `dir` but the estimate: when it was last used and the
+/// disk it takes.
 fn collect(dir: &Path, files: &mut Vec<(SystemTime, u64, PathBuf)>) {
+    use std::os::unix::fs::MetadataExt;
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_dir() {
             collect(&entry.path(), files);
-        } else if meta.is_file() {
-            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            files.push((modified, meta.len(), entry.path()));
+        } else if meta.is_file() && entry.file_name() != USAGE {
+            let used = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            files.push((used, meta.blocks() * 512, entry.path()));
         }
     }
 }
@@ -344,23 +404,95 @@ mod tests {
         assert_eq!(cache.blobs(&repo).get("abcd"), None);
     }
 
-    #[test]
-    fn writing_past_the_bound_removes_the_oldest_files() {
-        let dir = tempfile::tempdir().unwrap();
+    /// Files `a`, `b` and `c` of `len` bytes in `dir`, used in that order.
+    fn aged(dir: &Path, len: usize) {
         let old = SystemTime::now() - std::time::Duration::from_secs(3600);
-        for (name, age) in [("a", 3), ("b", 2), ("c", 1)] {
-            let path = dir.path().join(name);
-            std::fs::write(&path, [0u8; 100]).unwrap();
+        for (n, name) in ["a", "b", "c"].iter().enumerate() {
+            let path = dir.join(name);
+            std::fs::write(&path, vec![0u8; len]).unwrap();
             let file = std::fs::File::options().write(true).open(&path).unwrap();
-            file.set_modified(old + std::time::Duration::from_secs(60 * (3 - age)))
+            file.set_modified(old + std::time::Duration::from_secs(60 * n as u64))
                 .unwrap();
         }
-        prune(dir.path(), 250);
-        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+    }
+
+    fn left(dir: &Path) -> Vec<String> {
+        let mut left: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != USAGE)
             .collect();
         left.sort();
-        assert_eq!(left, ["b", "c"]);
+        left
+    }
+
+    #[test]
+    fn pruning_counts_the_disk_tiny_files_take() {
+        let dir = tempfile::tempdir().unwrap();
+        aged(dir.path(), 10);
+        // 30 bytes in all, but each file takes a block.
+        prune(dir.path(), 2 * BLOCK, 2 * BLOCK);
+        assert_eq!(left(dir.path()), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_hit_keeps_a_blob_from_being_pruned_first() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = Cache::new(home.path());
+        let repo: RepoId = "o/r".parse().unwrap();
+        let blobs = ["aaaa1111", "bbbb2222", "cccc3333"].map(|oid| blob(oid, Some("x\n")));
+        cache
+            .store_blobs(&repo, &blobs.iter().collect::<Vec<_>>())
+            .unwrap();
+        let dir = cache.blob_dir(&repo);
+        let old = SystemTime::now() - std::time::Duration::from_secs(3600);
+        for (n, b) in blobs.iter().enumerate() {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(dir.join(&b.oid))
+                .unwrap();
+            file.set_modified(old + std::time::Duration::from_secs(60 * n as u64))
+                .unwrap();
+        }
+        assert!(cache.blobs(&repo).get("aaaa").is_some());
+        prune(&home.path().join("diff/blobs"), 2 * BLOCK, 2 * BLOCK);
+        assert_eq!(
+            left(&dir),
+            ["aaaa1111", "cccc3333"],
+            "the least recently used goes"
+        );
+    }
+
+    #[test]
+    fn the_folder_is_listed_only_once_the_estimate_passes_the_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        aged(dir.path(), 10);
+        // No estimate yet: listed, and three blocks fit.
+        grew(dir.path(), 3 * BLOCK, 0);
+        assert_eq!(left(dir.path()), ["a", "b", "c"]);
+        // A file the estimate doesn't know of: nothing is listed until
+        // the writes it counts pass the bound.
+        std::fs::write(dir.path().join("d"), b"d").unwrap();
+        let max = 3 * BLOCK + 100;
+        grew(dir.path(), max, 0);
+        assert_eq!(
+            left(dir.path()),
+            ["a", "b", "c", "d"],
+            "over, but not listed"
+        );
+        grew(dir.path(), max, BLOCK);
+        assert_eq!(left(dir.path()), ["c", "d"], "pruned to three quarters");
+    }
+
+    #[test]
+    fn a_patch_too_big_for_the_cache_isnt_kept_and_evicts_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = Cache::new(home.path());
+        cache.store_patch(&item(7), &pr_patch("aaa")).unwrap();
+        let mut huge = pr_patch("bbb");
+        huge.diff = "x".repeat(PATCH_BYTES as usize / 4 + 1);
+        cache.store_patch(&item(8), &huge).unwrap();
+        assert_eq!(cache.patch(&item(8)), None);
+        assert_eq!(cache.patch(&item(7)), Some(pr_patch("aaa")));
     }
 }
