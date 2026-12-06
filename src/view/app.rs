@@ -150,11 +150,14 @@ pub enum ToAgent {
         text: String,
         title: String,
     },
-    /// The send box asking about `text`, from `origin`.
-    Ask {
+    /// Diff comment `id` of the review `key`, as `text`, straight to the
+    /// agent HemLock picks for `origin`, with no box: the viewer records
+    /// where it went in the review's file, so the comment's dot shows it.
+    Comment {
         origin: Origin,
         text: String,
-        title: String,
+        key: String,
+        id: crate::diff::comments::CommentId,
     },
 }
 
@@ -956,11 +959,42 @@ impl App {
                 };
                 vec![Effect::Pop, boxed(origin, text, title, Mode::Send)]
             }
-            ToAgent::Ask {
+            ToAgent::Comment {
                 origin,
                 text,
-                title,
-            } => vec![boxed(origin, text, title, Mode::Ask)],
+                key,
+                id,
+            } => {
+                let (tx, crashed) = (self.tx.clone(), self.tx.clone());
+                let (crash_key, crash_text) = (key.clone(), text.clone());
+                let dirs = dirs.clone();
+                crate::panics::spawn(
+                    move || {
+                        let result = crate::agent::deliver::Router::prepare(origin, dirs)
+                            .and_then(|(router, plan)| router.unasked(&plan, &text))
+                            .map_err(|err| format!("{err:#}"));
+                        let done = crate::diff::Done::Delivered {
+                            key,
+                            id,
+                            text,
+                            result,
+                        };
+                        let _ = tx.send(Msg::Done(Box::new(Done::Diff(done))));
+                    },
+                    move |bug| {
+                        let done = crate::diff::Done::Delivered {
+                            key: crash_key,
+                            id,
+                            text: crash_text,
+                            result: Err(format!(
+                                "{bug}. The text may have gone out: look before sending it again"
+                            )),
+                        };
+                        let _ = crashed.send(Msg::Done(Box::new(Done::Diff(done))));
+                    },
+                );
+                Vec::new()
+            }
         })
     }
 
@@ -1200,6 +1234,12 @@ impl App {
                 }
                 crate::diff::post::record(&self.env.dirs.state, key, *id, result)
             }
+            Done::Diff(crate::diff::Done::Delivered {
+                key,
+                id,
+                text,
+                result,
+            }) => crate::diff::ask::record(&self.env.dirs.state, key, *id, text, result),
             _ => Vec::new(),
         }
     }
@@ -1735,7 +1775,12 @@ mod tests {
         for _ in 0..6 {
             press_event(&mut diff, KeyEvent::from(KeyCode::Char('j')));
         }
-        refused(&mut diff, KeyEvent::from(KeyCode::Char('@')));
+        // The ask box opens over the diff; what it sends is refused.
+        press_event(&mut diff, KeyEvent::from(KeyCode::Char('@')));
+        for c in "why?".chars() {
+            press_event(&mut diff, KeyEvent::from(KeyCode::Char(c)));
+        }
+        refused(&mut diff, KeyEvent::from(KeyCode::Enter));
     }
 
     #[test]
@@ -2895,6 +2940,7 @@ mod tests {
             press(&mut app, c);
         }
         ctrl(&mut app, 'g');
+        press(&mut app, 'y');
         // q, and the same diff again, before GitHub's answer is handed in.
         press(&mut app, 'q');
         push_diff(&mut app, home.path());
@@ -2913,12 +2959,16 @@ mod tests {
         // out posts nothing.
         press(&mut app, 'm');
         press(&mut app, 'p');
+        if shown(&app).contains("Post this comment to") {
+            press(&mut app, 'y');
+        }
         let effects = app.handle(answer.expect("GitHub answered"));
         assert!(app.run_effects(effects).unwrap());
         assert!(nothing_more(&mut app, &rx));
         assert_eq!(fake.posted.lock().unwrap().len(), 1, "posted once");
+        press(&mut app, 'm');
         let shown = shown(&app);
-        assert!(shown.contains("✓ posted"), "{shown}");
+        assert!(shown.contains("  posted"), "{shown}");
         assert!(
             app.message
                 .as_ref()
@@ -2987,6 +3037,7 @@ mod tests {
             press(&mut app, c);
         }
         ctrl(&mut app, 'g');
+        press(&mut app, 'y');
         assert!(posts_reach(&fake, 1));
         corrupt_reviews(home.path());
         pump(&mut app, &rx, 1);
@@ -3000,6 +3051,7 @@ mod tests {
         );
         press(&mut app, 'm');
         press(&mut app, 'p');
+        press(&mut app, 'y');
         assert_eq!(message(&app), format!("Already posted: {url}"));
         assert!(nothing_more(&mut app, &rx));
         assert_eq!(fake.posted.lock().unwrap().len(), 1, "posted once");
@@ -3017,9 +3069,11 @@ mod tests {
             press(&mut app, c);
         }
         ctrl(&mut app, 'g');
+        press(&mut app, 'y');
         assert!(posts_reach(&fake, 1));
         press(&mut app, 'm');
         press(&mut app, 'p');
+        press(&mut app, 'y');
         assert!(!posts_reach_soon(&fake, 2), "on its way already");
         let given_up = app.give_up_hung(Instant::now() + POST_GIVE_UP / 2);
         assert!(given_up.is_empty(), "not yet");
@@ -3031,7 +3085,9 @@ mod tests {
              have posted; check the PR before posting it again"
         );
         assert!(!posts_reach_soon(&fake, 2), "never posted again by itself");
+        press(&mut app, 'm');
         press(&mut app, 'p');
+        press(&mut app, 'y');
         assert!(posts_reach(&fake, 2), "p posts it again");
         // The given-up post fails late. It can't be told from the second
         // attempt's answer, so that attempt's guard stays: p doesn't post a
@@ -3050,6 +3106,7 @@ mod tests {
         let effects = app.handle(Msg::Done(Box::new(late)));
         assert!(app.run_effects(effects).unwrap());
         press(&mut app, 'p');
+        press(&mut app, 'y');
         assert!(!posts_reach_soon(&fake, 3), "no third copy");
         drop(gh);
         pump(&mut app, &rx, 2);

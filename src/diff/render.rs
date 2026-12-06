@@ -2,7 +2,7 @@
 //! and sideways scrolling. Only rows on screen are drawn, so the cost
 //! follows the pane's height, not the diff's length.
 
-use super::comments::{CommentId, Review, Side, Target};
+use super::comments::{CommentId, Review, Side, State, Target};
 use super::layout::{Cell, Code, Layout, Mode, Row};
 use super::patch::{Diff, FileDiff, Kind, Status};
 use super::syntax::{Scope, Span as Token, Syntax};
@@ -289,7 +289,7 @@ impl Look<'_> {
         };
         let indent = self.text_column().saturating_sub(2);
         let width = usize::from(self.width).saturating_sub(indent + 2).max(10);
-        let bar = Span::styled("▍ ", Style::new().fg(Color::Yellow));
+        let bar = Span::styled("▍ ", Style::new().fg(state_colour(&comment.state)));
         let text_style = Style::new().fg(Color::Yellow);
         let mut glyphs = glyphs(
             &lead,
@@ -373,18 +373,34 @@ impl Look<'_> {
         }
     }
 
-    /// The marker and line number before a side's code.
-    fn gutter(&self, cell: Option<&Cell>, mark: Mark, first: bool) -> Vec<Span<'static>> {
+    /// The state of the comment whose dot sits on `cell`'s line.
+    fn dot(&self, file: usize, side: Side, cell: Option<&Cell>) -> Option<&State> {
+        let id = self.layout.dots.get(&(file, side, cell?.no))?;
+        self.review.get(*id).map(|c| &c.state)
+    }
+
+    /// The marker and line number before a side's code. A comment's dot
+    /// takes the marker's place on its line's first screen line.
+    fn gutter(
+        &self,
+        cell: Option<&Cell>,
+        mark: Mark,
+        first: bool,
+        dot: Option<&State>,
+    ) -> Vec<Span<'static>> {
         let w = self.num_width();
         let Some(cell) = cell else {
             return vec![Span::raw(" ".repeat(w + 2))];
         };
         let accent = Theme::accent(cell.kind);
-        let marker = match mark {
-            Mark::Cursor => Span::styled("▌", Style::new().fg(Color::Blue).bold()),
-            Mark::Selected => Span::styled("┃", Style::new().fg(Color::Yellow).bold()),
-            Mark::None if cell.kind == Kind::Context => Span::raw(" "),
-            Mark::None => Span::styled("▌", Style::new().fg(accent)),
+        let marker = match (mark, dot) {
+            (_, Some(state)) if first => Span::styled(
+                "●",
+                Style::new()
+                    .fg(state_colour(state))
+                    .patch(self.mark_bg(mark)),
+            ),
+            (mark, _) => self.marker(mark, cell, accent),
         };
         let number = if first {
             format!("{:>w$} ", cell.no)
@@ -401,6 +417,15 @@ impl Look<'_> {
             marker,
             Span::styled(number, style.patch(self.mark_bg(mark))),
         ]
+    }
+
+    fn marker(&self, mark: Mark, cell: &Cell, accent: Color) -> Span<'static> {
+        match mark {
+            Mark::Cursor => Span::styled("▌", Style::new().fg(Color::Blue).bold()),
+            Mark::Selected => Span::styled("┃", Style::new().fg(Color::Yellow).bold()),
+            Mark::None if cell.kind == Kind::Context => Span::raw(" "),
+            Mark::None => Span::styled("▌", Style::new().fg(accent)),
+        }
     }
 
     fn mark_bg(&self, mark: Mark) -> Style {
@@ -445,9 +470,11 @@ impl Look<'_> {
         let right = column(code.new.as_ref(), Side::New, new_marks);
         let height = left.len().max(right.len());
         let blank = vec![Span::raw(" ".repeat(width))];
+        let old_dot = self.dot(code.file, Side::Old, code.old.as_ref());
+        let new_dot = self.dot(code.file, Side::New, code.new.as_ref());
         (0..height)
             .map(|k| {
-                let mut spans = self.gutter(code.old.as_ref(), mark, k == 0);
+                let mut spans = self.gutter(code.old.as_ref(), mark, k == 0, old_dot);
                 spans.extend(left.get(k).cloned().unwrap_or_else(|| {
                     code.old
                         .as_ref()
@@ -455,7 +482,7 @@ impl Look<'_> {
                         .unwrap_or_else(|| blank.clone())
                 }));
                 spans.push(Span::styled("│", Style::new().fg(Color::DarkGray)));
-                spans.extend(self.gutter(code.new.as_ref(), mark, k == 0));
+                spans.extend(self.gutter(code.new.as_ref(), mark, k == 0, new_dot));
                 spans.extend(right.get(k).cloned().unwrap_or_else(|| {
                     code.new
                         .as_ref()
@@ -483,7 +510,13 @@ impl Look<'_> {
         let fill = self.fill(cell, mark);
         let glyphs = self.cell_glyphs(code.file, side, cell, marks, mark);
         let lines = self.side_lines(&glyphs, width, fill);
-        let first = self.gutter(Some(cell), mark, false);
+        let first = self.gutter(
+            Some(cell),
+            mark,
+            true,
+            self.dot(code.file, side, Some(cell)),
+        );
+        let rest = self.gutter(Some(cell), mark, false, None);
         let number_style = match mark {
             Mark::Cursor => Style::new().bold(),
             Mark::Selected => Style::new().fg(Color::Yellow),
@@ -494,7 +527,11 @@ impl Look<'_> {
             .into_iter()
             .enumerate()
             .map(|(k, text)| {
-                let mut spans = vec![first[0].clone()];
+                let mut spans = vec![if k == 0 {
+                    first[0].clone()
+                } else {
+                    rest[0].clone()
+                }];
                 if k == 0 {
                     spans.push(Span::styled(
                         format!("{}{}", num(&code.old), num(&code.new)),
@@ -713,6 +750,16 @@ fn spans_of(glyphs: &[Glyph]) -> Vec<Span<'static>> {
         spans.push(Span::styled(text, style));
     }
     spans
+}
+
+/// The colour of a comment's dot, bar and state: grey while it's a draft,
+/// cyan once sent to an agent, green once posted.
+pub fn state_colour(state: &State) -> Color {
+    match state {
+        State::Draft => Color::DarkGray,
+        State::Agent => Color::Cyan,
+        State::Posted(_) => Color::Green,
+    }
 }
 
 #[cfg(test)]

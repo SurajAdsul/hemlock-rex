@@ -102,6 +102,10 @@ pub struct Layout {
     pub headers: Vec<usize>,
     /// Digits in the widest line number.
     pub num_width: usize,
+    /// The comment whose dot a line's gutter shows, by file, side and
+    /// line: each line comment marks its first and last line, and the one
+    /// listed last wins a line two share.
+    pub dots: HashMap<(usize, Side, u32), CommentId>,
     pairs: Vec<Pair>,
 }
 
@@ -263,7 +267,12 @@ impl Builder {
                         stale: false,
                     });
                 }
-                Target::Line { end, .. } => {
+                Target::Line { start, end, .. } => {
+                    for line in [start, end] {
+                        self.layout
+                            .dots
+                            .insert((index, line.side, line.no), comment.id);
+                    }
                     self.pending
                         .entry((end.side, end.no))
                         .or_default()

@@ -2,8 +2,10 @@
 //! list, an outline, sticky scope lines, visual selection, review
 //! comments, and asking an agent about the lines selected.
 
-use super::comments::{self, CommentId, LineNo, Review, Side, Target};
-use super::layout::{Folds, Layout, Mode, Row};
+use super::ask;
+use super::comments::{CommentId, LineNo, Review, Side, Target};
+use super::composer::{Edit, Editor};
+use super::layout::{Code, Folds, Layout, Mode, Row};
 use super::patch::{Body, Kind, Status};
 use super::pr::Reuse;
 use super::render::{Look, Mark};
@@ -34,8 +36,6 @@ const MAX_PINNED: usize = 3;
 const OUTLINE_WIDTH: u16 = 32;
 const OUTLINE_MIN: u16 = 16;
 const OUTLINE_MAX: u16 = 80;
-/// An ask sends the enclosing scope's text when it's at most this long.
-const MAX_CONTEXT_LINES: u32 = 200;
 
 pub struct DiffScreen {
     spec: Spec,
@@ -55,6 +55,9 @@ pub struct DiffScreen {
     top: Cell<usize>,
     /// Where visual selection started.
     select_from: Option<usize>,
+    /// The selection only shows the range `m` jumped to: the cursor's
+    /// next move drops it rather than extending it.
+    jumped: bool,
     overlay: Overlay,
     outline: Outline,
     /// The last load asked for; answers to any other are dropped.
@@ -87,10 +90,27 @@ pub struct DiffScreen {
 enum Overlay {
     None,
     Help,
-    Files { filter: String, selected: usize },
-    Comments { selected: usize },
-    Input { purpose: Purpose, text: String },
-    Outline { filter: String, selected: usize },
+    Files {
+        filter: String,
+        selected: usize,
+    },
+    Comments {
+        selected: usize,
+    },
+    Input {
+        purpose: Purpose,
+        editor: Editor,
+    },
+    /// Asking whether to post a comment to the PR.
+    Confirm {
+        back: Back,
+        place: String,
+        body: String,
+    },
+    Outline {
+        filter: String,
+        selected: usize,
+    },
 }
 
 /// The outline sidebar (`t`).
@@ -112,20 +132,28 @@ pub enum Standing {
     Unsure,
 }
 
+/// What the box is for: enter saves a comment, or asks the agent, or
+/// saves an edit.
 enum Purpose {
-    New(Target),
+    Comment(Target),
+    Ask(Target),
     Edit(CommentId),
 }
 
-/// Lines of the diff, for the clipboard and (phase 5) an agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Excerpt {
-    pub source: String,
-    pub file: String,
-    pub start: LineNo,
-    pub end: LineNo,
-    /// The code, as `-`/`+` lines when the range holds changes.
-    pub text: String,
+/// Where `n` goes from the question before posting.
+enum Back {
+    /// The box, with its text, which isn't saved yet.
+    Box { purpose: Purpose, editor: Editor },
+    /// The comments list, on this saved comment.
+    List { selected: usize, id: CommentId },
+}
+
+/// What a comment or an ask from here is on: the rows it covers and its
+/// target.
+struct Picked {
+    from: usize,
+    to: usize,
+    target: Target,
 }
 
 /// Where the cursor was, to find again after a reload.
@@ -174,6 +202,7 @@ impl DiffScreen {
             cursor: 0,
             top: Cell::new(0),
             select_from: None,
+            jumped: false,
             overlay: Overlay::None,
             outline: Outline {
                 shown: false,
@@ -234,7 +263,7 @@ impl DiffScreen {
         {
             return Vec::new();
         }
-        if self.review.key != loaded.patch.key && matches!(self.overlay, Overlay::Input { .. }) {
+        if self.review.key != loaded.patch.key && self.writing() {
             self.held = Some(loaded);
             return Vec::new();
         }
@@ -308,8 +337,21 @@ impl DiffScreen {
     }
 
     /// Shows a load held while the comment box was open, once it closes.
+    /// A comment is being written and isn't saved yet: in the box, or
+    /// waiting on the question before posting it.
+    fn writing(&self) -> bool {
+        matches!(
+            self.overlay,
+            Overlay::Input { .. }
+                | Overlay::Confirm {
+                    back: Back::Box { .. },
+                    ..
+                }
+        )
+    }
+
     fn release_held(&mut self) -> Vec<Effect> {
-        if matches!(self.overlay, Overlay::Input { .. }) {
+        if self.writing() {
             return Vec::new();
         }
         match self.held.take() {
@@ -647,156 +689,174 @@ impl DiffScreen {
         (from.min(cursor), from.max(cursor))
     }
 
-    /// What `c` comments on: the selected lines, or the cursor's line; a
-    /// header gets a file note.
-    fn target(&self) -> Option<Target> {
+    /// What `c` and `@` are about: the selected lines, or the cursor's
+    /// line, clipped to the cursor's file and the hunk its line is in, as
+    /// GitHub takes a comment on one hunk only (lines of an opened fold
+    /// count as one run). A header alone gets a file note.
+    fn picked(&self) -> Option<Picked> {
         let (from, to) = self.range();
-        let file = self.layout.file_at(from)?;
+        let cursor = self.cursor.min(to).max(from);
+        let file = self.layout.file_at(cursor)?;
         let path = self.path_of(file)?.to_owned();
         if from == to && matches!(self.layout.rows.get(from), Some(Row::Header { .. })) {
-            return Some(Target::File { file: path });
+            return Some(Picked {
+                from,
+                to,
+                target: Target::File { file: path },
+            });
         }
-        let codes: Vec<_> = self.layout.rows[from..=to]
-            .iter()
-            .filter_map(|row| match row {
-                Row::Code(code) if code.file == file => Some(code),
-                _ => None,
-            })
-            .collect();
-        let line = |start, end| Target::Line {
-            file: path.clone(),
-            start,
-            end,
+        let diff = &self.loaded.as_ref()?.patch.diff.files[file];
+        let code = |row: usize| match self.layout.rows.get(row) {
+            Some(Row::Code(code)) if code.file == file => Some(code),
+            _ => None,
         };
-        let (first, last) = match codes.as_slice() {
-            [] => return None,
-            [one] => {
-                let (side, no) = one.anchor()?;
-                let only = LineNo { side, no };
-                return Some(line(only, only));
-            }
-            [first, .., last] => (first, last),
+        let group = |code: &Code| code.anchor().map(|(side, no)| ask::hunk_of(diff, side, no));
+        // The code row nearest the cursor, then the run around it in one
+        // group; comment rows between code rows don't break the run.
+        let pivot = (from..=cursor)
+            .rev()
+            .chain(cursor + 1..=to)
+            .find(|&row| code(row).is_some())?;
+        let wanted = group(code(pivot)?);
+        let same = |row: usize| match self.layout.rows.get(row) {
+            Some(Row::Comment { .. }) => Some(false),
+            _ => code(row).map(|c| group(c) == wanted).filter(|same| *same),
         };
-        let kind = |cell: &Option<super::layout::Cell>, kind| {
-            cell.as_ref().is_some_and(|c| c.kind == kind)
-        };
-        let removed = codes.iter().any(|c| kind(&c.old, Kind::Removed));
-        let added = codes.iter().any(|c| kind(&c.new, Kind::Added));
-        let old = |no| LineNo {
-            side: Side::Old,
-            no,
-        };
-        let new = |no| LineNo {
-            side: Side::New,
-            no,
-        };
-        if removed && !added {
-            return Some(line(
-                old(first.old.as_ref()?.no),
-                old(last.old.as_ref()?.no),
-            ));
-        }
-        // As GitHub counts lines from the first selected to the last: a
-        // removed line comes before an added one, and unchanged lines
-        // count on the new side.
-        let start = match (&first.old, &first.new) {
-            (Some(cell), _) if cell.kind == Kind::Removed => old(cell.no),
-            (_, Some(cell)) => new(cell.no),
-            (Some(cell), None) => old(cell.no),
-            (None, None) => return None,
-        };
-        let end = match (&last.old, &last.new) {
-            (_, Some(cell)) => new(cell.no),
-            (Some(cell), None) => old(cell.no),
-            (None, None) => return None,
-        };
-        Some(line(start, end))
-    }
-
-    /// The selected lines, or the cursor's line, as text.
-    pub fn excerpt(&self) -> Option<Excerpt> {
-        let Target::Line { file, start, end } = self.target()? else {
-            return None;
-        };
-        let (from, to) = self.range();
-        let index = self.layout.file_at(from)?;
-        let mut changed = false;
-        let mut lines: Vec<(char, String)> = Vec::new();
-        let mut removed: Vec<String> = Vec::new();
-        let mut added: Vec<String> = Vec::new();
-        let flush = |lines: &mut Vec<(char, String)>,
-                     removed: &mut Vec<String>,
-                     added: &mut Vec<String>| {
-            lines.extend(removed.drain(..).map(|t| ('-', t)));
-            lines.extend(added.drain(..).map(|t| ('+', t)));
-        };
-        for row in &self.layout.rows[from..=to] {
-            let Row::Code(code) = row else { continue };
-            if code.file != index {
-                continue;
-            }
-            match (&code.old, &code.new) {
-                (Some(old), Some(new)) if old.kind == Kind::Context => {
-                    flush(&mut lines, &mut removed, &mut added);
-                    lines.push((' ', new.text.clone()));
-                }
-                (old, new) => {
-                    changed = true;
-                    removed.extend(old.iter().map(|c| c.text.clone()));
-                    added.extend(new.iter().map(|c| c.text.clone()));
-                }
+        let mut first = pivot;
+        let mut row = pivot;
+        while row > from {
+            row -= 1;
+            match same(row) {
+                Some(true) => first = row,
+                Some(false) => {}
+                None => break,
             }
         }
-        flush(&mut lines, &mut removed, &mut added);
-        let text = lines
-            .into_iter()
-            .map(|(mark, text)| {
-                if changed {
-                    format!("{mark}{text}")
-                } else {
-                    text
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        Some(Excerpt {
-            source: self.loaded.as_ref()?.patch.label.clone(),
-            file,
-            start,
-            end,
-            text,
+        let mut last = pivot;
+        let mut row = pivot;
+        while row < to {
+            row += 1;
+            match same(row) {
+                Some(true) => last = row,
+                Some(false) => {}
+                None => break,
+            }
+        }
+        let codes: Vec<&Code> = (first..=last).filter_map(code).collect();
+        Some(Picked {
+            from: first,
+            to: last,
+            target: line_target(path, &codes)?,
         })
     }
 
+    /// The file a target is on, by index into the diff, and its diff.
+    fn file_of(&self, path: &str) -> Option<(usize, &super::patch::FileDiff)> {
+        let files = &self.loaded.as_ref()?.patch.diff.files;
+        files.iter().enumerate().find(|(_, f)| f.path() == path)
+    }
+
+    /// Lines `start..=end` of one side, unchanged, as patch text: the code
+    /// an ask quotes for lines outside every hunk.
+    fn plain_lines(&self, file: usize, start: LineNo, end: LineNo) -> Option<String> {
+        if start.side != end.side {
+            return None;
+        }
+        let lines: Option<Vec<String>> = (start.no..=end.no)
+            .map(|no| {
+                self.syntax
+                    .line(file, end.side, no)
+                    .map(|t| format!(" {t}"))
+            })
+            .collect();
+        Some(lines?.join("\n"))
+    }
+
+    /// The text an ask about `target` sends, a comment on it carries to an
+    /// agent and a copy of it holds: where it is, the hunk around it and
+    /// the scope it sits in, then `body`.
+    fn payload(&self, target: &Target, body: &str) -> String {
+        let label = self.label();
+        let origin = self.ask_origin();
+        let (title, code, scope) = match target {
+            Target::Line { file, start, end } => match self.file_of(file) {
+                Some((index, diff)) => (
+                    ask::title(diff, target).unwrap_or_else(|| target.place()),
+                    ask::neighborhood(diff, *start, *end)
+                        .or_else(|| self.plain_lines(index, *start, *end)),
+                    self.syntax
+                        .get(index, end.side)
+                        .and_then(|parsed| parsed.enclosing(end.no))
+                        .map(|scope| scope.header.clone()),
+                ),
+                None => (
+                    format!("{} (not in the diff now)", target.place()),
+                    None,
+                    None,
+                ),
+            },
+            Target::File { file } => (format!("{file}, the whole file"), None, None),
+            Target::Change => ("the whole change".to_owned(), None, None),
+        };
+        let heading = crate::agent::heading(&format!("{title} · {label}"), &origin);
+        ask::payload(&heading, scope.as_deref(), code.as_deref(), body)
+    }
+
+    /// `y`: the lines, as an ask would send them, without a question.
     fn copy_range(&mut self) -> Vec<Effect> {
-        let Some(excerpt) = self.excerpt() else {
+        let Some(picked) = self
+            .picked()
+            .filter(|p| matches!(p.target, Target::Line { .. }))
+        else {
             return vec![Effect::Say("Move to a line to copy it".into())];
         };
-        let place = comments::place(&excerpt.file, excerpt.start, excerpt.end);
+        let text = self.payload(&picked.target, "");
         self.select_from = None;
         vec![Effect::Copy {
-            text: format!("{place} ({})\n{}\n", excerpt.source, excerpt.text),
-            what: place,
+            text,
+            what: picked.target.place(),
         }]
     }
 
-    /// `@`: the send box, asking about the selected lines, or the cursor's,
-    /// with the scope they sit in.
-    fn ask(&mut self) -> Vec<Effect> {
-        let Some(excerpt) = self.excerpt() else {
-            return vec![Effect::Say("Move to a line to ask about it".into())];
+    /// `c` and `@`: the box over the diff, for the lines clipped to one
+    /// hunk, which become the selection shown.
+    fn open_box(&mut self, ask: bool) -> Vec<Effect> {
+        let picked = self.picked();
+        let picked = match picked {
+            Some(p) if !ask || matches!(p.target, Target::Line { .. }) => p,
+            _ if ask => return vec![Effect::Say("Move to a line to ask about it".into())],
+            _ => return vec![Effect::Say("Move to a line to comment on it".into())],
         };
-        let context = self
-            .layout
-            .file_at(self.range().0)
-            .and_then(|file| self.context(file, &excerpt));
-        let origin = self.ask_origin();
-        let (title, text) = ask_text(&excerpt, context.as_ref(), &origin);
-        vec![Effect::ToAgent(ToAgent::Ask {
-            origin,
-            text,
-            title,
-        })]
+        if picked.from != picked.to {
+            self.select_from = Some(picked.from);
+            self.cursor = picked.to;
+        } else {
+            self.select_from = None;
+            self.cursor = picked.from;
+        }
+        let purpose = if ask {
+            Purpose::Ask(picked.target)
+        } else {
+            Purpose::Comment(picked.target)
+        };
+        self.input(purpose, String::new())
+    }
+
+    /// Sends comment `id` to the agent, which answers when it's there.
+    fn deliver(&self, id: CommentId) -> Vec<Effect> {
+        let Some(comment) = self.review.get(id) else {
+            return Vec::new();
+        };
+        let place = comment.place();
+        vec![
+            Effect::ToAgent(ToAgent::Comment {
+                origin: self.ask_origin(),
+                text: self.payload(&comment.target, &comment.body),
+                key: self.review.key.clone(),
+                id,
+            }),
+            Effect::Say(format!("Sending the comment on {place} to the agent…")),
+        ]
     }
 
     /// A PR's diff asks about the PR, so the ask goes to the agent on its
@@ -812,30 +872,6 @@ impl DiffScreen {
             }),
             block: std::env::var("REX_BLOCK").ok().and_then(|b| b.parse().ok()),
         }
-    }
-
-    /// The scope an excerpt's first line sits in, on that line's side,
-    /// and its text, unless the excerpt covers it, or it's too long to
-    /// send whole.
-    fn context(&self, file: usize, excerpt: &Excerpt) -> Option<(Scope, String)> {
-        let (start, end) = (excerpt.start, excerpt.end);
-        let scope = self
-            .syntax
-            .get(file, start.side)?
-            .enclosing(start.no)?
-            .clone();
-        if start.side == end.side && start.no <= scope.start && scope.end <= end.no {
-            return None;
-        }
-        let last = if scope.end - scope.start < MAX_CONTEXT_LINES {
-            scope.end
-        } else {
-            scope.start
-        };
-        let text: Vec<&str> = (scope.start..=last)
-            .map(|no| self.syntax.line(file, start.side, no).unwrap_or_default())
-            .collect();
-        Some((scope, text.join("\n")))
     }
 
     /// The file, side and line a row shows, for the scopes pinned above
@@ -1011,11 +1047,23 @@ impl DiffScreen {
     }
 
     fn input(&mut self, purpose: Purpose, text: String) -> Vec<Effect> {
-        self.overlay = Overlay::Input { purpose, text };
+        self.overlay = Overlay::Input {
+            purpose,
+            editor: Editor::new(&text),
+        };
         Vec::new()
     }
 
     fn normal_key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        let (jumped, cursor) = (std::mem::take(&mut self.jumped), self.cursor);
+        let effects = self.key_unjumped(key);
+        if jumped && self.cursor != cursor {
+            self.select_from = None;
+        }
+        effects
+    }
+
+    fn key_unjumped(&mut self, key: KeyEvent) -> Vec<Effect> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let half = self.page() / 2;
         match key.code {
@@ -1110,12 +1158,7 @@ impl DiffScreen {
             }
             KeyCode::Esc if self.back && self.select_from.is_none() => return vec![Effect::Pop],
             KeyCode::Esc => self.select_from = None,
-            KeyCode::Char('c') => {
-                return match self.target() {
-                    Some(target) => self.input(Purpose::New(target), String::new()),
-                    None => vec![Effect::Say("Move to a line to comment on it".into())],
-                };
-            }
+            KeyCode::Char('c') => return self.open_box(false),
             KeyCode::Char('F') => {
                 let Some(path) = self.current_file().and_then(|f| self.path_of(f)) else {
                     return Vec::new();
@@ -1123,22 +1166,30 @@ impl DiffScreen {
                 let target = Target::File {
                     file: path.to_owned(),
                 };
-                return self.input(Purpose::New(target), String::new());
+                return self.input(Purpose::Comment(target), String::new());
             }
-            KeyCode::Char('M') => return self.input(Purpose::New(Target::Change), String::new()),
+            KeyCode::Char('M') => {
+                return self.input(Purpose::Comment(Target::Change), String::new());
+            }
             KeyCode::Char('y') => return self.copy_range(),
             KeyCode::Char('Y') => {
                 if self.review.comments.is_empty() {
                     return vec![Effect::Say("No comments to copy".into())];
                 }
                 let n = self.review.comments.len();
+                let text: Vec<String> = self
+                    .review
+                    .comments
+                    .iter()
+                    .map(|c| self.payload(&c.target, &c.body))
+                    .collect();
                 return vec![Effect::Copy {
-                    text: self.review.markdown(&self.label()),
+                    text: text.join("\n"),
                     what: format!("{n} comment{}", if n == 1 { "" } else { "s" }),
                 }];
             }
-            KeyCode::Char('@') => return self.ask(),
-            KeyCode::Enter if ctrl => return self.ask(),
+            KeyCode::Char('@') => return self.open_box(true),
+            KeyCode::Enter if ctrl => return self.open_box(true),
             KeyCode::Char('t') => return self.toggle_outline(),
             KeyCode::Char('T') => {
                 if self.outline_scopes().is_none_or(|(_, _, s)| s.is_empty()) {
@@ -1247,14 +1298,19 @@ impl DiffScreen {
                     }
                     KeyCode::Char('p') => {
                         if let Some(id) = id {
-                            let (loaded, standing) = (self.loaded.as_deref(), self.standing());
-                            return super::post::start(loaded, standing, &self.review, id);
+                            return self.confirm_post(Back::List { selected: at, id });
+                        }
+                    }
+                    KeyCode::Char('a') => {
+                        if let Some(id) = id {
+                            self.overlay = Overlay::None;
+                            return self.deliver(id);
                         }
                     }
                     KeyCode::Char('y') => {
                         if let Some(comment) = id.and_then(|id| self.review.get(id)) {
                             return vec![Effect::Copy {
-                                text: format!("{}\n{}\n", comment.place(), comment.body),
+                                text: self.payload(&comment.target, &comment.body),
                                 what: format!("the comment on {}", comment.place()),
                             }];
                         }
@@ -1300,63 +1356,154 @@ impl DiffScreen {
                 self.overlay = Overlay::Outline { filter, selected };
                 Vec::new()
             }
-            Overlay::Input { text, .. } => {
-                let alt = key.modifiers.contains(KeyModifiers::ALT);
-                let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-                match key.code {
-                    KeyCode::Esc => self.overlay = Overlay::None,
-                    KeyCode::Enter if alt || shift => text.push('\n'),
-                    KeyCode::Char('j') if ctrl => text.push('\n'),
-                    KeyCode::Char('g') if ctrl => return self.finish_input(true),
-                    KeyCode::Enter => return self.finish_input(false),
-                    KeyCode::Backspace => {
-                        text.pop();
+            Overlay::Input { editor, .. } => match editor.edit(key) {
+                Edit::None => Vec::new(),
+                Edit::Cancel => {
+                    let typed = !editor.body().is_empty();
+                    self.overlay = Overlay::None;
+                    if typed {
+                        vec![Effect::Say("Discarded".into())]
+                    } else {
+                        Vec::new()
                     }
-                    KeyCode::Char('u') if ctrl => {
-                        let keep = text.rfind('\n').map_or(0, |at| at + 1);
-                        text.truncate(keep);
-                    }
-                    KeyCode::Char('w') if ctrl => {
-                        let trimmed = text.trim_end_matches(' ').len();
-                        let start = text[..trimmed].rfind([' ', '\n']).map_or(0, |at| at + 1);
-                        text.truncate(start);
-                    }
-                    KeyCode::Char(c) if !ctrl => text.push(c),
-                    _ => {}
                 }
-                Vec::new()
-            }
+                edit => self.finish_input(edit),
+            },
+            Overlay::Confirm { .. } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => self.post_confirmed(),
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    let Overlay::Confirm { back, .. } =
+                        std::mem::replace(&mut self.overlay, Overlay::None)
+                    else {
+                        return Vec::new();
+                    };
+                    self.overlay = match back {
+                        Back::Box { purpose, editor } => Overlay::Input { purpose, editor },
+                        Back::List { selected, .. } => Overlay::Comments { selected },
+                    };
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
         }
     }
 
-    fn finish_input(&mut self, post: bool) -> Vec<Effect> {
-        let Overlay::Input { purpose, text } = std::mem::replace(&mut self.overlay, Overlay::None)
+    /// What enter, ctrl+enter or ctrl+g does with the box's text: an
+    /// empty box stays open and says so.
+    fn finish_input(&mut self, edit: Edit) -> Vec<Effect> {
+        let Overlay::Input { purpose, editor } = &self.overlay else {
+            return Vec::new();
+        };
+        if editor.body().is_empty() {
+            return vec![Effect::Say(
+                "Write something first, or esc to cancel".into(),
+            )];
+        }
+        if edit == Edit::Post {
+            let Overlay::Input { purpose, editor } =
+                std::mem::replace(&mut self.overlay, Overlay::None)
+            else {
+                return Vec::new();
+            };
+            return self.confirm_post(Back::Box { purpose, editor });
+        }
+        let ask = edit == Edit::Agent || matches!(purpose, Purpose::Ask(_));
+        let Overlay::Input { purpose, editor } =
+            std::mem::replace(&mut self.overlay, Overlay::None)
         else {
             return Vec::new();
         };
-        let body = text.trim().to_owned();
-        if body.is_empty() {
-            return vec![Effect::Say("Left empty, so nothing was saved".into())];
+        let id = self.save_box(purpose, editor.body());
+        let mut effects = self.save();
+        if ask {
+            effects.extend(self.deliver(id));
+        } else {
+            let place = self.review.get(id).map(|c| c.place()).unwrap_or_default();
+            effects.push(Effect::Say(format!(
+                "Saved a comment on {place}: m lists them"
+            )));
         }
-        let (id, said) = match purpose {
-            Purpose::New(target) => {
-                let id = self.review.add(target, body, jiff::Timestamp::now());
-                let place = self.review.get(id).map(|c| c.place()).unwrap_or_default();
-                (id, format!("Saved a comment on {place}"))
+        effects
+    }
+
+    /// Saves what the box holds as a new comment, or as the edit of one,
+    /// and clears the selection.
+    fn save_box(&mut self, purpose: Purpose, body: String) -> CommentId {
+        let id = match purpose {
+            Purpose::Comment(target) | Purpose::Ask(target) => {
+                self.review.add(target, body, jiff::Timestamp::now())
             }
             Purpose::Edit(id) => {
                 self.review.edit(id, body);
-                (id, "Saved the comment".to_owned())
+                id
             }
         };
         self.select_from = None;
         self.relayout_keeping_place();
-        let mut effects = self.save();
-        effects.push(Effect::Say(said));
-        if post {
-            let (loaded, standing) = (self.loaded.as_deref(), self.standing());
-            effects.extend(super::post::start(loaded, standing, &self.review, id));
+        id
+    }
+
+    /// The question before posting, once the post could happen: it's asked
+    /// only of a PR diff that's GitHub's current one, about lines GitHub
+    /// takes comments on.
+    fn confirm_post(&mut self, back: Back) -> Vec<Effect> {
+        let (target, posted, body) = match &back {
+            Back::Box { purpose, editor } => match purpose {
+                Purpose::Comment(target) | Purpose::Ask(target) => {
+                    (target.clone(), None, editor.body())
+                }
+                Purpose::Edit(id) => match self.review.get(*id) {
+                    Some(c) => (
+                        c.target.clone(),
+                        c.posted().map(str::to_owned),
+                        editor.body(),
+                    ),
+                    None => return Vec::new(),
+                },
+            },
+            Back::List { id, .. } => match self.review.get(*id) {
+                Some(c) => (
+                    c.target.clone(),
+                    c.posted().map(str::to_owned),
+                    c.body.clone(),
+                ),
+                None => return Vec::new(),
+            },
+        };
+        let (loaded, standing) = (self.loaded.as_deref(), self.standing());
+        if let Some(refusal) = super::post::refusal(loaded, standing, &target, posted.as_deref()) {
+            // Back where it was asked from, so nothing written is lost.
+            self.overlay = match back {
+                Back::Box { purpose, editor } => Overlay::Input { purpose, editor },
+                Back::List { selected, .. } => Overlay::Comments { selected },
+            };
+            return refusal;
         }
+        self.overlay = Overlay::Confirm {
+            back,
+            place: target.place(),
+            body,
+        };
+        Vec::new()
+    }
+
+    /// `y` to the question: saves the box's text first, then posts.
+    fn post_confirmed(&mut self) -> Vec<Effect> {
+        let Overlay::Confirm { back, .. } = std::mem::replace(&mut self.overlay, Overlay::None)
+        else {
+            return Vec::new();
+        };
+        let mut effects = Vec::new();
+        let id = match back {
+            Back::Box { purpose, editor } => {
+                let id = self.save_box(purpose, editor.body());
+                effects.extend(self.save());
+                id
+            }
+            Back::List { id, .. } => id,
+        };
+        let (loaded, standing) = (self.loaded.as_deref(), self.standing());
+        effects.extend(super::post::start(loaded, standing, &self.review, id));
         effects
     }
 
@@ -1370,7 +1517,28 @@ impl DiffScreen {
             self.folds.files.insert(path, false);
             self.relayout();
         }
-        if let Some(row) = self
+        let lines = match self.review.get(id).map(|c| &c.target) {
+            Some(Target::Line { file, start, end }) => Some((file.clone(), *start, *end)),
+            _ => None,
+        };
+        let row_of = |path: &str, line: LineNo| {
+            self.locate(&Anchor::Line {
+                path: path.to_owned(),
+                side: line.side,
+                no: line.no,
+            })
+        };
+        if let Some((path, start, end)) = lines
+            && let (Some(first), Some(last)) = (row_of(&path, start), row_of(&path, end))
+        {
+            // The whole range shown selected until the cursor moves, as
+            // leaf does, so `c` or `@` here is about the same lines.
+            let (first, last) = (first.min(last), first.max(last));
+            self.select_from = (first != last).then_some(last);
+            self.jumped = true;
+            self.cursor = first;
+            self.top.set(first.saturating_sub(SCROLL_OFF));
+        } else if let Some(row) = self
             .layout
             .rows
             .iter()
@@ -1504,41 +1672,89 @@ impl DiffScreen {
                 self.draw_outline_overlay(frame, area, filter, *selected);
             }
             Overlay::Comments { selected } => self.draw_comments(frame, area, *selected),
-            Overlay::Input { purpose, text } => {
-                let title = match purpose {
-                    Purpose::New(target) => format!(" comment on {} ", target.place()),
-                    Purpose::Edit(id) => format!(
-                        " edit the comment on {} ",
-                        self.review.get(*id).map(|c| c.place()).unwrap_or_default()
-                    ),
-                };
-                let mut lines: Vec<Line> =
-                    text.split('\n').map(|l| Line::from(l.to_owned())).collect();
-                if let Some(last) = lines.last_mut() {
-                    last.push_span(Span::styled("▏", Style::new().fg(Color::Blue)));
-                }
-                lines.push(Line::from(
-                    "enter save · ctrl+g save and post to the PR · alt+enter new line · esc cancel"
-                        .fg(Color::DarkGray),
-                ));
-                let height = (lines.len() as u16 + 2).min(area.height);
-                let rect = Rect {
-                    x: area.x,
-                    y: area.y + area.height.saturating_sub(height),
-                    width: area.width,
-                    height,
-                };
-                frame.render_widget(Clear, rect);
-                frame.render_widget(
-                    Paragraph::new(lines).block(
-                        Block::bordered()
-                            .title(title)
-                            .border_style(Style::new().fg(Color::Yellow)),
-                    ),
-                    rect,
-                );
-            }
+            Overlay::Input { purpose, editor } => self.draw_box(frame, area, purpose, editor),
+            Overlay::Confirm { place, body, .. } => self.draw_confirm(frame, area, place, body),
         }
+    }
+
+    /// The box an ask or a comment is written in: a rule across the foot
+    /// of the diff, titled with what enter does and where, over 1 to 5
+    /// lines of text. The diff above it, selection and all, is the
+    /// context: the box shows no code.
+    fn draw_box(&self, frame: &mut Frame, area: Rect, purpose: &Purpose, editor: &Editor) {
+        if area.height < 2 || area.width < 4 {
+            return;
+        }
+        let title = match purpose {
+            Purpose::Ask(target) => format!(" ask the agent about {} ", target.place()),
+            Purpose::Comment(target) => format!(" comment on {} ", target.place()),
+            Purpose::Edit(id) => format!(
+                " edit the comment on {} ",
+                self.review.get(*id).map(|c| c.place()).unwrap_or_default()
+            ),
+        };
+        let width = usize::from(area.width.saturating_sub(2));
+        let rows = editor.rows(width).min(usize::from(area.height) - 1);
+        let height = rows as u16 + 1;
+        let rect = Rect {
+            x: area.x,
+            y: area.y + area.height - height,
+            width: area.width,
+            height,
+        };
+        let colour = match purpose {
+            Purpose::Ask(_) => Color::Cyan,
+            _ => Color::Yellow,
+        };
+        let block = Block::new()
+            .borders(Borders::TOP)
+            .border_style(Style::new().fg(colour))
+            .title(Span::styled(title, Style::new().fg(colour)));
+        let inner = block.inner(rect);
+        frame.render_widget(Clear, rect);
+        frame.render_widget(block, rect);
+        let text = Rect {
+            x: inner.x + 1,
+            width: inner.width.saturating_sub(2),
+            ..inner
+        };
+        frame.render_widget(Paragraph::new(editor.lines(width, rows)), text);
+    }
+
+    /// The question before posting to the PR.
+    fn draw_confirm(&self, frame: &mut Frame, area: Rect, place: &str, body: &str) {
+        let pr = self
+            .loaded
+            .as_ref()
+            .and_then(|l| l.patch.pr.as_ref())
+            .map_or_else(|| "the PR".to_owned(), |pr| pr.item.to_string());
+        let mut lines = vec![
+            Line::from(format!(" Post this comment to {pr}?")),
+            Line::default(),
+            Line::from(format!(" {place}").fg(Color::Blue)),
+        ];
+        let body_lines: Vec<&str> = body.lines().collect();
+        for line in body_lines.iter().take(6) {
+            lines.push(Line::from(format!("   {line}").fg(Color::Yellow)));
+        }
+        if body_lines.len() > 6 {
+            lines.push(Line::from("   …".fg(Color::DarkGray)));
+        }
+        lines.push(Line::default());
+        lines.push(Line::from(vec![
+            Span::styled(" y", Style::new().fg(Color::Green).bold()),
+            Span::styled(" post    ", Style::new().fg(Color::DarkGray)),
+            Span::styled("n", Style::new().fg(Color::Red).bold()),
+            Span::styled(" back", Style::new().fg(Color::DarkGray)),
+        ]));
+        let rect = centered(area, 64, lines.len() as u16 + 2);
+        frame.render_widget(Clear, rect);
+        frame.render_widget(
+            Paragraph::new(lines)
+                .wrap(ratatui::widgets::Wrap { trim: false })
+                .block(Block::bordered().title(" post to the PR ")),
+            rect,
+        );
     }
 
     fn draw_files(&self, frame: &mut Frame, area: Rect, filter: &str, selected: usize) {
@@ -1738,16 +1954,14 @@ impl DiffScreen {
             .map(|(n, c)| {
                 let pointer = if n == selected { "▸ " } else { "  " };
                 let first = c.body.lines().next().unwrap_or_default().to_owned();
-                let mut line = Line::from(vec![
-                    Span::styled(
-                        format!("{pointer}{}  ", c.place()),
-                        Style::new().fg(Color::Blue),
-                    ),
+                let colour = super::render::state_colour(&c.state);
+                let line = Line::from(vec![
+                    Span::styled(pointer, Style::new().fg(Color::Blue)),
+                    Span::styled("● ", Style::new().fg(colour)),
+                    Span::styled(format!("{}  ", c.place()), Style::new().fg(Color::Blue)),
                     Span::styled(first, Style::new().fg(Color::Yellow)),
+                    Span::styled(format!("  {}", c.state.label()), Style::new().fg(colour)),
                 ]);
-                if c.posted().is_some() {
-                    line.push_span(Span::styled("  ✓ posted", Style::new().fg(Color::Green)));
-                }
                 if n == selected {
                     line.add_modifier(Modifier::BOLD)
                 } else {
@@ -1756,7 +1970,7 @@ impl DiffScreen {
             })
             .collect();
         lines.push(Line::from(
-            " enter jump · e edit · d delete · y copy · p post to the PR · esc close"
+            " enter jump · a send to the agent · p post to the PR · e edit · d delete · y copy · esc close"
                 .fg(Color::DarkGray),
         ));
         frame.render_widget(Clear, rect);
@@ -1802,53 +2016,54 @@ const HELP: &[(&str, &str)] = &[
     ("q", "quit"),
 ];
 
-/// The send box's title and the text an ask sends: the excerpt fenced
-/// under its place and source, then the scope it sits in.
-fn ask_text(
-    excerpt: &Excerpt,
-    context: Option<&(Scope, String)>,
-    origin: &Origin,
-) -> (String, String) {
-    let name = |side| match side {
-        Side::Old => "old",
-        Side::New => "new",
+/// The lines from the first of `codes` to the last, as GitHub counts
+/// them: a removed line comes before an added one, unchanged lines count
+/// on the new side, and only removed lines stay on the old side.
+fn line_target(path: String, codes: &[&Code]) -> Option<Target> {
+    let line = |start, end| Target::Line {
+        file: path.clone(),
+        start,
+        end,
     };
-    let (start, end) = (excerpt.start, excerpt.end);
-    let lines = if start == end {
-        format!("line {} ({} side)", start.no, name(end.side))
-    } else if start.side == end.side {
-        format!("lines {}-{} ({} side)", start.no, end.no, name(end.side))
-    } else {
-        format!(
-            "{} line {} to {} line {}",
-            name(start.side),
-            start.no,
-            name(end.side),
-            end.no
-        )
+    let (first, last) = match codes {
+        [] => return None,
+        [one] => {
+            let (side, no) = one.anchor()?;
+            let only = LineNo { side, no };
+            return Some(line(only, only));
+        }
+        [first, .., last] => (first, last),
     };
-    let title = format!("{} {lines} · {}", excerpt.file, excerpt.source);
-    let mut text = crate::agent::fenced(&title, origin, &excerpt.text);
-    if let Some((scope, body)) = context {
-        let whole = scope.end - scope.start < MAX_CONTEXT_LINES;
-        let span = if whole {
-            format!("lines {}-{}", scope.start, scope.end)
-        } else {
-            format!(
-                "line {}; its {} lines are too many to send",
-                scope.start,
-                scope.end - scope.start + 1
-            )
-        };
-        text.push_str(&format!(
-            "\n\nThey sit in `{}` ({} {span}, {} side):\n\n{}",
-            scope.header,
-            excerpt.file,
-            name(start.side),
-            crate::agent::fence(body)
+    let kind =
+        |cell: &Option<super::layout::Cell>, kind| cell.as_ref().is_some_and(|c| c.kind == kind);
+    let removed = codes.iter().any(|c| kind(&c.old, Kind::Removed));
+    let added = codes.iter().any(|c| kind(&c.new, Kind::Added));
+    let old = |no| LineNo {
+        side: Side::Old,
+        no,
+    };
+    let new = |no| LineNo {
+        side: Side::New,
+        no,
+    };
+    if removed && !added {
+        return Some(line(
+            old(first.old.as_ref()?.no),
+            old(last.old.as_ref()?.no),
         ));
     }
-    (title, text)
+    let start = match (&first.old, &first.new) {
+        (Some(cell), _) if cell.kind == Kind::Removed => old(cell.no),
+        (_, Some(cell)) => new(cell.no),
+        (Some(cell), None) => old(cell.no),
+        (None, None) => return None,
+    };
+    let end = match (&last.old, &last.new) {
+        (_, Some(cell)) => new(cell.no),
+        (Some(cell), None) => old(cell.no),
+        (None, None) => return None,
+    };
+    Some(line(start, end))
 }
 
 /// A commit id's first 7 characters.
@@ -1880,11 +2095,20 @@ impl Screen for DiffScreen {
         effects
     }
 
+    /// A paste goes into the box when it's open, newlines and all.
+    fn paste(&mut self, text: &str) -> Vec<Effect> {
+        if let Overlay::Input { editor, .. } = &mut self.overlay {
+            editor.insert(text);
+        }
+        Vec::new()
+    }
+
+    /// ⇧⌘A from Rex: the same small ask box as `@`, over the diff.
     fn ask(&mut self) -> Option<Vec<Effect>> {
         self.overlay = Overlay::None;
         self.outline.focused = false;
         let mut effects = self.release_held();
-        effects.extend(DiffScreen::ask(self));
+        effects.extend(self.open_box(true));
         Some(effects)
     }
 
@@ -1933,8 +2157,12 @@ impl Screen for DiffScreen {
             DiffDone::Changed { .. } => Vec::new(),
             // The viewer has recorded the answer in the review's file; a
             // save takes it in.
-            DiffDone::Posted { key, .. } if *key == self.review.key => self.save(),
-            DiffDone::Posted { .. } => Vec::new(),
+            DiffDone::Posted { key, .. } | DiffDone::Delivered { key, .. }
+                if *key == self.review.key =>
+            {
+                self.save()
+            }
+            DiffDone::Posted { .. } | DiffDone::Delivered { .. } => Vec::new(),
             DiffDone::Unwatched { reason } => {
                 vec![Effect::Say(format!(
                     "Not watching for changes ({reason}); r reloads"
@@ -2018,12 +2246,20 @@ impl Screen for DiffScreen {
     /// first that fit, then `? keys`.
     fn keys(&self) -> Line<'static> {
         let text = match (&self.overlay, self.select_from.is_some()) {
+            (
+                Overlay::Input {
+                    purpose: Purpose::Ask(_),
+                    ..
+                },
+                _,
+            ) => " enter ask · alt+enter new line · ctrl+g post to the PR instead · esc cancel",
             (Overlay::Input { .. }, _) => {
-                " enter save · ctrl+g save and post · alt+enter new line · esc cancel"
+                " enter save · ctrl+enter send to the agent · ctrl+g post to the PR · alt+enter new line · esc cancel"
             }
+            (Overlay::Confirm { .. }, _) => " y post · n back",
             (Overlay::Files { .. }, _) => " type to filter · ↑↓ move · enter open · esc close",
             (Overlay::Comments { .. }, _) => {
-                " enter jump · e edit · d delete · y copy · p post · esc close"
+                " enter jump · a send to the agent · p post · e edit · d delete · y copy · esc close"
             }
             (Overlay::Outline { .. }, _) => " type to filter · ↑↓ move · enter jump · esc close",
             (Overlay::Help, _) => " any key closes",
@@ -2040,6 +2276,9 @@ impl Screen for DiffScreen {
 }
 
 #[cfg(test)]
+mod ask_tests;
+
+#[cfg(test)]
 mod tests {
     use super::super::source::Source;
     use super::*;
@@ -2047,11 +2286,11 @@ mod tests {
     use ratatui::backend::TestBackend;
     use std::fmt::Write as _;
 
-    fn key(screen: &mut DiffScreen, c: char) {
+    pub(super) fn key(screen: &mut DiffScreen, c: char) {
         screen.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
 
-    fn shown(screen: &DiffScreen, width: u16, height: u16) -> Vec<String> {
+    pub(super) fn shown(screen: &DiffScreen, width: u16, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|f| {
@@ -2116,7 +2355,7 @@ mod tests {
 
     /// `src/lib.rs` with an impl whose long method changes near its end,
     /// uncommitted, opened in a screen.
-    fn rust_screen() -> (super::super::source::tests::TempRepo, DiffScreen) {
+    pub(super) fn rust_screen() -> (super::super::source::tests::TempRepo, DiffScreen) {
         let mut text = String::from(
             "use std::fmt;\n\nstruct Tints {\n    removed: u8,\n}\n\nimpl Tints {\n    fn new() -> Tints {\n",
         );
@@ -2130,7 +2369,7 @@ mod tests {
 
     /// `src/lib.rs` committed as `old` and changed to `new`, opened in a
     /// screen.
-    fn repo_screen(
+    pub(super) fn repo_screen(
         old: &str,
         new: &str,
         mode: Mode,
@@ -2158,7 +2397,7 @@ mod tests {
         (repo, screen)
     }
 
-    fn press(screen: &mut DiffScreen, code: KeyCode) -> Vec<Effect> {
+    pub(super) fn press(screen: &mut DiffScreen, code: KeyCode) -> Vec<Effect> {
         screen.key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
@@ -2172,7 +2411,7 @@ mod tests {
     fn comment_target(screen: &DiffScreen) -> Option<&Target> {
         match &screen.overlay {
             Overlay::Input {
-                purpose: Purpose::New(target),
+                purpose: Purpose::Comment(target),
                 ..
             } => Some(target),
             _ => None,
@@ -2329,7 +2568,7 @@ mod tests {
     /// the old side, where its first line then changes; inline, with the
     /// lines from that removed one to the unchanged one after the added
     /// one selected.
-    fn cross_side_selection() -> (super::super::source::tests::TempRepo, DiffScreen) {
+    pub(super) fn cross_side_selection() -> (super::super::source::tests::TempRepo, DiffScreen) {
         let tail = "fn c() {\n    let w = 0;\n}\n";
         let old = format!(
             "fn a() {{\n    let x = 1;\n    let y = 2;\n    let z = 3;\n}}\n\nfn b() {{\n    let old = 1;\n    let keep = 2;\n}}\n{tail}"
@@ -2349,86 +2588,9 @@ mod tests {
         (repo, screen)
     }
 
-    #[test]
-    fn an_ask_from_a_removed_line_to_an_added_one_names_each_ends_side() {
-        let (repo, screen) = cross_side_selection();
-        let excerpt = screen.excerpt().unwrap();
-        let context = screen.context(0, &excerpt);
-        let origin = Origin {
-            cwd: repo.path(),
-            repo: None,
-            pr: None,
-            block: None,
-        };
-        let (title, text) = ask_text(&excerpt, context.as_ref(), &origin);
-        assert_eq!(
-            title,
-            "src/lib.rs old line 8 to new line 6 · uncommitted changes"
-        );
-        let want = format!(
-            "{title} (in {}):\n\n```\n-    let old = 1;\n+    let new = 1;\n     let keep = 2;\n```\n\nThey sit in `fn b()` (src/lib.rs lines 7-10, old side):\n\n```\nfn b() {{\n    let old = 1;\n    let keep = 2;\n}}\n```",
-            repo.path().display()
-        );
-        assert_eq!(text, want);
-    }
-
-    #[test]
-    fn a_copy_from_a_removed_line_to_an_added_one_names_each_ends_side() {
-        let (_repo, mut screen) = cross_side_selection();
-        let effects = press(&mut screen, KeyCode::Char('y'));
-        let [Effect::Copy { text, what }] = &effects[..] else {
-            panic!("{effects:?}");
-        };
-        assert_eq!(what, "src/lib.rs:8 (old)-6");
-        assert_eq!(
-            text,
-            "src/lib.rs:8 (old)-6 (uncommitted changes)\n-    let old = 1;\n+    let new = 1;\n     let keep = 2;\n"
-        );
-    }
-
-    #[test]
-    fn an_ask_sends_the_selection_with_its_place_and_the_function_around_it() {
-        let (repo, mut screen) = rust_screen();
-        let row = screen
-            .layout
-            .rows
-            .iter()
-            .position(|r| matches!(r, Row::Code(c) if c.old.as_ref().is_some_and(|o| o.kind == Kind::Removed)))
-            .unwrap();
-        screen.cursor = row - 1;
-        press(&mut screen, KeyCode::Char('V'));
-        press(&mut screen, KeyCode::Char('j'));
-        let excerpt = screen.excerpt().unwrap();
-        let context = screen.context(0, &excerpt);
-        let origin = Origin {
-            cwd: repo.path(),
-            repo: None,
-            pr: None,
-            block: None,
-        };
-        let (title, text) = ask_text(&excerpt, context.as_ref(), &origin);
-        assert_eq!(
-            title,
-            "src/lib.rs lines 38-39 (new side) · uncommitted changes"
-        );
-        let want_start = format!(
-            "src/lib.rs lines 38-39 (new side) · uncommitted changes (in {}):\n\n```\n         let v29 = 29;\n-        let retries = 3;\n+        let retries = 5;\n```\n\nThey sit in `fn new() -> Tints` (src/lib.rs lines 8-41, new side):\n\n```\n    fn new() -> Tints {{\n",
-            repo.path().display()
-        );
-        assert!(text.starts_with(&want_start), "{text}");
-        assert!(
-            text.ends_with("        Tints { removed: 0 }\n    }\n```"),
-            "{text}"
-        );
-        assert!(matches!(
-            &press(&mut screen, KeyCode::Char('@'))[..],
-            [Effect::ToAgent(ToAgent::Ask { title: asked, .. })] if *asked == title
-        ));
-    }
-
     /// PR o/r#7 at `head`: `a.rs` (30 lines) changes line 15 and `b.rs`
     /// (20 lines) changes line 10, with both sides' blobs on GitHub.
-    fn pr_forge(head: &str) -> crate::forge::fake::Fake {
+    pub(super) fn pr_forge(head: &str) -> crate::forge::fake::Fake {
         let numbered = |prefix: &str, n: u32| -> String {
             (1..=n).map(|i| format!("{prefix} {i}\n")).collect()
         };
@@ -2454,7 +2616,7 @@ mod tests {
         }
     }
 
-    fn pr_item() -> crate::forge::ItemRef {
+    pub(super) fn pr_item() -> crate::forge::ItemRef {
         crate::forge::ItemRef {
             repo: "o/r".parse().unwrap(),
             number: 7,
@@ -2463,7 +2625,7 @@ mod tests {
 
     /// A PR diff screen and its load's stages at `head`: the patch alone,
     /// then with contents.
-    fn pr_screen(dir: &std::path::Path, head: &str) -> (DiffScreen, Vec<Arc<Loaded>>) {
+    pub(super) fn pr_screen(dir: &std::path::Path, head: &str) -> (DiffScreen, Vec<Arc<Loaded>>) {
         let stages = super::super::pr::tests::staged(&pr_item(), &pr_forge(head), dir)
             .into_iter()
             .map(Arc::new)
@@ -2482,7 +2644,7 @@ mod tests {
         (screen, stages)
     }
 
-    fn deliver(screen: &mut DiffScreen, loaded: &Arc<Loaded>) -> Vec<Effect> {
+    pub(super) fn deliver(screen: &mut DiffScreen, loaded: &Arc<Loaded>) -> Vec<Effect> {
         screen.done(&Done::Diff(DiffDone::Loaded {
             load: screen.load.handle(),
             result: Ok(loaded.clone()),
@@ -2491,7 +2653,7 @@ mod tests {
 
     /// Delivers `loaded`, then that it's GitHub's current diff, as a load
     /// whose head read after the diff agreed sends them.
-    fn deliver_current(screen: &mut DiffScreen, loaded: &Arc<Loaded>) -> Vec<Effect> {
+    pub(super) fn deliver_current(screen: &mut DiffScreen, loaded: &Arc<Loaded>) -> Vec<Effect> {
         let mut effects = deliver(screen, loaded);
         effects.extend(screen.done(&Done::Diff(DiffDone::Current {
             load: screen.load.handle(),
@@ -2687,7 +2849,8 @@ mod tests {
         deliver_current(&mut screen, &stages[1]);
         key(&mut screen, 'c');
         key(&mut screen, 'x');
-        let effects = screen.key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        screen.key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        let effects = screen.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
         let posted = post_of(&effects).expect("a post");
         let newer =
             super::super::pr::tests::staged(&pr_item(), &pr_forge("bbbbbbb222"), dir.path());
@@ -2774,7 +2937,7 @@ mod tests {
             .to_string()
     }
 
-    fn to_fold(screen: &mut DiffScreen) {
+    pub(super) fn to_fold(screen: &mut DiffScreen) {
         key(screen, 'g');
         while !matches!(
             screen.layout.rows.get(screen.cursor),
@@ -2822,7 +2985,7 @@ mod tests {
                 .comments
                 .is_empty()
         );
-        let posted = ['m', 'p']
+        let posted = ['m', 'p', 'y']
             .iter()
             .flat_map(|c| press(&mut eight, KeyCode::Char(*c)))
             .find_map(|e| match e {
@@ -2945,7 +3108,8 @@ mod tests {
         other.done(&super::super::answer(&asked, Ok(eight[1].clone())));
         key(&mut first, 'c');
         key(&mut first, 'x');
-        let effects = first.key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        first.key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        let effects = first.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
         let posted = post_of(&effects).expect("a post");
         // The second screen opened before the comment was saved.
         assert_eq!(second.review.comments.len(), 0);
@@ -2967,7 +3131,7 @@ mod tests {
             assert!(
                 shown(screen, 100, 30)
                     .iter()
-                    .any(|l| l.contains("✓ posted")),
+                    .any(|l| l.contains("● a.rs  x  posted")),
                 "{:?}",
                 shown(screen, 100, 30)
             );
@@ -2979,6 +3143,9 @@ mod tests {
     fn post_first(screen: &mut DiffScreen) -> Vec<Effect> {
         let mut effects = press(screen, KeyCode::Char('m'));
         effects.extend(press(screen, KeyCode::Char('p')));
+        if matches!(screen.overlay, Overlay::Confirm { .. }) {
+            effects.extend(press(screen, KeyCode::Char('y')));
+        }
         press(screen, KeyCode::Esc);
         effects
     }

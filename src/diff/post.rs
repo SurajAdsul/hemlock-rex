@@ -4,51 +4,81 @@
 //! comment at most once at a time and records the answer in its review's
 //! file, so it's kept whether or not the screen that posted it is open.
 
-use super::comments::{CommentId, Review, Side, State, Target};
+use super::ask::hunk_of;
+use super::comments::{CommentId, LineNo, Review, Side, State, Target};
 use super::screen::Standing;
 use super::{Job as DiffJob, Loaded};
 use crate::forge::{Anchor, DiffSide};
 use crate::view::app::{Effect, Job};
 use std::path::Path;
 
+/// Why a comment on `target` can't be posted from the diff `loaded` now,
+/// as the effects that say so; `None` when it can. A diff that isn't
+/// known to be GitHub's current one would put it on the wrong lines, and
+/// GitHub takes line comments only on lines in one of the PR's hunks.
+pub fn refusal(
+    loaded: Option<&Loaded>,
+    standing: Standing,
+    target: &Target,
+    posted: Option<&str>,
+) -> Option<Vec<Effect>> {
+    let Some(loaded) = loaded else {
+        return Some(vec![Effect::Say("Still loading".into())]);
+    };
+    let Some(pr) = &loaded.patch.pr else {
+        return Some(vec![Effect::Say(
+            "Only a PR's comments can be posted; open one with hl diff owner/repo#n".into(),
+        )]);
+    };
+    if let Some(url) = posted {
+        return Some(vec![Effect::Say(format!("Already posted: {url}"))]);
+    }
+    match standing {
+        Standing::Current => {}
+        Standing::Checking => {
+            return Some(vec![Effect::Say(format!(
+                "Not posted yet: still checking that this is {}'s current diff; p posts it once that's done",
+                pr.item
+            ))]);
+        }
+        Standing::Unsure => {
+            return Some(vec![Effect::Warn(format!(
+                "Not posted: this may not be {}'s current diff; r reloads it, then p posts",
+                pr.item
+            ))]);
+        }
+    }
+    if let Target::Line { file, start, end } = target {
+        let diff = loaded.patch.diff.files.iter().find(|f| f.path() == file);
+        let hunk = |line: LineNo| diff.and_then(|d| hunk_of(d, line.side, line.no));
+        if hunk(*start).is_none() || hunk(*start) != hunk(*end) {
+            return Some(vec![Effect::Warn(format!(
+                "Not posted: GitHub takes a comment only on lines in one hunk of the PR's diff, \
+                 and {} isn't; m lists it, a sends it to the agent",
+                target.place()
+            ))]);
+        }
+    }
+    None
+}
+
 /// The effects that post comment `id` of `review`, the review of the diff
-/// `loaded`, once that diff is known to be GitHub's current one: a diff
-/// newer than the head it names would put the comment on the wrong lines.
+/// `loaded`, unless [`refusal`] says why not.
 pub fn start(
     loaded: Option<&Loaded>,
     standing: Standing,
     review: &Review,
     id: CommentId,
 ) -> Vec<Effect> {
-    let Some(loaded) = loaded else {
-        return vec![Effect::Say("Still loading".into())];
-    };
-    let Some(pr) = &loaded.patch.pr else {
-        return vec![Effect::Say(
-            "Only a PR's comments can be posted; open one with hl diff owner/repo#n".into(),
-        )];
-    };
     let Some(comment) = review.get(id) else {
         return Vec::new();
     };
-    if let Some(url) = comment.posted() {
-        return vec![Effect::Say(format!("Already posted: {url}"))];
+    if let Some(refusal) = refusal(loaded, standing, &comment.target, comment.posted()) {
+        return refusal;
     }
-    match standing {
-        Standing::Current => {}
-        Standing::Checking => {
-            return vec![Effect::Say(format!(
-                "Not posted yet: still checking that this is {}'s current diff; p posts it once that's done",
-                pr.item
-            ))];
-        }
-        Standing::Unsure => {
-            return vec![Effect::Warn(format!(
-                "Not posted: this may not be {}'s current diff; r reloads it, then p posts",
-                pr.item
-            ))];
-        }
-    }
+    let Some(pr) = loaded.and_then(|l| l.patch.pr.as_ref()) else {
+        return Vec::new();
+    };
     vec![
         Effect::Fetch(Job::Diff(DiffJob::Post {
             key: review.key.clone(),
@@ -220,7 +250,7 @@ mod tests {
     fn ctrl_g_saves_a_line_comment_and_posts_it_at_the_head_commit() {
         let state = tempfile::tempdir().unwrap();
         let mut screen = pr_screen(state.path());
-        let effects = press(&mut screen, "jjcwhy?\x07");
+        let effects = press(&mut screen, "jjcwhy?\x07y");
         let (anchor, body, posted) = post_of(&effects).expect("a post");
         assert_eq!(
             anchor,
@@ -258,7 +288,7 @@ mod tests {
     fn notes_post_on_the_file_or_the_conversation_and_failures_warn() {
         let state = tempfile::tempdir().unwrap();
         let mut screen = pr_screen(state.path());
-        let effects = press(&mut screen, "Fnote\x07");
+        let effects = press(&mut screen, "Fnote\x07y");
         assert_eq!(
             post_of(&effects).unwrap().0,
             &Anchor::File {
@@ -266,7 +296,7 @@ mod tests {
                 path: "app.rs".into()
             }
         );
-        let effects = press(&mut screen, "Mall good\x07");
+        let effects = press(&mut screen, "Mall good\x07y");
         let (anchor, _, posted) = post_of(&effects).unwrap();
         assert_eq!(anchor, &Anchor::Pr);
         let posted = posted.clone();
@@ -299,13 +329,13 @@ mod tests {
         let mut screen = pr_screen(state.path());
         // Inline rows: the header, a, -b, +B, c.
         press(&mut screen, "i");
-        let effects = press(&mut screen, "jVjcunchanged and removed\x07");
+        let effects = press(&mut screen, "jVjcunchanged and removed\x07y");
         assert_eq!(
             post_of(&effects).unwrap().0,
             &line(DiffSide::Old, 1, DiffSide::Old, 2)
         );
 
-        let effects = press(&mut screen, "gjVjjjcacross the change\x07");
+        let effects = press(&mut screen, "gjVjjjcacross the change\x07y");
         assert_eq!(
             post_of(&effects).unwrap().0,
             &line(DiffSide::New, 1, DiffSide::New, 3)
@@ -316,7 +346,7 @@ mod tests {
     fn a_selection_from_a_removed_to_an_added_line_starts_on_the_left() {
         let state = tempfile::tempdir().unwrap();
         let mut screen = pr_screen(state.path());
-        let effects = press(&mut screen, "ijjVjcboth sides\x07");
+        let effects = press(&mut screen, "ijjVjcboth sides\x07y");
         assert_eq!(
             post_of(&effects).unwrap().0,
             &line(DiffSide::Old, 2, DiffSide::New, 2)
@@ -352,7 +382,7 @@ mod tests {
             Theme::default(),
         );
         screen.done(&answer(&effects, Ok(loaded)));
-        let effects = press(&mut screen, "jjcx\x07");
+        let effects = press(&mut screen, "jjcx\x07y");
         assert!(post_of(&effects).is_none());
         assert!(
             effects
@@ -381,7 +411,7 @@ mod tests {
     fn a_post_whose_review_file_cant_be_read_still_says_where_it_went() {
         let state = tempfile::tempdir().unwrap();
         let mut screen = pr_screen(state.path());
-        let effects = press(&mut screen, "jjcwhy?\x07");
+        let effects = press(&mut screen, "jjcwhy?\x07y");
         let (_, _, (key, id)) = post_of(&effects).expect("a post");
         corrupt_reviews(state.path());
         let url = "https://github.com/o/r/pull/7#discussion_r1";

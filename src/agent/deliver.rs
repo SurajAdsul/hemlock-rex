@@ -5,7 +5,7 @@ use super::choice;
 use super::clis::{self, Cli};
 use super::continuity;
 use super::gather::{self, Origin};
-use super::rank::{self, Pane, Ranking, Target, Why};
+use super::rank::{self, Pane, Ranking, Route, Target, Why};
 use crate::clipboard;
 use crate::paths::Dirs;
 use crate::rex::client::Rex;
@@ -143,6 +143,29 @@ impl Router {
             block,
         });
         Ok((router, Plan::Ranked(ranking)))
+    }
+
+    /// Sends `text` where `plan` leads without asking anyone: the pinned
+    /// pane, the agent pane ranked first (the first of a tie), or a new
+    /// agent beside the origin when one was chosen; otherwise it copies.
+    /// An agent waiting on you gets nothing.
+    pub fn unasked(&self, plan: &Plan, text: &str) -> Result<Outcome> {
+        let ranking = match plan {
+            Plan::NotInRex => return self.copy(Why::NotInRex, text),
+            Plan::Pinned(target) => return self.send(target, text),
+            Plan::Ranked(ranking) => ranking,
+        };
+        match &ranking.route {
+            Route::Send(c) => self.send(&c.target(), text),
+            Route::Choose(tied) => self.send(&tied[0].target(), text),
+            Route::Waiting(c) => Ok(Outcome::Waiting(
+                c.target(),
+                c.waiting().context("a waiting route's pane is blocked")?,
+            )),
+            Route::Start(Some(cli)) => self.start(cli, text),
+            Route::Start(None) => self.copy(Why::NoCliChosen, text),
+            Route::Clipboard(why) => self.copy(why.clone(), text),
+        }
     }
 
     fn rex(&self) -> Result<&Rex> {

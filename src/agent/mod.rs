@@ -348,23 +348,13 @@ fn deliver_once(
 ) -> Result<ExitCode> {
     let (router, plan) = Router::prepare(origin, Dirs::from_env()?)?;
     let outcome = match &plan {
-        Plan::NotInRex => router.copy(Why::NotInRex, &text)?,
-        Plan::Pinned(target) => router.send(target, &text)?,
-        Plan::Ranked(ranking) => match &ranking.route {
-            Route::Send(c) => router.send(&c.target(), &text)?,
-            Route::Choose(_) | Route::Start(None) if interactive => {
-                run_box(boxed(router, plan))?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            Route::Choose(tied) => router.send(&tied[0].target(), &text)?,
-            Route::Waiting(c) => Outcome::Waiting(
-                c.target(),
-                c.waiting().context("a waiting route's pane is blocked")?,
-            ),
-            Route::Start(Some(cli)) => router.start(cli, &text)?,
-            Route::Start(None) => router.copy(Why::NoCliChosen, &text)?,
-            Route::Clipboard(why) => router.copy(why.clone(), &text)?,
-        },
+        Plan::Ranked(ranking)
+            if interactive && matches!(ranking.route, Route::Choose(_) | Route::Start(None)) =>
+        {
+            run_box(boxed(router, plan))?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        plan => router.unasked(plan, &text)?,
     };
     println!("{}", outcome.line());
     Ok(match outcome {
@@ -404,6 +394,12 @@ fn read_input(file: Option<&std::path::Path>) -> Result<String> {
 /// The text in a fence longer than any backtick run inside it, under a
 /// header saying what it is and where it came from.
 pub fn fenced(title: &str, origin: &Origin, body: &str) -> String {
+    format!("{}:\n\n{}", heading(title, origin), fence(body))
+}
+
+/// `title (on branch x)`, or with the directory when there's no PR: where
+/// the text came from, for the agent to find it.
+pub fn heading(title: &str, origin: &Origin) -> String {
     let cwd = origin.cwd.display();
     let branch = origin.repo.as_ref().and_then(|r| r.branch.as_deref());
     let place = match (&origin.pr, branch) {
@@ -411,14 +407,19 @@ pub fn fenced(title: &str, origin: &Origin, body: &str) -> String {
         (None, Some(branch)) => format!("in {cwd}, on branch {branch}"),
         (None, None) => format!("in {cwd}"),
     };
-    format!("{title} ({place}):\n\n{}", fence(body))
+    format!("{title} ({place})")
 }
 
 /// `body` in a code fence longer than any run of backticks inside it.
 pub fn fence(body: &str) -> String {
+    fence_tagged("", body)
+}
+
+/// [`fence`] with an info string, such as `diff`.
+pub fn fence_tagged(tag: &str, body: &str) -> String {
     let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat((longest + 1).max(3));
-    format!("{fence}\n{}\n{fence}", body.trim_end_matches('\n'))
+    format!("{fence}{tag}\n{}\n{fence}", body.trim_end_matches('\n'))
 }
 
 #[cfg(test)]

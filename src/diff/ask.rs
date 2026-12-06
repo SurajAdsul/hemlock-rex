@@ -1,0 +1,290 @@
+//! What an ask sends, a comment carries to an agent and a copy puts on the
+//! clipboard: where the lines are, the real hunk around them, then the
+//! question. One text for all three, so the agent always sees the diff as
+//! the reviewer did.
+
+use super::comments::{CommentId, LineNo, Review, Side, State, Target};
+use super::patch::{FileDiff, Hunk, Kind, Status};
+use crate::agent::deliver::Outcome;
+use crate::view::app::Effect;
+use std::path::Path;
+
+/// Lines of the hunk kept on each side of the asked ones, as leaf does.
+pub const AROUND: usize = 8;
+
+/// The hunk of `file` that holds line `no` of `side`; `None` for a line
+/// outside every hunk, such as one of an opened fold.
+pub fn hunk_of(file: &FileDiff, side: Side, no: u32) -> Option<usize> {
+    file.hunks()
+        .iter()
+        .position(|hunk| index_in(hunk, side, no).is_some())
+}
+
+fn index_in(hunk: &Hunk, side: Side, no: u32) -> Option<usize> {
+    hunk.lines.iter().position(|line| {
+        let at = match side {
+            Side::Old => line.old_no,
+            Side::New => line.new_no,
+        };
+        at == Some(no)
+    })
+}
+
+/// The hunk header and up to [`AROUND`] lines either side of `start..=end`,
+/// without leaving the hunk, as patch text. `None` when the lines aren't in
+/// one hunk.
+pub fn neighborhood(file: &FileDiff, start: LineNo, end: LineNo) -> Option<String> {
+    let k = hunk_of(file, end.side, end.no)?;
+    let hunk = &file.hunks()[k];
+    let last = index_in(hunk, end.side, end.no)?;
+    let first = index_in(hunk, start.side, start.no)?;
+    let (first, last) = (first.min(last), first.max(last));
+    let from = first.saturating_sub(AROUND);
+    let to = (last + AROUND).min(hunk.lines.len() - 1);
+    let mut out = header(hunk);
+    for line in &hunk.lines[from..=to] {
+        let mark = match line.kind {
+            Kind::Context => ' ',
+            Kind::Removed => '-',
+            Kind::Added => '+',
+        };
+        out.push('\n');
+        out.push(mark);
+        out.push_str(&line.text);
+        if line.no_eol {
+            out.push_str("\n\\ No newline at end of file");
+        }
+    }
+    Some(out)
+}
+
+/// `@@ -7,5 +7,9 @@ fn add() {`, with git's count left off a one-line side.
+fn header(hunk: &Hunk) -> String {
+    let side = |start: u32, len: u32| {
+        if len == 1 {
+            start.to_string()
+        } else {
+            format!("{start},{len}")
+        }
+    };
+    let mut out = format!(
+        "@@ -{} +{} @@",
+        side(hunk.old_start, hunk.old_len),
+        side(hunk.new_start, hunk.new_len)
+    );
+    if !hunk.context.is_empty() {
+        out.push(' ');
+        out.push_str(&hunk.context);
+    }
+    out
+}
+
+/// What a line range is called in an ask: `src/app.rs lines 10-12 (new
+/// side)`, or from a removed line to an added one, `src/app.rs old line
+/// 10 to new line 11`. A renamed file names its old path too.
+pub fn title(file: &FileDiff, target: &Target) -> Option<String> {
+    let Target::Line {
+        file: path,
+        start,
+        end,
+    } = target
+    else {
+        return None;
+    };
+    let name = |side| match side {
+        Side::Old => "old",
+        Side::New => "new",
+    };
+    let lines = if start == end {
+        format!("line {} ({} side)", start.no, name(end.side))
+    } else if start.side == end.side {
+        format!("lines {}-{} ({} side)", start.no, end.no, name(end.side))
+    } else {
+        format!(
+            "{} line {} to {} line {}",
+            name(start.side),
+            start.no,
+            name(end.side),
+            end.no
+        )
+    };
+    let renamed = match (&file.status, &file.old_path) {
+        (Status::Renamed { .. } | Status::Copied { .. }, Some(old)) if old != path => {
+            format!(" (renamed from {old})")
+        }
+        _ => String::new(),
+    };
+    Some(format!("{path}{renamed} {lines}"))
+}
+
+/// The whole text: `heading` (where the lines are and where the diff comes
+/// from), the scope they sit in, the hunk around them (or, for lines outside
+/// every hunk, the lines themselves; nothing for a note on a file or the
+/// change), then `body` when there is one.
+pub fn payload(heading: &str, scope: Option<&str>, code: Option<&str>, body: &str) -> String {
+    let mut out = heading.to_owned();
+    if let Some(scope) = scope {
+        out.push_str(&format!(", in `{scope}`"));
+    }
+    out.push(':');
+    if let Some(code) = code {
+        out.push_str("\n\n");
+        out.push_str(&crate::agent::fence_tagged("diff", code));
+    }
+    let body = body.trim();
+    if !body.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(body);
+    }
+    out.push('\n');
+    out
+}
+
+/// Records where comment `id` of the review `key` went in that review's
+/// file under `state`, and says so. Sent, or handed to an agent started
+/// for it, the comment is "sent to agent"; otherwise it stays a draft and
+/// `text` is copied, so nothing written is lost.
+pub fn record(
+    state: &Path,
+    key: &str,
+    id: CommentId,
+    text: &str,
+    result: &Result<Outcome, String>,
+) -> Vec<Effect> {
+    let copied = |why: String| {
+        vec![
+            Effect::Copy {
+                text: text.to_owned(),
+                what: "the text".to_owned(),
+            },
+            Effect::Warn(format!(
+                "{why}; the text is copied and the comment kept as a draft"
+            )),
+        ]
+    };
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(err) => return copied(format!("Couldn't send it: {err}")),
+    };
+    match outcome {
+        Outcome::Sent(_) | Outcome::Started { .. } => {
+            let saved = Review::load(state, key).and_then(|mut review| {
+                review.set_state(id, State::Agent);
+                review.save(state)
+            });
+            let mut effects = vec![Effect::Say(outcome.line())];
+            if let Err(err) = saved {
+                effects.push(Effect::Warn(format!(
+                    "{}, but couldn't record it ({err:#})",
+                    outcome.line()
+                )));
+            }
+            effects
+        }
+        // The router copied it already.
+        Outcome::Copied(_) => vec![Effect::Warn(format!(
+            "{}; the comment is kept as a draft",
+            outcome.line()
+        ))],
+        Outcome::Waiting(..) | Outcome::Gone(_) | Outcome::Unsent(..) => copied(outcome.line()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::patch;
+
+    /// leaf's own test patch (diffview.rs `PATCH`), whose payload test this
+    /// ports.
+    const PATCH: &str = "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -10,3 +10,4 @@ fn main() {\n let a = 1;\n-let b = 2;\n+let b = 3;\n+let c = 4;\n }\n";
+
+    fn new(no: u32) -> LineNo {
+        LineNo {
+            side: Side::New,
+            no,
+        }
+    }
+
+    fn old(no: u32) -> LineNo {
+        LineNo {
+            side: Side::Old,
+            no,
+        }
+    }
+
+    #[test]
+    fn the_payload_quotes_the_range_and_fences_the_hunk() {
+        let diff = patch::parse(PATCH).unwrap();
+        let file = &diff.files[0];
+        let code = neighborhood(file, new(11), new(12)).unwrap();
+        let target = Target::Line {
+            file: "src/main.rs".into(),
+            start: new(11),
+            end: new(12),
+        };
+        let heading = title(file, &target).unwrap();
+        assert_eq!(
+            payload(&heading, None, Some(&code), " both new \n"),
+            "src/main.rs lines 11-12 (new side):\n\n```diff\n@@ -10,3 +10,4 @@ fn main() {\n let a = 1;\n-let b = 2;\n+let b = 3;\n+let c = 4;\n }\n```\n\nboth new\n"
+        );
+    }
+
+    #[test]
+    fn the_hunk_is_cut_eight_lines_either_side_and_never_leaves_its_hunk() {
+        let mut text =
+            String::from("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,30 +1,30 @@\n");
+        for n in 1..=30 {
+            if n == 15 {
+                text.push_str("-old 15\n+new 15\n");
+            } else {
+                text.push_str(&format!(" line {n}\n"));
+            }
+        }
+        text.push_str("@@ -50,2 +50,2 @@ fn later() {\n-x\n+y\n z\n");
+        let diff = patch::parse(&text).unwrap();
+        let file = &diff.files[0];
+        let code = neighborhood(file, old(15), new(15)).unwrap();
+        let lines: Vec<&str> = code.lines().collect();
+        assert_eq!(lines[0], "@@ -1,30 +1,30 @@");
+        assert_eq!(lines[1], " line 7");
+        assert_eq!(lines.last(), Some(&" line 23"));
+        assert_eq!(lines.len(), 1 + 8 + 2 + 8);
+
+        let code = neighborhood(file, old(50), new(51)).unwrap();
+        assert_eq!(code, "@@ -50,2 +50,2 @@ fn later() {\n-x\n+y\n z");
+        assert_eq!(hunk_of(file, Side::New, 40), None);
+        assert_eq!(neighborhood(file, new(40), new(40)), None);
+    }
+
+    #[test]
+    fn a_one_line_side_and_a_missing_newline_read_as_git_writes_them() {
+        let text = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n";
+        let diff = patch::parse(text).unwrap();
+        let code = neighborhood(&diff.files[0], old(1), new(1)).unwrap();
+        assert_eq!(code, "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b");
+    }
+
+    #[test]
+    fn a_renamed_file_names_its_old_path_and_backticks_cant_close_the_fence() {
+        let text = "diff --git a/old.md b/new.md\nsimilarity index 90%\nrename from old.md\nrename to new.md\n--- a/old.md\n+++ b/new.md\n@@ -1,2 +1,2 @@\n-```\n+````\n x\n";
+        let diff = patch::parse(text).unwrap();
+        let file = &diff.files[0];
+        let target = Target::Line {
+            file: "new.md".into(),
+            start: old(1),
+            end: new(1),
+        };
+        let heading = title(file, &target).unwrap();
+        assert_eq!(
+            heading,
+            "new.md (renamed from old.md) old line 1 to new line 1"
+        );
+        let code = neighborhood(file, old(1), new(1)).unwrap();
+        let text = payload(&heading, Some("fn x()"), Some(&code), "");
+        assert_eq!(
+            text,
+            "new.md (renamed from old.md) old line 1 to new line 1, in `fn x()`:\n\n`````diff\n@@ -1,2 +1,2 @@\n-```\n+````\n x\n`````\n"
+        );
+    }
+}

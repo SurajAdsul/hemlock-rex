@@ -2,9 +2,11 @@
 //! changes, a branch, a range, a commit or a patch) in one scrolling diff,
 //! and `hl comments` lists the review comments left on diffs.
 
+pub mod ask;
 pub mod blobs;
 pub mod cache;
 pub mod comments;
+pub mod composer;
 pub mod layout;
 pub mod patch;
 pub mod post;
@@ -218,6 +220,15 @@ pub enum Done {
         key: String,
         id: CommentId,
         result: Result<String, String>,
+    },
+    /// Where comment `id` of the review `key`, sent as `text`, went: the
+    /// viewer has recorded a delivery as the comment's state by the time a
+    /// screen sees it.
+    Delivered {
+        key: String,
+        id: CommentId,
+        text: String,
+        result: Result<crate::agent::deliver::Outcome, String>,
     },
 }
 

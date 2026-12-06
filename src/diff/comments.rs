@@ -458,15 +458,6 @@ impl Review {
             true
         }
     }
-
-    /// Every comment as Markdown, for the clipboard.
-    pub fn markdown(&self, label: &str) -> String {
-        let mut out = format!("Review comments on {label}:\n");
-        for comment in &self.comments {
-            out.push_str(&format!("\n{}\n{}\n", comment.place(), comment.body));
-        }
-        out
-    }
 }
 
 /// Every saved review, for `hl comments`.
