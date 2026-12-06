@@ -489,7 +489,7 @@ fn text_body(bytes: &[u8]) -> Body {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A temp repo with one commit, driven with plain git.

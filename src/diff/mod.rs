@@ -23,7 +23,7 @@ pub mod words;
 use crate::config::{Config, DiffLayout};
 use crate::features::{ActionSpec, Feature, MenuEntry};
 use crate::forge::github::GitHub;
-use crate::forge::{Anchor, Forge, ItemRef};
+use crate::forge::{Forge, ItemRef};
 use crate::panics;
 use crate::paths::Dirs;
 use crate::view::app::{self, Effect, Env};
@@ -183,14 +183,13 @@ pub enum Job {
         cwd: PathBuf,
         owner: watch::WatcherRef,
     },
-    /// Post comment `id` of the review `key` to the PR. The viewer posts
-    /// each at most once at a time, and records the answer by `key`,
-    /// whichever screens are open.
+    /// Post comment `id` of the review `key` where `to` says. The viewer
+    /// posts each at most once at a time, and records the answer by
+    /// `key`, whichever screens are open.
     Post {
         key: String,
         id: CommentId,
-        item: ItemRef,
-        anchor: Anchor,
+        to: post::PostTo,
         body: String,
     },
 }
@@ -301,19 +300,11 @@ pub fn start(
                 },
             );
         }
-        Job::Post {
-            key,
-            id,
-            item,
-            anchor,
-            body,
-        } => {
+        Job::Post { key, id, to, body } => {
             let (crashed, failed) = (send.clone(), (key.clone(), id));
             panics::spawn(
                 move || {
-                    let result = forge
-                        .post_comment(&item, &anchor, &body)
-                        .map_err(|err| err.to_string());
+                    let result = post::send(forge.as_ref(), &to, &body);
                     send(Done::Posted { key, id, result });
                 },
                 move |crash| {

@@ -1,94 +1,253 @@
-//! Posting a PR diff's saved comments to the forge: a line or selection
-//! as a review comment at the head commit, a file note as a file comment,
-//! and a whole-change note on the conversation. The viewer posts each
+//! Posting a diff's saved comments to the forge: a line or selection as
+//! a review comment at the head commit, a file note as a file comment,
+//! and a whole-change note on the conversation. A PR's diff posts to that
+//! PR; a local diff posts to the open PR of its branch, as leaf does, but
+//! a line comment goes only once its lines are the same in that PR's diff
+//! at its head, so it never lands on other code. The viewer posts each
 //! comment at most once at a time and records the answer in its review's
 //! file, so it's kept whether or not the screen that posted it is open.
 
-use super::ask::hunk_of;
+use super::ask::{hunk_of, index_in};
 use super::comments::{CommentId, LineNo, Review, Side, State, Target};
+use super::patch::{self, FileDiff};
 use super::screen::Standing;
 use super::{Job as DiffJob, Loaded};
-use crate::forge::{Anchor, DiffSide};
+use crate::forge::{Anchor, DiffSide, Forge, ItemRef, RepoId};
 use crate::view::app::{Effect, Job};
 use std::path::Path;
 
-/// Why a comment on `target` can't be posted from the diff `loaded` now,
-/// as the effects that say so; `None` when it can. A diff that isn't
-/// known to be GitHub's current one would put it on the wrong lines, and
-/// GitHub takes line comments only on lines in one of the PR's hunks.
-pub fn refusal(
+/// Where a diff's comments post.
+#[derive(Debug, Clone, Copy)]
+pub enum Venue<'a> {
+    /// A PR's diff: to that PR, once the diff is GitHub's current one.
+    Pr(Standing),
+    /// A local diff of the worktree holding this folder: to the open PR
+    /// of its branch.
+    Local(&'a Path),
+    /// A patch file: nowhere.
+    Nowhere,
+}
+
+/// Where a comment posts, as the viewer's post job takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostTo {
+    /// A PR, at the head commit its current diff ends at.
+    Pr { item: ItemRef, anchor: Anchor },
+    /// The open PR of `branch` in `repo`, at its head. A line comment
+    /// goes only if `shown`, its lines as the local diff shows them, are
+    /// in one hunk of that PR's diff at its head, the same.
+    Branch {
+        repo: RepoId,
+        branch: String,
+        target: Target,
+        shown: Vec<Shown>,
+    },
+}
+
+impl PostTo {
+    /// The PR, as the question before posting names it.
+    pub fn label(&self) -> String {
+        match self {
+            PostTo::Pr { item, .. } => item.to_string(),
+            PostTo::Branch { repo, branch, .. } => format!("the open PR of {branch} in {repo}"),
+        }
+    }
+}
+
+/// A line a comment is on, numbered on one side, as a diff shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub side: Side,
+    pub no: u32,
+    pub text: String,
+}
+
+/// The lines from `start` to `end` of `file` a comment on them is on, as
+/// the diff shows them: each line numbered on `start`'s or `end`'s side,
+/// with its number there. `None` when they aren't in one hunk.
+fn shown(file: &FileDiff, start: LineNo, end: LineNo) -> Option<Vec<Shown>> {
+    let k = hunk_of(file, start.side, start.no)?;
+    if hunk_of(file, end.side, end.no) != Some(k) {
+        return None;
+    }
+    let hunk = &file.hunks()[k];
+    let (first, last) = (
+        index_in(hunk, start.side, start.no)?,
+        index_in(hunk, end.side, end.no)?,
+    );
+    let mut sides = vec![start.side];
+    if end.side != start.side {
+        sides.push(end.side);
+    }
+    let lines = &hunk.lines[first.min(last)..=first.max(last)];
+    Some(
+        lines
+            .iter()
+            .flat_map(|line| {
+                sides.iter().filter_map(move |&side| {
+                    let no = match side {
+                        Side::Old => line.old_no,
+                        Side::New => line.new_no,
+                    }?;
+                    Some(Shown {
+                        side,
+                        no,
+                        text: line.text.clone(),
+                    })
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Where a comment on `target` posts from the diff `loaded`, or the
+/// effects that say why it can't now. A PR diff that isn't known to be
+/// GitHub's current one would put it on the wrong lines, and GitHub takes
+/// line comments only on lines in one of the PR's hunks. A local diff
+/// needs its branch and the repo on GitHub; whether that branch has an
+/// open PR, and the lines are the same there, is known only once the post
+/// asks GitHub.
+pub fn destination(
     loaded: Option<&Loaded>,
-    standing: Standing,
+    venue: Venue,
     target: &Target,
     posted: Option<&str>,
-) -> Option<Vec<Effect>> {
+) -> Result<PostTo, Vec<Effect>> {
     let Some(loaded) = loaded else {
-        return Some(vec![Effect::Say("Still loading".into())]);
-    };
-    let Some(pr) = &loaded.patch.pr else {
-        return Some(vec![Effect::Say(
-            "Only a PR's comments can be posted; open one with hl diff owner/repo#n".into(),
-        )]);
+        return Err(vec![Effect::Say("Still loading".into())]);
     };
     if let Some(url) = posted {
-        return Some(vec![Effect::Say(format!("Already posted: {url}"))]);
+        return Err(vec![Effect::Say(format!("Already posted: {url}"))]);
     }
+    // The lines a line comment is on, unless they aren't in one hunk.
+    let lines = |hunks: &str| match target {
+        Target::Line { file, start, end } => {
+            let file_diff = loaded.patch.diff.files.iter().find(|f| f.path() == file);
+            file_diff
+                .and_then(|d| shown(d, *start, *end))
+                .ok_or_else(|| {
+                    vec![Effect::Warn(format!(
+                        "Not posted: GitHub takes a comment only on lines in one hunk {hunks}, \
+                     and {} isn't; m lists it, a sends it to the agent",
+                        target.place()
+                    ))]
+                })
+        }
+        Target::File { .. } | Target::Change => Ok(Vec::new()),
+    };
+    let (standing, pr) = match (venue, &loaded.patch.pr) {
+        (Venue::Pr(standing), Some(pr)) => (standing, pr),
+        (Venue::Local(cwd), _) => {
+            let (repo, branch) = branch_of(cwd).map_err(|why| vec![Effect::Warn(why)])?;
+            return Ok(PostTo::Branch {
+                repo,
+                branch,
+                target: target.clone(),
+                shown: lines("of this diff")?,
+            });
+        }
+        (Venue::Pr(_) | Venue::Nowhere, _) => {
+            return Err(vec![Effect::Say(
+                "A patch file's comments can't be posted: it has no PR".into(),
+            )]);
+        }
+    };
     match standing {
         Standing::Current => {}
         Standing::Checking => {
-            return Some(vec![Effect::Say(format!(
+            return Err(vec![Effect::Say(format!(
                 "Not posted yet: still checking that this is {}'s current diff; posting works once that's done",
                 pr.item
             ))]);
         }
         Standing::Unsure => {
-            return Some(vec![Effect::Warn(format!(
+            return Err(vec![Effect::Warn(format!(
                 "Not posted: this may not be {}'s current diff; r reloads it, then post again",
                 pr.item
             ))]);
         }
     }
-    if let Target::Line { file, start, end } = target {
-        let diff = loaded.patch.diff.files.iter().find(|f| f.path() == file);
-        let hunk = |line: LineNo| diff.and_then(|d| hunk_of(d, line.side, line.no));
-        if hunk(*start).is_none() || hunk(*start) != hunk(*end) {
-            return Some(vec![Effect::Warn(format!(
-                "Not posted: GitHub takes a comment only on lines in one hunk of the PR's diff, \
-                 and {} isn't; m lists it, a sends it to the agent",
-                target.place()
-            ))]);
-        }
-    }
-    None
+    lines("of the PR's diff")?;
+    Ok(PostTo::Pr {
+        item: pr.item.clone(),
+        anchor: anchor(target, &pr.head),
+    })
+}
+
+/// The GitHub repo and branch of the worktree holding `cwd`, whose open
+/// PR a local diff's comments post to; why there's none otherwise.
+fn branch_of(cwd: &Path) -> Result<(RepoId, String), String> {
+    let loc = crate::git::RepoLoc::find(cwd)
+        .map_err(|err| format!("Not posted: couldn't read the repo ({err:#})"))?
+        .ok_or("Not posted: this folder isn't in a git repo")?;
+    let repo = loc
+        .repo
+        .ok_or("Not posted: this repo has no remote on GitHub, so it has no PR to post to")?;
+    let branch = loc.branch.ok_or(
+        "Not posted: HEAD is detached, so there's no branch whose PR to post to; \
+         check out the PR's branch",
+    )?;
+    Ok((repo, branch))
 }
 
 /// The effects that post comment `id` of `review`, the review of the diff
-/// `loaded`, unless [`refusal`] says why not.
-pub fn start(
-    loaded: Option<&Loaded>,
-    standing: Standing,
-    review: &Review,
-    id: CommentId,
-) -> Vec<Effect> {
+/// `loaded`, unless [`destination`] says why not.
+pub fn start(loaded: Option<&Loaded>, venue: Venue, review: &Review, id: CommentId) -> Vec<Effect> {
     let Some(comment) = review.get(id) else {
         return Vec::new();
     };
-    if let Some(refusal) = refusal(loaded, standing, &comment.target, comment.posted()) {
-        return refusal;
-    }
-    let Some(pr) = loaded.and_then(|l| l.patch.pr.as_ref()) else {
-        return Vec::new();
+    let to = match destination(loaded, venue, &comment.target, comment.posted()) {
+        Ok(to) => to,
+        Err(refusal) => return refusal,
     };
     vec![
         Effect::Fetch(Job::Diff(DiffJob::Post {
             key: review.key.clone(),
             id,
-            item: pr.item.clone(),
-            anchor: anchor(&comment.target, &pr.head),
+            to,
             body: comment.body.clone(),
         })),
         Effect::Say(format!("Posting the comment on {}…", comment.place())),
     ]
+}
+
+/// Posts `body` where `to` says and returns its URL, or why it didn't:
+/// GitHub's error, or a refusal. From a local diff, the branch's open PR
+/// is looked up first, and a line comment's lines are checked in that
+/// PR's diff, paired with its head by a head read after it that agrees.
+pub fn send(forge: &dyn Forge, to: &PostTo, body: &str) -> Result<String, String> {
+    let said = |err: crate::forge::ForgeError| err.to_string();
+    let (repo, branch, target, lines) = match to {
+        PostTo::Pr { item, anchor } => return forge.post_comment(item, anchor, body).map_err(said),
+        PostTo::Branch {
+            repo,
+            branch,
+            target,
+            shown,
+        } => (repo, branch, target, shown),
+    };
+    let Some((item, head)) = forge.branch_pr(repo, branch).map_err(said)? else {
+        return Err(format!("{branch} has no open PR in {repo}"));
+    };
+    if let Target::Line { file, start, end } = target {
+        let diff = forge.diff(&item).map_err(said)?;
+        if forge.head(&item).map_err(said)?.oid != head.oid {
+            return Err(format!(
+                "{item} got new commits while it was checked; post again"
+            ));
+        }
+        let diff = patch::parse(&diff).map_err(|err| format!("reading {item}'s patch: {err:#}"))?;
+        let there = diff.files.iter().find(|f| f.path() == file);
+        if there.and_then(|f| shown(f, *start, *end)).as_ref() != Some(lines) {
+            return Err(format!(
+                "those lines aren't the same in {item} on GitHub; push first, \
+                 or open its diff (hl diff {item}) to post there"
+            ));
+        }
+    }
+    forge
+        .post_comment(&item, &anchor(target, &head.oid), body)
+        .map_err(said)
 }
 
 /// Records the answer to posting comment `id` of the review `key` in that
@@ -161,6 +320,9 @@ fn anchor(target: &Target, head: &str) -> Anchor {
 }
 
 #[cfg(test)]
+mod local_tests;
+
+#[cfg(test)]
 mod tests {
     use super::super::layout::Mode;
     use super::super::pr::tests::{loaded, pr_patch};
@@ -174,7 +336,7 @@ mod tests {
     use crate::view::app::{Done, Screen};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    const PATCH: &str = "diff --git a/app.rs b/app.rs\nindex 1111111..2222222 100644\n\
+    pub(super) const PATCH: &str = "diff --git a/app.rs b/app.rs\nindex 1111111..2222222 100644\n\
         --- a/app.rs\n+++ b/app.rs\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n";
 
     fn pr_screen(state: &std::path::Path) -> DiffScreen {
@@ -204,7 +366,7 @@ mod tests {
         screen
     }
 
-    fn press(screen: &mut DiffScreen, keys: &str) -> Vec<Effect> {
+    pub(super) fn press(screen: &mut DiffScreen, keys: &str) -> Vec<Effect> {
         keys.chars()
             .flat_map(|c| {
                 let key = match c {
@@ -223,11 +385,10 @@ mod tests {
     fn post_of(effects: &[Effect]) -> Option<(&Anchor, &str, (String, CommentId))> {
         effects.iter().find_map(|e| match e {
             Effect::Fetch(Job::Diff(DiffJob::Post {
-                anchor,
+                to: PostTo::Pr { anchor, .. },
                 body,
                 key,
                 id,
-                ..
             })) => Some((anchor, body.as_str(), (key.clone(), *id))),
             _ => None,
         })
@@ -235,7 +396,7 @@ mod tests {
 
     /// The answer to the post `posted` as the viewer hands it on: recorded
     /// in its review's file, then given to `screen`.
-    fn answer_post(
+    pub(super) fn answer_post(
         screen: &mut DiffScreen,
         state: &std::path::Path,
         (key, id): (String, CommentId),
@@ -365,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn a_local_diff_has_nowhere_to_post() {
+    fn a_patch_file_has_nowhere_to_post() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("x.diff");
         std::fs::write(&file, PATCH).unwrap();
@@ -387,7 +548,7 @@ mod tests {
         assert!(
             effects
                 .iter()
-                .any(|e| matches!(e, Effect::Say(s) if s.starts_with("Only a PR's comments"))),
+                .any(|e| matches!(e, Effect::Say(s) if s.starts_with("A patch file's comments can't be posted"))),
             "{effects:?}"
         );
     }

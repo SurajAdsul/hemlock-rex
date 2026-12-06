@@ -106,9 +106,10 @@ enum Overlay {
         purpose: Purpose,
         editor: Editor,
     },
-    /// Asking whether to post a comment to the PR.
+    /// Asking whether to post a comment to the PR `to` names.
     Confirm {
         back: Back,
+        to: String,
         place: String,
         body: String,
     },
@@ -542,6 +543,16 @@ impl DiffScreen {
             Some(loaded) if Some(loaded.patch.hash) == self.current => Standing::Current,
             _ if self.loading => Standing::Checking,
             _ => Standing::Unsure,
+        }
+    }
+
+    /// Where this diff's comments post.
+    fn venue(&self) -> super::post::Venue<'_> {
+        use super::post::Venue;
+        match self.spec.source {
+            Source::Pr(_) => Venue::Pr(self.standing()),
+            Source::Patch(_) => Venue::Nowhere,
+            _ => Venue::Local(&self.cwd),
         }
     }
 
@@ -1540,8 +1551,9 @@ impl DiffScreen {
     }
 
     /// The question before posting, once the post could happen: it's asked
-    /// only of a PR diff that's GitHub's current one, about lines GitHub
-    /// takes comments on.
+    /// of a PR diff only once it's GitHub's current one, about lines
+    /// GitHub takes comments on, and of a local diff only on a branch of
+    /// a repo on GitHub.
     fn confirm_post(&mut self, back: Back) -> Vec<Effect> {
         let (target, posted, body) = match &back {
             Back::Box { purpose, editor } => match purpose {
@@ -1566,17 +1578,21 @@ impl DiffScreen {
                 None => return Vec::new(),
             },
         };
-        let (loaded, standing) = (self.loaded.as_deref(), self.standing());
-        if let Some(refusal) = super::post::refusal(loaded, standing, &target, posted.as_deref()) {
-            // Back where it was asked from, so nothing written is lost.
-            self.overlay = match back {
-                Back::Box { purpose, editor } => Overlay::Input { purpose, editor },
-                Back::List { selected, .. } => Overlay::Comments { selected },
-            };
-            return refusal;
-        }
+        let loaded = self.loaded.as_deref();
+        let to = match super::post::destination(loaded, self.venue(), &target, posted.as_deref()) {
+            Ok(to) => to.label(),
+            Err(refusal) => {
+                // Back where it was asked from, so nothing written is lost.
+                self.overlay = match back {
+                    Back::Box { purpose, editor } => Overlay::Input { purpose, editor },
+                    Back::List { selected, .. } => Overlay::Comments { selected },
+                };
+                return refusal;
+            }
+        };
         self.overlay = Overlay::Confirm {
             back,
+            to,
             place: target.place(),
             body,
         };
@@ -1598,8 +1614,8 @@ impl DiffScreen {
             }
             Back::List { id, .. } => id,
         };
-        let (loaded, standing) = (self.loaded.as_deref(), self.standing());
-        effects.extend(super::post::start(loaded, standing, &self.review, id));
+        let loaded = self.loaded.as_deref();
+        effects.extend(super::post::start(loaded, self.venue(), &self.review, id));
         effects
     }
 
@@ -1769,7 +1785,9 @@ impl DiffScreen {
             }
             Overlay::Comments { selected } => self.draw_comments(frame, area, *selected),
             Overlay::Input { purpose, editor } => self.draw_box(frame, area, purpose, editor),
-            Overlay::Confirm { place, body, .. } => self.draw_confirm(frame, area, place, body),
+            Overlay::Confirm {
+                to, place, body, ..
+            } => self.draw_confirm(frame, area, to, place, body),
             Overlay::Verdict => self.draw_verdict(frame, area),
         }
     }
@@ -1826,15 +1844,10 @@ impl DiffScreen {
         frame.render_widget(Paragraph::new(editor.lines(width, rows)), text);
     }
 
-    /// The question before posting to the PR.
-    fn draw_confirm(&self, frame: &mut Frame, area: Rect, place: &str, body: &str) {
-        let pr = self
-            .loaded
-            .as_ref()
-            .and_then(|l| l.patch.pr.as_ref())
-            .map_or_else(|| "the PR".to_owned(), |pr| pr.item.to_string());
+    /// The question before posting to the PR `to` names.
+    fn draw_confirm(&self, frame: &mut Frame, area: Rect, to: &str, place: &str, body: &str) {
         let mut lines = vec![
-            Line::from(format!(" Post this comment to {pr}?")),
+            Line::from(format!(" Post this comment to {to}?")),
             Line::default(),
             Line::from(format!(" {place}").fg(Color::Blue)),
         ];
@@ -3146,9 +3159,10 @@ mod tests {
             .iter()
             .flat_map(|c| press(&mut eight, KeyCode::Char(*c)))
             .find_map(|e| match e {
-                Effect::Fetch(Job::Diff(DiffJob::Post { item, anchor, .. })) => {
-                    Some((item, anchor))
-                }
+                Effect::Fetch(Job::Diff(DiffJob::Post {
+                    to: super::super::post::PostTo::Pr { item, anchor },
+                    ..
+                })) => Some((item, anchor)),
                 _ => None,
             })
             .expect("a post");

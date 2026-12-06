@@ -20,7 +20,7 @@ pub fn hunk_of(file: &FileDiff, side: Side, no: u32) -> Option<usize> {
         .position(|hunk| index_in(hunk, side, no).is_some())
 }
 
-fn index_in(hunk: &Hunk, side: Side, no: u32) -> Option<usize> {
+pub(super) fn index_in(hunk: &Hunk, side: Side, no: u32) -> Option<usize> {
     hunk.lines.iter().position(|line| {
         let at = match side {
             Side::Old => line.old_no,

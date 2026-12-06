@@ -3,7 +3,7 @@
 HemLock adds features to the [Rex](https://www.superlogical.com/rex) terminal. Every feature ships in one binary, `hemlock`, and one Rex plugin.
 
 - **Pull requests.** Press ⇧⌘G or run `hl pr` to list a repo's PRs and issues, or your queue across repos, grouped by what needs you. Open one to read it, merge it, review it, re-run its checks, or send it to an agent.
-- **Diff review.** Press ⇧⌘D or run `hl diff` to review uncommitted changes, a branch, a revision, a patch, or a PR, side by side. Comment on lines, and post the comments of a PR to GitHub.
+- **Diff review.** Press ⇧⌘D or run `hl diff` to review uncommitted changes, a branch, a revision, a patch, or a PR, side by side. Comment on lines, and post the comments to the PR on GitHub.
 - **Agents.** `hl send`, `hl ask`, and ⇧⌘A in the diff viewer send text to the agent CLI pane that fits best, such as Claude Code or Codex in the same repo.
 - **Prompts.** Press ⌘' to open your prompt library in a floating window. Pick a prompt, fill in its variables, and HemLock pastes it into the pane you were in.
 
@@ -282,7 +282,7 @@ Press `c`, `F`, or `M` to write a comment. In the comment box:
 |---|---|
 | Enter | Save the comment |
 | Alt+Enter, Shift+Enter, Ctrl+J | Start a new line |
-| Ctrl+G | Save the comment and post it to the PR |
+| Ctrl+G | Save the comment and post it to the PR (from a local diff, the branch's open PR) |
 | Ctrl+U | Delete the current line |
 | Ctrl+W | Delete the last word |
 | Esc | Cancel |
@@ -316,7 +316,9 @@ You can post the comments of a PR's diff. Open the diff with `hl diff owner/repo
 - A note on a file becomes a comment on the file.
 - A note on the whole change becomes a comment on the PR's conversation.
 
-HemLock keeps the posted comment's link and doesn't post the same comment twice. Comments on other diffs can't be posted.
+You can also post from a local diff (uncommitted, staged, branch, range, or revision). The comment goes to the open PR of your current branch, at the PR's head commit. Before it posts a line comment, HemLock reads the PR's diff and checks that those lines have the same numbers and text there. If they don't, it doesn't post, and says so: push your commits first, or open the PR's diff to post. A detached HEAD, a repo with no remote on GitHub, or a branch with no open PR can't be posted from either. The PR must come from a branch of the same repo, not from a fork.
+
+HemLock keeps the posted comment's link and doesn't post the same comment twice. Comments on a patch file can't be posted.
 
 ## Agents
 

@@ -517,7 +517,8 @@ struct App {
 
 /// A diff comment on its way to the forge.
 struct Posting {
-    item: ItemRef,
+    /// Where it's going, as the question before it named it.
+    to: String,
     since: Instant,
 }
 
@@ -1020,7 +1021,7 @@ impl App {
     fn start(&mut self, job: Job) -> Vec<Effect> {
         match job {
             Job::Diff(job) => {
-                if let crate::diff::Job::Post { key, id, item, .. } = &job {
+                if let crate::diff::Job::Post { key, id, to, .. } = &job {
                     let at = (key.clone(), *id);
                     if let Some(url) = self.posted.get(&at) {
                         return vec![Effect::Say(format!("Already posted: {url}"))];
@@ -1030,8 +1031,8 @@ impl App {
                         return Vec::new();
                     }
                     let since = Instant::now();
-                    let item = item.clone();
-                    self.posting.insert(at, Posting { item, since });
+                    let to = to.label();
+                    self.posting.insert(at, Posting { to, since });
                 }
                 let tx = self.tx.clone();
                 let cache = self.env.dirs.cache.clone();
@@ -1375,15 +1376,15 @@ impl App {
         self.posting.retain(|at, posting| {
             let given_up = past(posting.since, POST_GIVE_UP);
             if given_up {
-                hung.push(posting.item.clone());
+                hung.push(posting.to.clone());
                 *self.abandoned.entry(at.clone()).or_default() += 1;
             }
             !given_up
         });
         hung.into_iter()
-            .map(|item| {
+            .map(|to| {
                 Effect::Warn(format!(
-                    "No answer from GitHub after {} s posting a comment to {item}, so it may or may not \
+                    "No answer from GitHub after {} s posting a comment to {to}, so it may or may not \
                      have posted; check the PR before posting it again",
                     POST_GIVE_UP.as_secs()
                 ))
@@ -3041,6 +3042,64 @@ mod tests {
             "{:?}",
             app.message.as_ref().map(|m| &m.text)
         );
+    }
+
+    #[test]
+    fn a_comment_on_a_local_diff_posts_to_its_branchs_pr_and_shows_posted() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = crate::diff::source::tests::TempRepo::new();
+        repo.git(&["remote", "add", "origin", "https://github.com/cli/cli.git"]);
+        repo.git(&["checkout", "-q", "-b", "feature"]);
+        repo.write("app.rs", "a\nb\nc\n");
+        repo.commit("init");
+        repo.write("app.rs", "a\nB\nc\n");
+        let fake = Arc::new(Fake {
+            branch_prs: [("feature".to_owned(), 7)].into(),
+            ..github()
+        });
+        let (mut app, rx) = app(home.path(), &fake);
+        let spec = crate::diff::source::Spec {
+            source: crate::diff::source::Source::Uncommitted,
+            paths: Vec::new(),
+        };
+        let (screen, effects) = crate::diff::screen::DiffScreen::new(
+            spec,
+            repo.path(),
+            home.path().join("state"),
+            crate::diff::layout::Mode::Split,
+            crate::diff::theme::Theme::default(),
+        );
+        let mut all = vec![Effect::Push(Box::new(screen.pushed(None)))];
+        all.extend(effects);
+        assert!(app.run_effects(all).unwrap());
+        settle(&mut app, &rx);
+        for c in "jjcwhy?".chars() {
+            press(&mut app, c);
+        }
+        ctrl(&mut app, 'g');
+        assert!(
+            shown(&app).contains("Post this comment to the open PR of feature in cli/cli?"),
+            "{}",
+            shown(&app)
+        );
+        press(&mut app, 'y');
+        settle(&mut app, &rx);
+        let posted = fake.posted.lock().unwrap().clone();
+        let head = head_of(&detail()).oid;
+        assert!(
+            matches!(posted.as_slice(), [(pr, crate::forge::Anchor::Line { commit, end: 2, .. }, body)]
+                if *pr == item(7) && *commit == head && body == "why?"),
+            "{posted:?}"
+        );
+        assert!(
+            app.message
+                .as_ref()
+                .is_some_and(|m| m.text.starts_with("Posted the comment on app.rs:2")),
+            "{:?}",
+            app.message.as_ref().map(|m| &m.text)
+        );
+        press(&mut app, 'm');
+        assert!(shown(&app).contains("  posted"), "{}", shown(&app));
     }
 
     /// Overwrites every review file under `home`'s state with what can't
