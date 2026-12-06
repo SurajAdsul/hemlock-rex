@@ -126,6 +126,9 @@ pub enum Effect {
     /// Replaces the whole stack, as a control request does.
     Replace(Box<dyn Screen>),
     Pop,
+    /// Goes back to the screen beneath and presses `key` there, as a PR's
+    /// diff hands the PR its tab keys.
+    PopKey(KeyEvent),
     Quit,
     /// Calls this screen's `wake` after this long, or once it's back on
     /// top if another screen covers it then. A later `WakeIn` from the same
@@ -177,6 +180,7 @@ impl std::fmt::Debug for Effect {
             Effect::Open(_) => f.write_str("Open(..)"),
             Effect::Replace(_) => f.write_str("Replace(..)"),
             Effect::Pop => f.write_str("Pop"),
+            Effect::PopKey(key) => write!(f, "PopKey({:?})", key.code),
             Effect::Quit => f.write_str("Quit"),
             Effect::WakeIn(after) => write!(f, "WakeIn({after:?})"),
             Effect::Renew(item) => write!(f, "Renew({item})"),
@@ -911,6 +915,10 @@ impl App {
                 },
                 Effect::Replace(screen) => self.stack = vec![Slot::new(screen)],
                 Effect::Pop => drop(self.stack.pop()),
+                Effect::PopKey(key) => {
+                    self.stack.pop();
+                    queue.extend(self.call_top(|screen| screen.key(key)));
+                }
                 Effect::Quit => return Ok(false),
                 // From a screen just made (a screen's own calls go through
                 // `call`), which is the top one.
@@ -1618,6 +1626,42 @@ mod tests {
         fn keys(&self) -> Line<'static> {
             Line::default()
         }
+    }
+
+    /// Remembers the keys pressed on it.
+    struct Heard(Arc<std::sync::Mutex<Vec<KeyEvent>>>);
+
+    impl Screen for Heard {
+        fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
+            self.0.lock().unwrap().push(key);
+            vec![]
+        }
+        fn done(&mut self, _: &Done) -> Vec<Effect> {
+            vec![]
+        }
+        fn draw(&self, _: &mut Frame, _: Rect, _: Paint) {}
+        fn status(&self, _: Paint) -> Line<'static> {
+            Line::default()
+        }
+        fn keys(&self) -> Line<'static> {
+            Line::default()
+        }
+    }
+
+    #[test]
+    fn pop_key_goes_back_and_presses_the_key_on_the_screen_beneath() {
+        let home = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app(home.path(), &Arc::new(github()));
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let key = KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('1'));
+        let effects = vec![
+            Effect::Push(Box::new(Heard(heard.clone()))),
+            Effect::Push(Box::new(Idle)),
+            Effect::PopKey(key),
+        ];
+        assert!(app.run_effects(effects).unwrap());
+        assert_eq!(app.stack.len(), 2, "the top screen went");
+        assert_eq!(*heard.lock().unwrap(), [key]);
     }
 
     fn app(home: &Path, fake: &Arc<Fake>) -> (App, Receiver<Msg>) {

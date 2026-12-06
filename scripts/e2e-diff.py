@@ -454,7 +454,6 @@ def structure_and_ask(session):
     shown = wait_for(session, pane, lambda s: "Sent to claude" in s, timeout=5)
     check("…then closes the box and marks the lines with a dot", "ask the agent about" not in shown
           and "●" in shown, shown[-800:])
-    send(session, pane, "\x1b")
 
     # ⇧⌘A from the fake agent's pane: Lua finds the viewer in the tab. The
     # action's processes get Rex's environment, so its bin is a wrapper

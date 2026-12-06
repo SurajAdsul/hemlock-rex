@@ -9,7 +9,7 @@ use super::layout::{Code, Folds, Layout, Mode, Row};
 use super::patch::{Body, Kind, Status};
 use super::pr::Reuse;
 use super::render::{Look, Mark};
-use super::source::Spec;
+use super::source::{Source, Spec};
 use super::syntax::{Scope, ScopeKind, Syntax};
 use super::theme::Theme;
 use super::{Done as DiffDone, Job as DiffJob, Load, Loaded};
@@ -659,11 +659,48 @@ impl DiffScreen {
         if viewed && let Some(next) = self.layout.headers.get(file + 1) {
             self.cursor = *next;
         }
+        let seen = self.viewed_count();
+        let count = self.loaded.as_ref().map_or(0, |l| l.patch.diff.files.len());
         effects.push(Effect::Say(if viewed {
-            format!("Marked {path} viewed")
+            format!("Viewed · {seen} of {count} files")
         } else {
-            format!("Marked {path} not viewed")
+            format!("Not viewed · {seen} of {count} files")
         }));
+        effects
+    }
+
+    /// How many of the diff's files are marked viewed as they are now.
+    fn viewed_count(&self) -> usize {
+        self.loaded.as_ref().map_or(0, |loaded| {
+            loaded
+                .patch
+                .diff
+                .files
+                .iter()
+                .filter(|f| self.review.is_viewed(f.path(), f.fingerprint))
+                .count()
+        })
+    }
+
+    /// Shown from a PR's Code tab, so the PR's tab keys leave for its
+    /// other tabs.
+    fn in_pr_tabs(&self) -> bool {
+        self.back && matches!(self.spec.source, Source::Pr(_))
+    }
+
+    /// `o`: the same local changes the other way, the working tree (or
+    /// what's staged) against the branch's base, or back.
+    fn other_side(&mut self) -> Vec<Effect> {
+        let (source, what) = match &self.spec.source {
+            Source::Uncommitted | Source::Staged => {
+                (Source::Branch { base: None }, "the branch against its base")
+            }
+            Source::Branch { .. } => (Source::Uncommitted, "uncommitted changes"),
+            _ => return vec![Effect::Say("This view has no second side".into())],
+        };
+        self.spec.source = source;
+        let mut effects = self.reload();
+        effects.push(Effect::Say(format!("Loading {what}")));
         effects
     }
 
@@ -1070,6 +1107,13 @@ impl DiffScreen {
             KeyCode::Char('c') if ctrl => return vec![Effect::Quit],
             KeyCode::Char('q') if self.back => return vec![Effect::Pop],
             KeyCode::Char('q') => return vec![Effect::Quit],
+            KeyCode::Char('1'..='4') if self.in_pr_tabs() => return vec![Effect::PopKey(key)],
+            KeyCode::Left | KeyCode::BackTab if self.in_pr_tabs() => {
+                return vec![Effect::PopKey(KeyEvent::from(KeyCode::Left))];
+            }
+            KeyCode::Right | KeyCode::Tab if self.in_pr_tabs() => {
+                return vec![Effect::PopKey(KeyEvent::from(KeyCode::Right))];
+            }
             KeyCode::Char('d') if ctrl => self.scroll_by(half),
             KeyCode::Char('u') if ctrl => self.scroll_by(-half),
             KeyCode::Char('f') if ctrl => self.scroll_by(self.page()),
@@ -1131,6 +1175,8 @@ impl DiffScreen {
             KeyCode::Char('L') | KeyCode::Right if !self.wrap => {
                 self.hscroll += SIDEWAYS;
             }
+            KeyCode::Char('0') => self.hscroll = 0,
+            KeyCode::Char('o') => return self.other_side(),
             KeyCode::Char('w') => return self.toggle_viewed(),
             KeyCode::Char('r') => {
                 let mut effects = self.reload();
@@ -1156,9 +1202,10 @@ impl DiffScreen {
                     None => Some(self.cursor),
                 };
             }
-            KeyCode::Esc if self.back && self.select_from.is_none() => return vec![Effect::Pop],
-            KeyCode::Esc => self.select_from = None,
-            KeyCode::Char('c') => return self.open_box(false),
+            KeyCode::Esc if self.select_from.is_some() => self.select_from = None,
+            KeyCode::Esc if self.back => return vec![Effect::Pop],
+            KeyCode::Esc => return vec![Effect::Quit],
+            KeyCode::Char('c' | 'C') => return self.open_box(false),
             KeyCode::Char('F') => {
                 let Some(path) = self.current_file().and_then(|f| self.path_of(f)) else {
                     return Vec::new();
@@ -1296,7 +1343,7 @@ impl DiffScreen {
                             return effects;
                         }
                     }
-                    KeyCode::Char('p') => {
+                    KeyCode::Char('g' | 'p') => {
                         if let Some(id) = id {
                             return self.confirm_post(Back::List { selected: at, id });
                         }
@@ -2000,20 +2047,32 @@ const HELP: &[(&str, &str)] = &[
     ("t  T", "outline: sidebar (again: close it) or overlay"),
     ("< >", "narrow or widen the outline sidebar"),
     ("i", "split or inline layout"),
-    ("W  H/←  L/→", "wrap long lines, or scroll sideways"),
+    (
+        "W  H/←  L/→  0",
+        "wrap long lines, scroll sideways, or back to the left edge",
+    ),
+    (
+        "o",
+        "the other side: working tree against the branch's base, or back",
+    ),
     ("w", "mark this file viewed and fold it (again: not viewed)"),
     ("V/v", "select lines; esc clears"),
     (
-        "c",
+        "c  C",
         "comment on the line or selection (a file note on a header)",
     ),
     ("F  M", "note on this file, or on the whole change"),
-    ("m", "comments: jump, edit, delete, copy, post to the PR"),
+    (
+        "m",
+        "comments: jump, send to the agent, post to GitHub (g), edit, delete, copy",
+    ),
     ("ctrl+g", "in a comment box: save it and post it to the PR"),
     ("y  Y", "copy these lines, or every comment"),
     ("@  ctrl+enter", "ask an agent about the line or selection"),
     ("r", "reload (working-tree diffs reload by themselves)"),
-    ("q", "quit"),
+    ("1-4  ←/→  tab", "from a PR's Code tab: the PR's other tabs"),
+    ("q  esc", "quit (esc first clears a selection)"),
+    ("ctrl+c", "quit at once"),
 ];
 
 /// The lines from the first of `codes` to the last, as GitHub counts
@@ -2264,7 +2323,7 @@ impl Screen for DiffScreen {
             (Overlay::Confirm { .. }, _) => " y post · n back",
             (Overlay::Files { .. }, _) => " type to filter · ↑↓ move · enter open · esc close",
             (Overlay::Comments { .. }, _) => {
-                " enter jump · a send to the agent · p post · e edit · d delete · y copy · esc close"
+                " enter jump · a send to the agent · g post to GitHub · e edit · d delete · y copy · esc close"
             }
             (Overlay::Outline { .. }, _) => " type to filter · ↑↓ move · enter jump · esc close",
             (Overlay::Help, _) => " any key closes",
@@ -2273,7 +2332,7 @@ impl Screen for DiffScreen {
             }
             (Overlay::None, true) => " selecting · @ ask · c comment · y copy · esc clear",
             (Overlay::None, false) => {
-                " j/k move · ]/[ file · c comment · @ ask · q quit · f files · h/l fold · i inline · t outline · w viewed · ? keys"
+                " j/k move · ]/[ file · c comment · @ ask · q quit · f files · h/l fold · i inline · o other side · t outline · w viewed · ? keys"
             }
         };
         Line::from(text).fg(Color::DarkGray)
@@ -2282,10 +2341,11 @@ impl Screen for DiffScreen {
 
 #[cfg(test)]
 mod ask_tests;
+#[cfg(test)]
+mod keys_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::super::source::Source;
     use super::*;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
