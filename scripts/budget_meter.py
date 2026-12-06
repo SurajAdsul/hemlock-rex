@@ -11,6 +11,7 @@ A counter is keyed by its reset time; a window that rolls over starts a
 new key. `spend` adds up what each counter moved between samples.
 """
 
+import calendar
 import json
 import subprocess
 import time
@@ -19,7 +20,10 @@ PROBE = "query { rateLimit(dryRun: true) { used resetAt } }"
 
 
 def _epoch(stamp):
-    return int(time.mktime(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone)
+    """GitHub's UTC `resetAt` as seconds since the epoch. `calendar.timegm`
+    reads the time as UTC; `time.mktime` reads it as local time, an hour
+    off while daylight saving is on."""
+    return calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
 
 
 def graphql(tries=16, want=2):
