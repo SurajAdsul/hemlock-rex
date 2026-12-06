@@ -110,12 +110,13 @@ impl Gh {
             stdout: body.to_vec(),
             ..reply
         };
+        // A secondary limit says how long to wait in its headers.
+        if reply.code != Some(0) && head_value(&head, "retry-after").is_some() {
+            let why = body_said(&reply).unwrap_or_else(|| first_line(&reply.stderr));
+            return Err(ForgeError::RateLimited(why));
+        }
         ok(&reply)?;
-        let etag = head.lines().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("etag")
-                .then(|| value.trim().to_owned())
-        });
+        let etag = head_value(&head, "etag");
         let body = serde_json::from_slice(&reply.stdout).map_err(|e| {
             ForgeError::Failed(format!("gh printed something other than JSON: {e}"))
         })?;
@@ -190,6 +191,15 @@ const NOT_LOGGED_IN: ForgeError = ForgeError::NotLoggedIn {
     login: "gh auth login",
 };
 
+/// A header's value from `gh api -i`'s head, by its name in any case.
+fn head_value(head: &str, name: &str) -> Option<String> {
+    head.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_owned())
+    })
+}
+
 /// `gh` exits 4 when it has no account, 1 for other failures. GraphQL
 /// errors arrive with exit 1 and the error body on stdout.
 fn data_of(reply: Reply) -> Result<Value, ForgeError> {
@@ -248,11 +258,18 @@ fn github_said(body: &Value) -> Option<String> {
     body.get("message")?.as_str().map(str::to_owned)
 }
 
-/// GitHub's words for its limits: "API rate limit exceeded for user …"
-/// and "You have exceeded a secondary rate limit". A 403 for any other
-/// reason (a permission) doesn't say it, and isn't one.
+/// GitHub's own words in a reply's body, if it has any.
+fn body_said(reply: &Reply) -> Option<String> {
+    github_said(&serde_json::from_slice(&reply.stdout).ok()?)
+}
+
+/// GitHub's words for its limits: "API rate limit exceeded for user …",
+/// "You have exceeded a secondary rate limit", and the older "You have
+/// triggered an abuse detection mechanism". A 403 for any other reason
+/// (a permission) doesn't say it, and isn't one.
 fn is_rate_limit(text: &str) -> bool {
-    text.to_ascii_lowercase().contains("rate limit")
+    let text = text.to_ascii_lowercase();
+    text.contains("rate limit") || text.contains("abuse detection")
 }
 
 fn is_network(stderr: &str) -> bool {

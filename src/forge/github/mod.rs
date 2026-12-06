@@ -976,6 +976,42 @@ mod tests {
         ));
     }
 
+    /// GitHub's older words for a secondary limit, and a refusal that
+    /// says how long to wait, are its rate limit too.
+    #[test]
+    fn githubs_abuse_wording_and_a_retry_after_read_as_the_rate_limit() {
+        let abuse = "You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.";
+        let reply = Replay::exit(
+            Some(1),
+            with_head(
+                "403 Forbidden",
+                "\"x\"",
+                &format!(r#"{{"message":"{abuse}"}}"#),
+            ),
+            &format!("gh: {abuse} (HTTP 403)\n"),
+        );
+        let (github, _) = replay(reply);
+        assert!(matches!(
+            github.job_run(&cli_item(15111), 7, None),
+            Err(ForgeError::RateLimited(why)) if why.contains("abuse detection")
+        ));
+        let (github, _) = replay(Replay::exit(Some(1), "", &format!("gh: {abuse}\n")));
+        assert!(matches!(
+            github.job_log(&cli_item(15111), 7),
+            Err(ForgeError::RateLimited(_))
+        ));
+        let waiting = Replay::exit(
+            Some(1),
+            "HTTP/2.0 403 Forbidden\r\nRetry-After: 60\r\n\r\n{\"message\":\"Forbidden\"}",
+            "gh: Forbidden (HTTP 403)\n",
+        );
+        let (github, _) = replay(waiting);
+        assert!(matches!(
+            github.job_run(&cli_item(15111), 7, None),
+            Err(ForgeError::RateLimited(_))
+        ));
+    }
+
     #[test]
     fn a_job_log_is_read_with_escapes_allowed_and_parsed() {
         let raw = Replay::file("job-log.txt");
