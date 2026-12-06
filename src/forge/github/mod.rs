@@ -1025,6 +1025,7 @@ mod tests {
             replay.args.lock().unwrap()[0],
             [
                 "api",
+                "-i",
                 "--allow-escape-sequences",
                 "repos/cli/cli/actions/jobs/145313631391/logs"
             ]
@@ -1055,6 +1056,7 @@ mod tests {
                 },
                 vec![
                     "api",
+                    "-i",
                     "-X",
                     "POST",
                     "repos/o/r/pulls/7/reviews",
@@ -1070,6 +1072,7 @@ mod tests {
                 },
                 vec![
                     "api",
+                    "-i",
                     "-X",
                     "POST",
                     "repos/o/r/pulls/7/reviews",
@@ -1085,6 +1088,7 @@ mod tests {
                 },
                 vec![
                     "api",
+                    "-i",
                     "-X",
                     "POST",
                     "repos/o/r/pulls/7/reviews",
@@ -1097,6 +1101,7 @@ mod tests {
                 Action::Comment { body: "hi".into() },
                 vec![
                     "api",
+                    "-i",
                     "-X",
                     "POST",
                     "repos/o/r/issues/7/comments",
@@ -1112,6 +1117,7 @@ mod tests {
                 },
                 vec![
                     "api",
+                    "-i",
                     "-X",
                     "PUT",
                     "repos/o/r/pulls/7/merge",
@@ -1122,22 +1128,54 @@ mod tests {
             ),
             (
                 Action::Close,
-                vec!["api", "-X", "PATCH", "repos/o/r/pulls/7", "--input", "-"],
+                vec![
+                    "api",
+                    "-i",
+                    "-X",
+                    "PATCH",
+                    "repos/o/r/pulls/7",
+                    "--input",
+                    "-",
+                ],
                 json!({"state": "closed"}),
             ),
             (
                 Action::CloseIssue(CloseReason::NotPlanned),
-                vec!["api", "-X", "PATCH", "repos/o/r/issues/7", "--input", "-"],
+                vec![
+                    "api",
+                    "-i",
+                    "-X",
+                    "PATCH",
+                    "repos/o/r/issues/7",
+                    "--input",
+                    "-",
+                ],
                 json!({"state": "closed", "state_reason": "not_planned"}),
             ),
             (
                 Action::CloseIssue(CloseReason::Completed),
-                vec!["api", "-X", "PATCH", "repos/o/r/issues/7", "--input", "-"],
+                vec![
+                    "api",
+                    "-i",
+                    "-X",
+                    "PATCH",
+                    "repos/o/r/issues/7",
+                    "--input",
+                    "-",
+                ],
                 json!({"state": "closed", "state_reason": "completed"}),
             ),
             (
                 Action::Reopen,
-                vec!["api", "-X", "PATCH", "repos/o/r/issues/7", "--input", "-"],
+                vec![
+                    "api",
+                    "-i",
+                    "-X",
+                    "PATCH",
+                    "repos/o/r/issues/7",
+                    "--input",
+                    "-",
+                ],
                 json!({"state": "open"}),
             ),
         ];
@@ -1195,11 +1233,12 @@ mod tests {
         let (github, sent) = replay(Replay::ok(r#"{"head":{"sha":"abc"}}"#));
         github.act(&pr, &rerun).unwrap();
         let args = sent.args.lock().unwrap();
-        assert_eq!(args[0], ["api", "-X", "GET", "repos/o/r/pulls/7"]);
+        assert_eq!(args[0], ["api", "-i", "-X", "GET", "repos/o/r/pulls/7"]);
         assert_eq!(
             args[1],
             [
                 "api",
+                "-i",
                 "-X",
                 "POST",
                 "repos/o/r/actions/runs/42/rerun-failed-jobs",

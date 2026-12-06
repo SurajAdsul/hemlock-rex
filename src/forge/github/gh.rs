@@ -3,9 +3,11 @@
 
 use crate::forge::ForgeError;
 use crate::forge::record::{self, Counters, Record};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 /// What a `gh` run printed and how it exited.
 pub struct Reply {
@@ -22,37 +24,55 @@ pub trait Runner: Send + Sync {
 pub struct Gh {
     runner: Box<dyn Runner>,
     record: Option<Record>,
+    gate: Mutex<Gate>,
 }
+
+/// GitHub's rate limit as this process last heard it. The person's token
+/// is shared with every other tool, and GitHub may ban an integration that
+/// keeps asking while limited, so once a reply says stop, no gh runs until
+/// the time it named.
+#[derive(Default)]
+struct Gate {
+    /// No gh runs before this time; GitHub's words for why.
+    held: Option<(Timestamp, String)>,
+    /// Limited replies in a row, for the doubling of a wait GitHub didn't
+    /// name.
+    streak: u32,
+}
+
+/// The wait after a limited reply that names none, doubled for each
+/// limited reply in a row, up to [`LONGEST_HOLD`].
+const FIRST_HOLD: SignedDuration = SignedDuration::from_secs(60);
+const LONGEST_HOLD: SignedDuration = SignedDuration::from_mins(15);
 
 impl Gh {
     pub fn new() -> Gh {
+        Gh::make(Box::new(Spawn), crate::paths::gh_record().map(Record::new))
+    }
+
+    fn make(runner: Box<dyn Runner>, record: Option<Record>) -> Gh {
         Gh {
-            runner: Box::new(Spawn),
-            record: crate::paths::gh_record().map(Record::new),
+            runner,
+            record,
+            gate: Mutex::default(),
         }
     }
 
     #[cfg(test)]
     pub fn with(runner: Box<dyn Runner>) -> Gh {
-        Gh {
-            runner,
-            record: None,
-        }
+        Gh::make(runner, None)
     }
 
     #[cfg(test)]
     pub fn recording(runner: Box<dyn Runner>, path: std::path::PathBuf) -> Gh {
-        Gh {
-            runner,
-            record: Some(Record::new(path)),
-        }
+        Gh::make(runner, Some(Record::new(path)))
     }
 
     /// Runs one GraphQL document and returns its `data`; any `errors` fail
     /// it. The document and variables go through stdin.
     pub fn graphql(&self, query: &str, variables: Value) -> Result<Value, ForgeError> {
         let body = json!({ "query": query, "variables": variables }).to_string();
-        let reply = self.run(&["api", "graphql", "--input", "-"], body.as_bytes())?;
+        let (_, reply) = self.run(&["api", "graphql", "--input", "-"], body.as_bytes())?;
         data_of(reply)
     }
 
@@ -65,7 +85,7 @@ impl Gh {
         variables: Value,
     ) -> Result<(Value, Option<String>), ForgeError> {
         let body = json!({ "query": query, "variables": variables }).to_string();
-        let reply = self.run(&["api", "graphql", "--input", "-"], body.as_bytes())?;
+        let (_, reply) = self.run(&["api", "graphql", "--input", "-"], body.as_bytes())?;
         let body: Option<Value> = serde_json::from_slice(&reply.stdout).ok();
         let said = body
             .as_ref()
@@ -88,7 +108,7 @@ impl Gh {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, ForgeError> {
-        let reply = match body {
+        let (_, reply) = match body {
             Some(body) => self.run(
                 &["api", "-X", method, path, "--input", "-"],
                 body.to_string().as_bytes(),
@@ -104,33 +124,19 @@ impl Gh {
     }
 
     /// One REST GET sent with `If-None-Match: etag` when there's a tag.
-    /// gh prints the headers with `-i`, so the reply's `ETag` comes back
-    /// with its body. gh takes GitHub's `304 Not Modified` as a failure:
-    /// exit 1, `gh: HTTP 304` on stderr, the headers on stdout (probed
-    /// 2026-12-06), which reads here as [`Tagged::Unchanged`].
+    /// The reply's `ETag` comes back in its head with its body. gh takes
+    /// GitHub's `304 Not Modified` as a failure: exit 1, `gh: HTTP 304` on
+    /// stderr, the headers on stdout (probed 2026-12-06), which reads here
+    /// as [`Tagged::Unchanged`].
     pub fn get_tagged(&self, path: &str, etag: Option<&str>) -> Result<Tagged, ForgeError> {
         let header = etag.map(|tag| format!("If-None-Match: {tag}"));
-        let mut args = vec!["api", "-i", path];
+        let mut args = vec!["api", path];
         if let Some(header) = &header {
             args.extend(["-H", header]);
         }
-        let reply = self.run(&args, b"")?;
-        let (head, body) = split_head(&reply.stdout);
-        if head
-            .lines()
-            .next()
-            .is_some_and(|l| l.split(' ').nth(1) == Some("304"))
-        {
+        let (head, reply) = self.run(&args, b"")?;
+        if Counters::read(&head).status == Some(304) {
             return Ok(Tagged::Unchanged);
-        }
-        let reply = Reply {
-            stdout: body.to_vec(),
-            ..reply
-        };
-        // A secondary limit says how long to wait in its headers.
-        if reply.code != Some(0) && head_value(&head, "retry-after").is_some() {
-            let why = body_said(&reply).unwrap_or_else(|| first_line(&reply.stderr));
-            return Err(ForgeError::RateLimited(why));
         }
         ok(&reply)?;
         let etag = head_value(&head, "etag");
@@ -142,40 +148,103 @@ impl Gh {
 
     /// Runs a `gh` subcommand and returns what it printed.
     pub fn text(&self, args: &[&str]) -> Result<String, ForgeError> {
-        let reply = self.run(args, b"")?;
+        let (_, reply) = self.run(args, b"")?;
         ok(&reply)?;
         Ok(String::from_utf8_lossy(&reply.stdout).into_owned())
     }
 
-    fn run(&self, args: &[&str], stdin: &[u8]) -> Result<Reply, ForgeError> {
-        let Some(record) = &self.record else {
-            return self.spawn(args, stdin);
-        };
-        // The counters come in the reply's headers, which `-i` prints
-        // before the body; they're taken off again for the caller.
-        let headed = args.first() == Some(&"api") && !args.contains(&"-i");
+    /// Runs gh unless the gate holds, and returns the reply's head and the
+    /// reply with only its body. `gh api` is always asked for the head
+    /// (`-i`), where GitHub's counters and `Retry-After` come. A rate
+    /// limit's reply closes the gate and comes back as
+    /// [`ForgeError::RateLimited`].
+    fn run(&self, args: &[&str], stdin: &[u8]) -> Result<(String, Reply), ForgeError> {
+        let started = crate::clock::now();
+        self.held(started)?;
         let mut asked = args.to_vec();
-        if headed {
+        if args.first() == Some(&"api") && !args.contains(&"-i") {
             asked.insert(1, "-i");
         }
-        let started = std::time::Instant::now();
+        let timer = std::time::Instant::now();
         let mut reply = self.spawn(&asked, stdin)?;
         let (head, body) = if reply.stdout.starts_with(b"HTTP/") {
             split_head(&reply.stdout)
         } else {
             (String::new(), &reply.stdout[..])
         };
-        let what = record::what(args, stdin);
-        record.write(
-            &what,
-            &Counters::read(&head),
-            reply.code,
-            started.elapsed().as_millis(),
-        );
-        if headed {
-            reply.stdout = body.to_vec();
+        reply.stdout = body.to_vec();
+        if let Some(record) = &self.record {
+            record.write(
+                &record::what(args, stdin),
+                &Counters::read(&head),
+                reply.code,
+                timer.elapsed().as_millis(),
+            );
         }
-        Ok(reply)
+        match limit(&head, &reply) {
+            Some(limit) => Err(self.hold(started, limit)),
+            None => {
+                self.answered(started);
+                Ok((head, reply))
+            }
+        }
+    }
+
+    fn gate(&self) -> std::sync::MutexGuard<'_, Gate> {
+        // Each change leaves the gate whole, so a panic elsewhere while
+        // holding it doesn't spoil it.
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `Err` while the gate holds at `now`, saying until when.
+    fn held(&self, now: Timestamp) -> Result<(), ForgeError> {
+        match &self.gate().held {
+            Some((until, why)) if *until > now => Err(limited(why, *until)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Closes the gate for a limited reply to a run that started at
+    /// `started`: until `Retry-After` from now, else GitHub's reset when
+    /// none is left, else a minute doubled for each limited reply in a
+    /// row. A run that started inside an earlier hold was on its way
+    /// before it, so it doesn't count toward the doubling.
+    fn hold(&self, started: Timestamp, limit: Limit) -> ForgeError {
+        let now = crate::clock::now();
+        let mut gate = self.gate();
+        if gate
+            .held
+            .as_ref()
+            .is_none_or(|(until, _)| started >= *until)
+        {
+            gate.streak += 1;
+        }
+        let doubled = FIRST_HOLD * 2_i32.saturating_pow(gate.streak.max(1) - 1);
+        let until = match (limit.retry_after, limit.reset) {
+            (Some(wait), _) => now + wait,
+            (None, Some(reset)) if reset > now => reset,
+            _ => now + doubled.min(LONGEST_HOLD),
+        };
+        let until = gate
+            .held
+            .as_ref()
+            .map_or(until, |(held, _)| until.max(*held));
+        gate.held = Some((until, limit.why.clone()));
+        limited(&limit.why, until)
+    }
+
+    /// A reply the rate limit didn't refuse. One to a run started after the
+    /// last hold ended says the limit is over, so the next unnamed wait is
+    /// a minute again.
+    fn answered(&self, started: Timestamp) {
+        let mut gate = self.gate();
+        if gate
+            .held
+            .as_ref()
+            .is_none_or(|(until, _)| started >= *until)
+        {
+            gate.streak = 0;
+        }
     }
 
     fn spawn(&self, args: &[&str], stdin: &[u8]) -> Result<Reply, ForgeError> {
@@ -188,6 +257,7 @@ impl Gh {
     /// Whether `gh` is installed and has a logged-in account. Asks GitHub,
     /// so a revoked token counts as logged out.
     pub fn auth_status(&self) -> Result<(), ForgeError> {
+        self.held(crate::clock::now())?;
         let reply = self
             .runner
             .run(&["auth", "status"], b"")
@@ -205,6 +275,53 @@ impl Gh {
 pub enum Tagged {
     Changed { body: Value, etag: Option<String> },
     Unchanged,
+}
+
+/// What a rate limit's reply says: GitHub's words, and the wait its head
+/// names.
+struct Limit {
+    why: String,
+    /// `Retry-After`, which a secondary limit sends.
+    retry_after: Option<SignedDuration>,
+    /// `x-ratelimit-reset`, when `x-ratelimit-remaining` is 0.
+    reset: Option<Timestamp>,
+}
+
+/// The rate limit `reply` reports, if any: GitHub's words for one (in a
+/// REST 403 or 429, or a GraphQL `RATE_LIMITED` error, which comes with
+/// 200), or a failure with `Retry-After`, HTTP 429, or a 403 with nothing
+/// left. A success with nothing left isn't one: GitHub keeps two GraphQL
+/// counters per token with their own resets, so the next call may still
+/// pass.
+fn limit(head: &str, reply: &Reply) -> Option<Limit> {
+    let counters = Counters::read(head);
+    let retry_after = head_value(head, "retry-after")
+        .and_then(|v| v.parse().ok())
+        .map(SignedDuration::from_secs);
+    let refused = reply.code != Some(0)
+        && (retry_after.is_some()
+            || counters.status == Some(429)
+            || (counters.status == Some(403) && counters.remaining == Some(0)));
+    let why = match ok(reply) {
+        Err(ForgeError::RateLimited(why)) => why,
+        _ if refused => body_said(reply).unwrap_or_else(|| first_line(&reply.stderr)),
+        _ => return None,
+    };
+    let reset = counters
+        .reset
+        .filter(|_| counters.remaining == Some(0))
+        .and_then(|at| Timestamp::from_second(at).ok());
+    Some(Limit {
+        why,
+        retry_after,
+        reset,
+    })
+}
+
+/// The rate limit's error, saying when gh runs again, in local time.
+fn limited(why: &str, until: Timestamp) -> ForgeError {
+    let at = until.to_zoned_datetime(jiff::tz::TimeZone::system());
+    ForgeError::RateLimited(format!("{why}; waiting until {}", at.strftime("%H:%M")))
 }
 
 /// `gh api -i`'s output: the status line and headers, then the body after
@@ -272,7 +389,7 @@ fn ok(reply: &Reply) -> Result<(), ForgeError> {
     if let Some(said) = said
         && (failed || body.as_ref().is_some_and(|b| b.get("errors").is_some()))
     {
-        if is_rate_limit(&said) {
+        if is_rate_limit(&said) || body.as_ref().is_some_and(limited_type) {
             return Err(ForgeError::RateLimited(said));
         }
         return Err(ForgeError::Failed(format!("GitHub said: {said}")));
@@ -304,6 +421,16 @@ fn github_said(body: &Value) -> Option<String> {
         return Some(errors.join("; "));
     }
     body.get("message")?.as_str().map(str::to_owned)
+}
+
+/// Whether a GraphQL error is GitHub's rate limit by its type, whatever
+/// its words.
+fn limited_type(body: &Value) -> bool {
+    body.get("errors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|e| e.get("type").and_then(Value::as_str) == Some("RATE_LIMITED"))
 }
 
 /// GitHub's own words in a reply's body, if it has any.
@@ -516,6 +643,174 @@ mod tests {
         assert_eq!(line["budget"], "graphql");
         assert_eq!(line["used"], 7);
         assert_eq!(line["status"], 200);
+    }
+
+    fn at(secs: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + secs).unwrap()
+    }
+
+    /// The words a held call says, with `until` in local time.
+    fn until(at: Timestamp) -> String {
+        let local = at.to_zoned_datetime(jiff::tz::TimeZone::system());
+        format!("waiting until {}", local.strftime("%H:%M"))
+    }
+
+    /// How many times gh was run.
+    fn runs(replay: &Replay) -> usize {
+        replay.args.lock().unwrap().len()
+    }
+
+    /// A REST refusal that names no wait: HTTP 429 with no hint.
+    fn too_many() -> Replay {
+        Replay::exit(
+            Some(1),
+            "HTTP/2.0 429 Too Many Requests\r\n\r\n",
+            "gh: HTTP 429\n",
+        )
+    }
+
+    #[test]
+    fn a_retry_after_holds_every_call_until_it_passes() {
+        crate::clock::set(at(0));
+        let replay = Arc::new(Replay::exit(
+            Some(1),
+            "HTTP/2.0 403 Forbidden\r\nRetry-After: 120\r\n\r\n\
+             {\"message\":\"You have exceeded a secondary rate limit.\"}",
+            "gh: You have exceeded a secondary rate limit. (HTTP 403)\n",
+        ));
+        let gh = Gh::with(Box::new(replay.clone()));
+        let refused = gh.rest("GET", "repos/o/r/pulls/7", None);
+        assert!(
+            matches!(&refused, Err(ForgeError::RateLimited(why))
+                if why.contains("secondary rate limit") && why.contains(&until(at(120)))),
+            "{refused:?}"
+        );
+        crate::clock::set(at(119));
+        let held = gh.graphql("q", json!({}));
+        assert!(
+            matches!(&held, Err(ForgeError::RateLimited(why)) if why.contains(&until(at(120)))),
+            "{held:?}"
+        );
+        assert_eq!(gh.text(&["pr", "ready", "7"]), held.map(|_| String::new()));
+        assert_eq!(runs(&replay), 1, "a held call runs no gh");
+        crate::clock::set(at(120));
+        let _ = gh.rest("GET", "repos/o/r/pulls/7", None);
+        assert_eq!(runs(&replay), 2, "gh runs once the wait is over");
+    }
+
+    #[test]
+    fn graphqls_rate_limit_holds_until_its_reset() {
+        crate::clock::set(at(0));
+        let reset = at(1800).as_second();
+        let replay = Arc::new(Replay::exit(
+            Some(1),
+            format!(
+                "HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: {reset}\r\n\
+                 X-Ratelimit-Resource: graphql\r\n\r\n\
+                 {{\"errors\":[{{\"type\":\"RATE_LIMITED\",\"message\":\"API rate limit already exceeded for user ID 1.\"}}]}}"
+            ),
+            "gh: API rate limit already exceeded for user ID 1.\n",
+        ));
+        let gh = Gh::with(Box::new(replay.clone()));
+        assert!(matches!(
+            gh.graphql("q", json!({})),
+            Err(ForgeError::RateLimited(why)) if why.contains(&until(at(1800)))
+        ));
+        crate::clock::set(at(1799));
+        assert!(gh.graphql("q", json!({})).is_err());
+        assert_eq!(runs(&replay), 1, "held until the reset");
+        crate::clock::set(at(1800));
+        let _ = gh.graphql("q", json!({}));
+        assert_eq!(runs(&replay), 2);
+    }
+
+    #[test]
+    fn an_unnamed_wait_is_a_minute_doubled_on_a_repeat() {
+        crate::clock::set(at(0));
+        let replay = Arc::new(too_many());
+        let gh = Gh::with(Box::new(replay.clone()));
+        assert!(matches!(
+            gh.rest("GET", "x", None),
+            Err(ForgeError::RateLimited(why)) if why.contains(&until(at(60)))
+        ));
+        crate::clock::set(at(59));
+        let _ = gh.rest("GET", "x", None);
+        assert_eq!(runs(&replay), 1);
+        crate::clock::set(at(60));
+        assert!(matches!(
+            gh.rest("GET", "x", None),
+            Err(ForgeError::RateLimited(why)) if why.contains(&until(at(180)))
+        ));
+        assert_eq!(runs(&replay), 2);
+        crate::clock::set(at(179));
+        let _ = gh.rest("GET", "x", None);
+        assert_eq!(runs(&replay), 2, "held 120 s the second time");
+    }
+
+    /// Answers each run with the next of its replies.
+    struct Turns {
+        replies: Mutex<std::collections::VecDeque<Replay>>,
+    }
+
+    impl Runner for Arc<Turns> {
+        fn run(&self, _: &[&str], _: &[u8]) -> std::io::Result<Reply> {
+            let next = self.replies.lock().unwrap().pop_front().expect("a reply");
+            Ok(Reply {
+                code: next.code,
+                stdout: next.stdout,
+                stderr: next.stderr,
+            })
+        }
+    }
+
+    #[test]
+    fn an_answer_after_the_hold_starts_the_doubling_over() {
+        crate::clock::set(at(0));
+        let ok = || Replay::ok("HTTP/2.0 200 OK\r\n\r\n{}");
+        let turns = Arc::new(Turns {
+            replies: Mutex::new([too_many(), too_many(), ok(), too_many()].into()),
+        });
+        let gh = Gh::with(Box::new(turns.clone()));
+        let _ = gh.rest("GET", "x", None);
+        crate::clock::set(at(60));
+        let _ = gh.rest("GET", "x", None);
+        crate::clock::set(at(180));
+        assert_eq!(gh.rest("GET", "x", None), Ok(json!({})));
+        assert!(matches!(
+            gh.rest("GET", "x", None),
+            Err(ForgeError::RateLimited(why)) if why.contains(&until(at(240)))
+        ));
+        assert!(turns.replies.lock().unwrap().is_empty());
+    }
+
+    /// GitHub keeps two GraphQL counters per token, each with its own
+    /// reset, so one at 0 doesn't mean the next call fails.
+    #[test]
+    fn a_success_with_nothing_left_holds_nothing() {
+        crate::clock::set(at(0));
+        let replay = Arc::new(Replay::ok(format!(
+            "HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: {}\r\n\r\n\
+             {{\"data\":{{\"viewer\":{{\"login\":\"me\"}}}}}}",
+            at(1800).as_second()
+        )));
+        let gh = Gh::with(Box::new(replay.clone()));
+        assert!(gh.graphql("q", json!({})).is_ok());
+        assert!(gh.graphql("q", json!({})).is_ok());
+        assert_eq!(runs(&replay), 2);
+    }
+
+    #[test]
+    fn a_held_call_writes_no_record_line() {
+        crate::clock::set(at(0));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.jsonl");
+        let gh = Gh::recording(Box::new(Arc::new(too_many())), path.clone());
+        let _ = gh.rest("GET", "x", None);
+        let _ = gh.rest("GET", "x", None);
+        let lines = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(lines.lines().count(), 1, "{lines}");
+        let line: Value = serde_json::from_str(lines.trim()).unwrap();
+        assert_eq!(line["status"], 429);
     }
 
     #[test]

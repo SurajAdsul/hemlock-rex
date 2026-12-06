@@ -178,10 +178,12 @@ mod tests {
                 .unwrap()
                 .push((args.iter().map(|a| a.to_string()).collect(), body.clone()));
             let stdout = match args {
-                ["api", _, "-H", "Accept: application/vnd.github.diff"] => {
+                ["api", "-i", _, "-H", "Accept: application/vnd.github.diff"] => {
                     "diff --git a/x b/x\n".to_owned()
                 }
-                ["api", "graphql", ..] => json!({ "data": (self.graphql)(&body) }).to_string(),
+                ["api", "-i", "graphql", ..] => {
+                    json!({ "data": (self.graphql)(&body) }).to_string()
+                }
                 _ => self.rest.to_string(),
             };
             Ok(Reply {
@@ -228,12 +230,13 @@ mod tests {
             calls[0].0,
             [
                 "api",
+                "-i",
                 "repos/o/r/pulls/7",
                 "-H",
                 "Accept: application/vnd.github.diff"
             ]
         );
-        assert_eq!(calls[1].0, ["api", "graphql", "--input", "-"]);
+        assert_eq!(calls[1].0, ["api", "-i", "graphql", "--input", "-"]);
         assert_eq!(calls.len(), 2);
     }
 
@@ -355,7 +358,7 @@ mod tests {
             let calls = fake.calls.lock().unwrap();
             assert_eq!(
                 calls[0].0,
-                ["api", "-X", "POST", path, "--input", "-"],
+                ["api", "-i", "-X", "POST", path, "--input", "-"],
                 "{anchor:?}"
             );
             assert_eq!(calls[0].1, sent, "{anchor:?}");
