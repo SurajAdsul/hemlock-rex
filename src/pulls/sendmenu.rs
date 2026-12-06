@@ -195,6 +195,11 @@ impl Screen for SendMenu {
     fn keys(&self) -> Line<'static> {
         Line::from(" ↑↓ pick · enter or 1-9 choose · esc back").fg(Color::DarkGray)
     }
+
+    /// Opened from the PR list or page, so it keeps their column.
+    fn page(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
