@@ -1953,3 +1953,56 @@ fn a_log_the_rate_limit_refused_is_asked_for_again_after_the_pause() {
     later(120);
     assert_eq!(fetches(&d.wake()), [log]);
 }
+
+/// The head moved: the checks are the new commit's, without the open job,
+/// which still runs; it's watched until it finishes.
+#[test]
+fn an_open_job_gone_from_the_checks_is_watched_until_it_finishes() {
+    clock(now());
+    let mut d = pr();
+    checks_came(&mut d, running_checks());
+    press(&mut d, "4\r");
+    let job = govulncheck(&d);
+    steps_came(&mut d, job, running(3));
+    let (_, _, mut moved, _) = crate::forge::github::sample().unwrap();
+    moved[0].jobs.remove(0);
+    let effects = checks_came(&mut d, moved.clone());
+    later(wakes_in(&effects).unwrap().as_secs() as i64);
+    assert_eq!(
+        fetches(&d.wake()),
+        [
+            Job::Checks(item(15111)),
+            steps_job(job, Some("W/\"145313631391\""))
+        ]
+    );
+    checks_came(&mut d, moved);
+    let effects = steps_came(&mut d, job, govulncheck_run());
+    assert_eq!(
+        fetches(&effects),
+        [Job::Log {
+            item: item(15111),
+            job
+        }],
+        "it finished"
+    );
+    for _ in 0..3 {
+        later(120);
+        assert!(fetches(&d.wake()).is_empty(), "nothing is left to watch");
+    }
+}
+
+/// The last check finishing doesn't bring the next wake sooner: there's
+/// nothing left to ask for.
+#[test]
+fn the_last_check_finishing_doesnt_wake_the_tab_sooner() {
+    clock(now());
+    let mut d = pr();
+    checks_came(&mut d, running_checks());
+    let first = wakes_in(&press(&mut d, "4"));
+    let mut same = |d: &mut Detail| checks_came(d, running_checks());
+    assert_eq!(poll_waits(&mut d, first, 3, &mut same), [20, 40, 80]);
+    later(5);
+    let (_, _, done, _) = crate::forge::github::sample().unwrap();
+    let effects = checks_came(&mut d, done);
+    assert_eq!(wakes_in(&effects), Some(Duration::from_secs(75)));
+}
