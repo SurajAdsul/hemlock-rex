@@ -5,6 +5,7 @@ use crate::forge::ForgeError;
 use crate::forge::record::{self, Counters, Record};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
@@ -27,23 +28,51 @@ pub struct Gh {
     gate: Mutex<Gate>,
 }
 
-/// GitHub's rate limit as this process last heard it. The person's token
-/// is shared with every other tool, and GitHub may ban an integration that
-/// keeps asking while limited, so once a reply says stop, no gh runs until
-/// the time it named.
+/// GitHub's rate limits as this process last heard them. The person's
+/// token is shared with every other tool, and GitHub may ban an
+/// integration that keeps asking while limited, so once a reply says
+/// stop, no gh run it covers runs until the time it named.
 #[derive(Default)]
 struct Gate {
-    /// No gh runs before this time; GitHub's words for why.
-    held: Option<(Timestamp, String)>,
+    /// No gh run a hold covers runs before its time; GitHub's words for
+    /// why.
+    held: HashMap<Hold, (Timestamp, String)>,
     /// Limited replies in a row, for the doubling of a wait GitHub didn't
     /// name.
     streak: u32,
 }
 
+/// What a limited reply stops.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Hold {
+    /// Every run: a secondary limit, or one that names no budget.
+    All,
+    /// The runs one of GitHub's budgets pays for (`x-ratelimit-resource`:
+    /// `core`, `graphql`), which a primary limit says is spent. GitHub
+    /// keeps them apart, so the others still run.
+    Budget(String),
+}
+
 /// The wait after a limited reply that names none, doubled for each
-/// limited reply in a row, up to [`LONGEST_HOLD`].
+/// limited reply in a row, up to [`LONGEST_HOLD`], which is also the
+/// longest `Retry-After` heeded: GitHub's secondary limits ask for
+/// seconds or minutes.
 const FIRST_HOLD: SignedDuration = SignedDuration::from_secs(60);
 const LONGEST_HOLD: SignedDuration = SignedDuration::from_mins(15);
+/// A primary limit's window. A reset further off than this from now is a
+/// clock out of step with GitHub's.
+const BUDGET_WINDOW: SignedDuration = SignedDuration::from_hours(1);
+
+/// The budget a gh run pays from, as GitHub names it in
+/// `x-ratelimit-resource`. gh's own subcommands (`gh pr ready`) ask
+/// GraphQL.
+fn budget(args: &[&str]) -> &'static str {
+    match args.first() {
+        Some(&"api") if args.contains(&"graphql") => "graphql",
+        Some(&"api") => "core",
+        _ => "graphql",
+    }
+}
 
 impl Gh {
     pub fn new() -> Gh {
@@ -160,7 +189,8 @@ impl Gh {
     /// [`ForgeError::RateLimited`].
     fn run(&self, args: &[&str], stdin: &[u8]) -> Result<(String, Reply), ForgeError> {
         let started = crate::clock::now();
-        self.held(started)?;
+        let budget = budget(args);
+        self.held(started, Some(budget))?;
         let mut asked = args.to_vec();
         let with_head = args.first() == Some(&"api");
         if with_head && !args.contains(&"-i") {
@@ -184,10 +214,10 @@ impl Gh {
                 timer.elapsed().as_millis(),
             );
         }
-        match limit(&head, &reply) {
+        match limit(&head, &reply, crate::clock::now()) {
             Some(limit) => Err(self.hold(started, limit)),
             None => {
-                self.answered(started);
+                self.answered(started, budget);
                 Ok((head, reply))
             }
         }
@@ -199,53 +229,55 @@ impl Gh {
         self.gate.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `Err` while the gate holds at `now`, saying until when.
-    fn held(&self, now: Timestamp) -> Result<(), ForgeError> {
-        match &self.gate().held {
-            Some((until, why)) if *until > now => Err(limited(why, *until)),
-            _ => Ok(()),
+    /// `Err` while a hold covers a run on `budget` at `now`, saying until
+    /// when: one for every run, or one for `budget`. A run on no budget
+    /// is held only by the first.
+    fn held(&self, now: Timestamp, budget: Option<&str>) -> Result<(), ForgeError> {
+        let gate = self.gate();
+        let holds = [Some(Hold::All), budget.map(|b| Hold::Budget(b.to_owned()))];
+        let until = holds
+            .iter()
+            .flatten()
+            .filter_map(|hold| gate.held.get(hold))
+            .filter(|(until, _)| *until > now)
+            .max_by_key(|(until, _)| *until);
+        match until {
+            Some((until, why)) => Err(limited(why, *until)),
+            None => Ok(()),
         }
     }
 
-    /// Closes the gate for a limited reply to a run that started at
-    /// `started`: until `Retry-After` from now, else GitHub's reset when
-    /// none is left, else a minute doubled for each limited reply in a
-    /// row. A run that started inside an earlier hold was on its way
-    /// before it, so it doesn't count toward the doubling.
+    /// Holds what a limited reply to a run that started at `started`
+    /// stops: until the time it named, else a minute doubled for each
+    /// limited reply in a row. A run that started inside an earlier hold
+    /// of the same kind was on its way before it, so it doesn't count
+    /// toward the doubling, and no hold is made shorter.
     fn hold(&self, started: Timestamp, limit: Limit) -> ForgeError {
         let now = crate::clock::now();
         let mut gate = self.gate();
-        if gate
-            .held
-            .as_ref()
-            .is_none_or(|(until, _)| started >= *until)
-        {
+        let was = gate.held.get(&limit.hold).map(|(until, _)| *until);
+        if was.is_none_or(|until| started >= until) {
             gate.streak += 1;
         }
         let doubled = FIRST_HOLD * 2_i32.saturating_pow(gate.streak.max(1) - 1);
-        let until = match (limit.retry_after, limit.reset) {
-            (Some(wait), _) => now + wait,
-            (None, Some(reset)) if reset > now => reset,
-            _ => now + doubled.min(LONGEST_HOLD),
-        };
-        let until = gate
-            .held
-            .as_ref()
-            .map_or(until, |(held, _)| until.max(*held));
-        gate.held = Some((until, limit.why.clone()));
+        let until = limit
+            .until
+            .unwrap_or_else(|| now + doubled.min(LONGEST_HOLD));
+        let until = was.map_or(until, |held| until.max(held));
+        gate.held.insert(limit.hold, (until, limit.why.clone()));
         limited(&limit.why, until)
     }
 
-    /// A reply the rate limit didn't refuse. One to a run started after the
-    /// last hold ended says the limit is over, so the next unnamed wait is
-    /// a minute again.
-    fn answered(&self, started: Timestamp) {
+    /// A reply the rate limit didn't refuse. One to a run started after
+    /// every hold on it ended says the limit is over, so the next unnamed
+    /// wait is a minute again.
+    fn answered(&self, started: Timestamp, budget: &str) {
         let mut gate = self.gate();
-        if gate
-            .held
-            .as_ref()
-            .is_none_or(|(until, _)| started >= *until)
-        {
+        let over = [Hold::All, Hold::Budget(budget.to_owned())]
+            .iter()
+            .filter_map(|hold| gate.held.get(hold))
+            .all(|(until, _)| started >= *until);
+        if over {
             gate.streak = 0;
         }
     }
@@ -260,7 +292,7 @@ impl Gh {
     /// Whether `gh` is installed and has a logged-in account. Asks GitHub,
     /// so a revoked token counts as logged out.
     pub fn auth_status(&self) -> Result<(), ForgeError> {
-        self.held(crate::clock::now())?;
+        self.held(crate::clock::now(), None)?;
         let reply = self
             .runner
             .run(&["auth", "status"], b"")
@@ -280,23 +312,26 @@ pub enum Tagged {
     Unchanged,
 }
 
-/// What a rate limit's reply says: GitHub's words, and the wait its head
-/// names.
+/// What a rate limit's reply says: GitHub's words, what it stops, and
+/// until when, if its head names a time.
 struct Limit {
     why: String,
-    /// `Retry-After`, which a secondary limit sends.
-    retry_after: Option<SignedDuration>,
-    /// `x-ratelimit-reset`, when `x-ratelimit-remaining` is 0.
-    reset: Option<Timestamp>,
+    hold: Hold,
+    until: Option<Timestamp>,
 }
 
-/// The rate limit `reply` reports, if any: GitHub's words for one (in a
-/// REST 403 or 429, or a GraphQL `RATE_LIMITED` error, which comes with
-/// 200), or a failure with `Retry-After`, HTTP 429, or a 403 with nothing
-/// left. A success with nothing left isn't one: GitHub keeps two GraphQL
-/// counters per token with their own resets, so the next call may still
-/// pass.
-fn limit(head: &str, reply: &Reply) -> Option<Limit> {
+/// The rate limit `reply` reports at `now`, if any: GitHub's words for one
+/// (in a REST 403 or 429, or a GraphQL `RATE_LIMITED` error, which comes
+/// with 200), or a failure with `Retry-After`, HTTP 429, or a 403 with
+/// nothing left. A success with nothing left isn't one: GitHub keeps two
+/// GraphQL counters per token with their own resets, so the next call may
+/// still pass.
+///
+/// A primary limit, nothing left on the budget the head names, holds that
+/// budget until its reset, an hour at most. Anything else (`Retry-After`,
+/// 429, GitHub's words for a secondary limit, a budget unnamed) holds
+/// every run, for `Retry-After` up to [`LONGEST_HOLD`] or an unnamed wait.
+fn limit(head: &str, reply: &Reply, now: Timestamp) -> Option<Limit> {
     let counters = Counters::read(head);
     let retry_after = head_value(head, "retry-after")
         .and_then(|v| v.parse().ok())
@@ -310,15 +345,20 @@ fn limit(head: &str, reply: &Reply) -> Option<Limit> {
         _ if refused => body_said(reply).unwrap_or_else(|| first_line(&reply.stderr)),
         _ => return None,
     };
-    let reset = counters
-        .reset
-        .filter(|_| counters.remaining == Some(0))
-        .and_then(|at| Timestamp::from_second(at).ok());
-    Some(Limit {
-        why,
-        retry_after,
-        reset,
-    })
+    let secondary = retry_after.is_some() || counters.status == Some(429) || is_secondary(&why);
+    let (hold, until) = match (retry_after, counters.budget) {
+        (Some(wait), _) => (Hold::All, Some(now + wait.min(LONGEST_HOLD))),
+        (None, Some(budget)) if !secondary && counters.remaining == Some(0) => {
+            let reset = counters
+                .reset
+                .and_then(|at| Timestamp::from_second(at).ok())
+                .filter(|reset| *reset > now)
+                .map(|reset| reset.min(now + BUDGET_WINDOW));
+            (Hold::Budget(budget), reset)
+        }
+        _ => (Hold::All, None),
+    };
+    Some(Limit { why, hold, until })
 }
 
 /// The rate limit's error, saying when gh runs again, in local time.
@@ -450,6 +490,13 @@ fn body_said(reply: &Reply) -> Option<String> {
 fn is_rate_limit(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     text.contains("rate limit") || text.contains("abuse detection")
+}
+
+/// GitHub's words for a secondary limit, which stops the token's every
+/// call, whatever budget it pays from.
+fn is_secondary(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("secondary rate limit") || text.contains("abuse detection")
 }
 
 fn is_network(stderr: &str) -> bool {
@@ -805,6 +852,111 @@ mod tests {
                 stderr: next.stderr,
             })
         }
+    }
+
+    /// A primary limit's refusal: nothing left on `budget`, which resets
+    /// at `reset`.
+    fn spent(budget: &str, reset: Timestamp) -> Replay {
+        let head = format!(
+            "X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: {}\r\nX-Ratelimit-Resource: {budget}\r\n\r\n",
+            reset.as_second()
+        );
+        let said = "API rate limit exceeded for user ID 1.";
+        match budget {
+            "graphql" => Replay::exit(
+                Some(1),
+                format!(
+                    "HTTP/2.0 200 OK\n{head}{{\"errors\":[{{\"type\":\"RATE_LIMITED\",\"message\":\"{said}\"}}]}}"
+                ),
+                &format!("gh: {said}\n"),
+            ),
+            _ => Replay::exit(
+                Some(1),
+                format!("HTTP/2.0 403 Forbidden\n{head}{{\"message\":\"{said}\"}}"),
+                &format!("gh: {said} (HTTP 403)\n"),
+            ),
+        }
+    }
+
+    fn turns(replies: impl IntoIterator<Item = Replay>) -> Arc<Turns> {
+        Arc::new(Turns {
+            replies: Mutex::new(replies.into_iter().collect()),
+        })
+    }
+
+    fn graphql_ok() -> Replay {
+        Replay::ok("HTTP/2.0 200 OK\nX-Ratelimit-Resource: graphql\r\n\r\n{\"data\":{\"a\":1}}")
+    }
+
+    fn rest_ok() -> Replay {
+        Replay::ok("HTTP/2.0 200 OK\nX-Ratelimit-Resource: core\r\n\r\n{}")
+    }
+
+    /// GitHub's REST and GraphQL limits are apart, so spending one leaves
+    /// the other, writes included, to run.
+    #[test]
+    fn a_spent_budget_holds_only_the_calls_it_pays_for() {
+        crate::clock::set(at(0));
+        let replies = turns([spent("core", at(1800)), graphql_ok(), graphql_ok()]);
+        let gh = Gh::with(Box::new(replies.clone()));
+        assert!(matches!(
+            gh.rest("GET", "repos/o/r/pulls/7", None),
+            Err(ForgeError::RateLimited(_))
+        ));
+        crate::clock::set(at(60));
+        assert!(gh.rest("PUT", "repos/o/r/pulls/7/merge", None).is_err());
+        assert_eq!(gh.graphql("q", json!({})), Ok(json!({"a": 1})));
+        assert_eq!(
+            gh.graphql("mutation Reply { x }", json!({})),
+            Ok(json!({"a": 1}))
+        );
+        assert!(replies.replies.lock().unwrap().is_empty());
+
+        let replies = turns([spent("graphql", at(1800)), rest_ok(), rest_ok()]);
+        let gh = Gh::with(Box::new(replies.clone()));
+        assert!(gh.graphql("q", json!({})).is_err());
+        assert!(matches!(
+            gh.graphql("q", json!({})),
+            Err(ForgeError::RateLimited(why)) if why.contains(&until(at(1800)))
+        ));
+        assert_eq!(
+            gh.rest("GET", "repos/o/r/actions/jobs/1", None),
+            Ok(json!({}))
+        );
+        assert_eq!(
+            gh.rest("POST", "repos/o/r/issues/7/comments", None),
+            Ok(json!({}))
+        );
+        assert!(replies.replies.lock().unwrap().is_empty());
+    }
+
+    /// A clock behind GitHub's, or a long `Retry-After`, can't hold
+    /// HemLock longer than GitHub's own window: an hour for a spent
+    /// budget, 15 min for a secondary limit.
+    #[test]
+    fn no_hold_outlasts_githubs_window() {
+        crate::clock::set(at(0));
+        let gh = gh(spent("graphql", at(3 * 3600)));
+        assert!(matches!(
+            gh.graphql("q", json!({})),
+            Err(ForgeError::RateLimited(why)) if why.contains(&until(at(3600)))
+        ));
+        let gh = gh_with_retry_after(7200);
+        assert!(matches!(
+            gh.rest("GET", "x", None),
+            Err(ForgeError::RateLimited(why)) if why.contains(&until(at(900)))
+        ));
+    }
+
+    fn gh_with_retry_after(secs: u64) -> Gh {
+        gh(Replay::exit(
+            Some(1),
+            format!(
+                "HTTP/2.0 403 Forbidden\nRetry-After: {secs}\r\n\r\n\
+                 {{\"message\":\"You have exceeded a secondary rate limit.\"}}"
+            ),
+            "gh: You have exceeded a secondary rate limit. (HTTP 403)\n",
+        ))
     }
 
     #[test]
