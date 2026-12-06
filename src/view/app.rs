@@ -548,11 +548,12 @@ const READ_AHEAD_GIVE_UP: Duration = Duration::from_secs(15);
 
 /// A copy younger than this, in memory or on disk from another HemLock on
 /// the same home, isn't read ahead again. Opening a page refreshes it
-/// anyway, so this only bounds how old the instant paint may be; within
-/// half a minute it nearly always matches what the refresh brings, and
-/// moving up and down the list asks gh for a row at most twice a minute
-/// (two GraphQL calls each) instead of on every rest.
-const READ_AHEAD_FRESH: jiff::SignedDuration = jiff::SignedDuration::from_secs(30);
+/// anyway, so this only bounds how old the instant paint may be. Measured
+/// 2026-12-06, a copy differed from a fresh read in 0 of 11 tries after
+/// 2 min, 1 of 12 after 5 min and 4 of 12 after 30 min, so moving up and
+/// down the list asks gh for a row (two GraphQL points) at most every
+/// 5 min instead of on every rest.
+const READ_AHEAD_FRESH: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
 
 struct Message {
     text: String,

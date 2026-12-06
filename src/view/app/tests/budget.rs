@@ -352,7 +352,7 @@ fn read_since(fake: &Fake, from: usize) -> Vec<u64> {
 
 /// Each of `moves` (`None` for the row the list opened on), then `rest`,
 /// noting when each PR's page was read, and failing when one is read
-/// again within 30 s.
+/// again within `READ_AHEAD_FRESH`, 5 min.
 fn scroll(
     list: &mut Pane,
     fake: &Fake,
@@ -370,7 +370,7 @@ fn scroll(
         for number in read_since(fake, from) {
             if let Some(last) = reads.get(&number) {
                 assert!(
-                    at.duration_since(*last) >= secs(30),
+                    at.duration_since(*last) >= READ_AHEAD_FRESH,
                     "#{number}'s copy from {last} was read again at {at}"
                 );
             }
@@ -409,12 +409,12 @@ fn scrolling_down_30_rows() {
 }
 
 /// As [`scrolling_down_30_rows`], then straight back up the rows 1 s on
-/// each, so the way back is within 30 s of the way down: a copy read in
-/// the last 30 s isn't read again. The way back costs 46 points and no
-/// REST: the 6 rows read in the last 30 s cost nothing, the other 23 their
-/// page, 2 each (69 at 3 a page), and no patch is fetched twice.
+/// each, so the way back is within 5 min of the way down: a copy read in
+/// the last 5 min isn't read again. The way back costs nothing. It cost
+/// 46 points while a copy was fresh for 30 s: the 6 rows read in the last
+/// 30 s cost nothing, the other 23 their page, 2 each (69 at 3 a page).
 #[test]
-fn scrolling_back_up_within_30_s() {
+fn scrolling_back_up_within_5_min() {
     let home = tempfile::tempdir().unwrap();
     crate::clock::set(t0());
     let fake = Arc::new(cli(finished()));
@@ -425,7 +425,7 @@ fn scrolling_back_up_within_30_s() {
     let down = meter.spent();
     let up = std::iter::repeat_n(Some(KeyCode::Up), PRS as usize - 1);
     scroll(&mut list, &fake, &meter, up, secs(1), &mut reads);
-    within(&meter.spent().since(&down), 46, 0);
+    within(&meter.spent().since(&down), 0, 0);
 }
 
 /// From the loaded list, 5 PRs one after another: each read ahead by the
@@ -527,7 +527,7 @@ fn a_pending_status_watched_for_30_min() {
 /// job moving to its next step each minute. The
 /// lists 9 (the first's quick 1, each full 3 and issues 1), the first
 /// pane's read-ahead of the 10 pages 20 (the second finds the first's
-/// copies on disk under 30 s old and reads none; it read all 10 again, 129
+/// copies on disk under 5 min old and reads none; it read all 10 again, 129
 /// points in all at 3 a page, when only the copy in memory counted), each
 /// pane's open of the page 4, the opened PR's patch once 2 and 1 REST
 /// (the second pane finds it kept), 34 polls of the checks, 17 a pane,
