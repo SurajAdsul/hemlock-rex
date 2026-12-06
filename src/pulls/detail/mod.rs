@@ -679,11 +679,9 @@ impl Detail {
                 .flatten()
                 .flat_map(|g| &g.jobs)
                 .find(|j| j.id == Some(id))
+            && let Some(id) = view.update(job.clone())
         {
-            view.update(job.clone());
-            if let Some(id) = view.wants_log() {
-                effects.push(self.fetch_log(id));
-            }
+            effects.push(self.fetch_log(id));
         }
         if self.checks_running() {
             effects.push(Effect::WakeIn(POLL));

@@ -194,10 +194,11 @@ impl JobView {
     /// The job as the latest checks have it. A running step that moved on
     /// opens the next, and the cursor follows it if it was on the last;
     /// once the job finishes its failed steps open and its log is fetched.
-    /// Folds the person opened stay open.
-    pub fn update(&mut self, job: CheckJob) {
+    /// Folds the person opened stay open. The job's id when its log is to
+    /// be fetched now, once, as it finishes.
+    pub fn update(&mut self, job: CheckJob) -> Option<u64> {
         if job == self.job {
-            return;
+            return None;
         }
         let was_running = running_step(&self.job.steps);
         let wait = matches!(self.log, LogState::Waiting);
@@ -206,7 +207,7 @@ impl JobView {
         if wait && finished(self.job.outcome) {
             self.log = LogState::Loading;
             self.open_failed_or_running();
-            return;
+            return self.wants_log();
         }
         if let Some(now) = running_step(&self.job.steps)
             && Some(now) != was_running
@@ -217,6 +218,7 @@ impl JobView {
                 self.follow.set(Follow::Pick);
             }
         }
+        None
     }
 
     /// The log arrived: each failed step that's open opens the group with

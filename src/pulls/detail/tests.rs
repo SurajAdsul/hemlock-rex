@@ -1273,3 +1273,27 @@ fn a_step_scrolled_to_the_top_shows_its_own_row_there() {
         "inside a step, its row stays on top:\n{shown}"
     );
 }
+
+#[test]
+fn a_poll_while_the_log_downloads_doesnt_ask_for_it_again() {
+    let mut d = pr();
+    checks_came(&mut d, running(3));
+    press(&mut d, "4\r");
+    let job = govulncheck(&d);
+    let (_, _, mut done, _) = crate::forge::github::sample().unwrap();
+    let lint = &mut done[0].jobs[1];
+    lint.outcome = Outcome::Running;
+    lint.finished = None;
+    let log = Job::Log {
+        item: item(15111),
+        job,
+    };
+    let effects = checks_came(&mut d, done.clone());
+    assert_eq!(fetches(&effects), std::slice::from_ref(&log), "it finished");
+    let effects = checks_came(&mut d, done);
+    assert!(fetches(&effects).is_empty(), "the log is on its way");
+    assert!(
+        effects.iter().any(|e| matches!(e, Effect::WakeIn(_))),
+        "lint still runs"
+    );
+}
