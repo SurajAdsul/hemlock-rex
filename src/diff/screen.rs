@@ -1521,14 +1521,14 @@ impl DiffScreen {
                 self.cursor = first;
             }
         } else {
-            effects.push(Effect::Say(match self.review.get(id).map(|c| &c.target) {
-                Some(Target::Line { file, start, end }) => format!(
-                    "Saved a comment on {}: m lists them",
-                    super::comments::place(file, *start, *end)
-                ),
-                Some(target) => overview::note_word(target, "saved"),
-                None => String::new(),
-            }));
+            if let Some(target) = self.review.get(id).map(|c| &c.target) {
+                effects.push(Effect::Say(match target {
+                    Target::Line { .. } => {
+                        format!("Saved a comment on {}: m lists them", target.place())
+                    }
+                    _ => overview::note_word(target, "saved"),
+                }));
+            }
         }
         effects
     }

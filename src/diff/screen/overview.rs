@@ -4,6 +4,7 @@
 //! `overview_key` (diffview.rs).
 
 use super::*;
+use crate::view::line::truncate;
 
 impl DiffScreen {
     /// Opens the overview on the file under the cursor (row 0 is the
@@ -27,24 +28,19 @@ impl DiffScreen {
     }
 
     /// The draft note on `target`, a file or the whole change.
-    pub(super) fn draft_note(&self, target: &Target) -> Option<CommentId> {
+    fn draft_note(&self, target: &Target) -> Option<&super::super::comments::Comment> {
         self.review
             .comments
             .iter()
             .find(|c| c.target == *target && c.state == State::Draft)
-            .map(|c| c.id)
     }
 
     /// The box for the note on `target`: its draft note to edit, or a new
     /// one. Enter on an empty edit deletes it.
     pub(super) fn note_box(&mut self, target: Target) -> Vec<Effect> {
         match self.draft_note(&target) {
-            Some(id) => {
-                let text = self
-                    .review
-                    .get(id)
-                    .map(|c| c.body.clone())
-                    .unwrap_or_default();
+            Some(note) => {
+                let (id, text) = (note.id, note.body.clone());
                 self.input(Purpose::Edit(id), text)
             }
             None => self.input(Purpose::Comment(target), String::new()),
@@ -59,7 +55,7 @@ impl DiffScreen {
 
     /// Deletes the draft note on `target`, saying so.
     fn delete_note(&mut self, target: &Target) -> Vec<Effect> {
-        let Some(id) = self.draft_note(target) else {
+        let Some(id) = self.draft_note(target).map(|note| note.id) else {
             return Vec::new();
         };
         self.review.delete(id);
@@ -158,7 +154,7 @@ impl DiffScreen {
         let mut lines = vec![
             Line::from(vec![
                 Span::styled(
-                    clip(&title, width.saturating_sub(cells(&stats))),
+                    truncate(&title, width.saturating_sub(cells(&stats))),
                     Style::new().bold(),
                 ),
                 Span::raw(" ".repeat(pad)),
@@ -166,9 +162,7 @@ impl DiffScreen {
             ]),
             Line::default(),
         ];
-        let global = self
-            .draft_note(&Target::Change)
-            .and_then(|id| self.review.get(id));
+        let global = self.draft_note(&Target::Change);
         let (text, colour) = match global {
             Some(note) => (
                 format!(
@@ -184,7 +178,7 @@ impl DiffScreen {
             None => ("   Whole change".to_owned(), Color::DarkGray),
         };
         lines.push(Line::from(Span::styled(
-            format!("{:<width$}", clip(&text, width)),
+            format!("{:<width$}", truncate(&text, width)),
             pick(0).fg(colour),
         )));
         lines.push(Line::default());
@@ -236,7 +230,7 @@ impl DiffScreen {
                 ),
                 Span::styled(format!("{status} "), style.fg(colour)),
                 Span::styled(
-                    format!("{:<path_width$}", clip(file.path(), path_width)),
+                    format!("{:<path_width$}", truncate(file.path(), path_width)),
                     if viewed {
                         style.fg(Color::DarkGray)
                     } else {
@@ -266,23 +260,4 @@ pub(super) fn note_word(target: &Target, done: &str) -> String {
 
 fn cells(text: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(text)
-}
-
-/// `text` cut to `width` columns, with `…` when it's cut.
-fn clip(text: &str, width: usize) -> String {
-    if cells(text) <= width {
-        return text.to_owned();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-        if used + w + 1 > width {
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    out.push('…');
-    out
 }
