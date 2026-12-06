@@ -14,6 +14,7 @@ use super::patch::Diff;
 use ratatui::style::Color;
 use std::cell::OnceCell;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
@@ -296,12 +297,14 @@ struct Compiled {
     structure: Option<Query>,
 }
 
-fn compiled(index: usize) -> Option<&'static Compiled> {
+fn slot(index: usize) -> Option<&'static OnceLock<Option<Compiled>>> {
     static ALL: OnceLock<Vec<OnceLock<Option<Compiled>>>> = OnceLock::new();
     let all = ALL.get_or_init(|| SPECS.iter().map(|_| OnceLock::new()).collect());
-    all.get(index)?
-        .get_or_init(|| compile(&SPECS[index]))
-        .as_ref()
+    all.get(index)
+}
+
+fn compiled(index: usize) -> Option<&'static Compiled> {
+    slot(index)?.get_or_init(|| compile(&SPECS[index])).as_ref()
 }
 
 fn compile(spec: &Spec) -> Option<Compiled> {
@@ -355,12 +358,64 @@ fn language_of(path: &str) -> Option<usize> {
         .position(|spec| spec.files.iter().any(|f| *f == name || Some(*f) == ext))
 }
 
-fn by_name(name: &str) -> Option<&'static HighlightConfiguration> {
+/// The language a name or extension stands for, such as `rust` or `rs`.
+fn named(name: &str) -> Option<usize> {
     let name = name.to_ascii_lowercase();
-    let index = SPECS
+    SPECS
         .iter()
-        .position(|s| s.name == name || s.files.contains(&name.as_str()))?;
-    Some(&compiled(index)?.highlight)
+        .position(|s| s.name == name || s.files.contains(&name.as_str()))
+}
+
+fn by_name(name: &str) -> Option<&'static HighlightConfiguration> {
+    Some(&compiled(named(name)?)?.highlight)
+}
+
+/// A snippet's colours, as [`snippet`] finds them.
+pub enum Snippet<T = Vec<Vec<Span>>> {
+    /// The coloured runs of each line.
+    Coloured(T),
+    /// A language not compiled in, or too much code.
+    Plain,
+    /// The language's queries are compiling on a thread; ask again soon.
+    Compiling,
+}
+
+/// The colours of a snippet in `language`, a name or extension such as a
+/// Markdown fence gives (`rust`, `ts`, `sh`). A language's queries take
+/// up to ~50 ms to compile the first time, so that happens on a thread
+/// rather than in a draw.
+pub fn snippet(language: &str, lines: &[String]) -> Snippet {
+    const _: () = assert!(SPECS.len() <= 64, "STARTED has a bit per language");
+    static STARTED: AtomicU64 = AtomicU64::new(0);
+    let Some(index) = named(language) else {
+        return Snippet::Plain;
+    };
+    let Some(slot) = slot(index) else {
+        return Snippet::Plain;
+    };
+    let compiled = match slot.get() {
+        Some(compiled) => compiled.as_ref(),
+        None => {
+            if STARTED.fetch_or(1 << index, Ordering::Relaxed) & (1 << index) == 0 {
+                std::thread::spawn(move || compiled(index));
+            }
+            return Snippet::Compiling;
+        }
+    };
+    let Some(compiled) = compiled else {
+        return Snippet::Plain;
+    };
+    let source = lines.join("\n");
+    if source.len() > MAX_PARSE_BYTES {
+        return Snippet::Plain;
+    }
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    for line in lines {
+        starts.push(at);
+        at += line.len() + 1;
+    }
+    Snippet::Coloured(highlight(compiled, &source, &starts))
 }
 
 /// A coloured run of a line, in bytes from the line's start.
