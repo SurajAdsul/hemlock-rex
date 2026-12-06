@@ -3,7 +3,7 @@
 
 use super::gh::Gh;
 use super::item_vars;
-use crate::forge::{Anchor, DiffSide, ForgeError, ItemRef, PrPatch, RepoId};
+use crate::forge::{Anchor, Blob, DiffSide, ForgeError, ItemRef, PrHead, PrPatch, RepoId};
 use serde_json::{Value, json};
 
 /// Blobs per GraphQL call. Two whole files from cli/cli cost 1 point in
@@ -12,30 +12,38 @@ const BLOBS_PER_CALL: usize = 50;
 
 const HEAD: &str = "
 query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid headRefName } }
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid headRefName baseRefName } }
 }";
 
 /// `gh pr diff` and the head commit, asked at once. A push landing between
 /// the two answers would pair a patch with the next head; GitHub then
-/// refuses a comment on a line that moved, and a reload pairs them again.
+/// refuses a comment on a line that moved, and a reload (r, which skips
+/// the patch cache) pairs them again.
 pub fn patch(gh: &Gh, pr: &ItemRef) -> Result<PrPatch, ForgeError> {
     let (repo, number) = (pr.repo.to_string(), pr.number.to_string());
     let (diff, head) = std::thread::scope(|s| {
         let diff = s.spawn(|| gh.text(&["pr", "diff", &number, "-R", &repo, "--color", "never"]));
-        let head = gh.graphql(HEAD, item_vars(pr));
+        let head = head(gh, pr);
         (diff.join().expect("gh pr diff doesn't panic"), head)
     });
-    let head = head?;
+    Ok(PrPatch {
+        head: head?,
+        diff: diff?,
+    })
+}
+
+pub fn head(gh: &Gh, pr: &ItemRef) -> Result<PrHead, ForgeError> {
+    let data = gh.graphql(HEAD, item_vars(pr))?;
     let field = |name: &str| {
-        head["repository"]["pullRequest"][name]
+        data["repository"]["pullRequest"][name]
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| ForgeError::Failed(format!("GitHub has no pull request {pr}")))
     };
-    Ok(PrPatch {
-        head: field("headRefOid")?,
+    Ok(PrHead {
+        oid: field("headRefOid")?,
         branch: field("headRefName")?,
-        diff: diff?,
+        base: field("baseRefName")?,
     })
 }
 
@@ -44,8 +52,8 @@ pub fn blobs(
     repo: &RepoId,
     ids: &[&str],
     max_bytes: u64,
-) -> Result<Vec<Option<String>>, ForgeError> {
-    let chunks: Vec<Result<Vec<Option<String>>, ForgeError>> = std::thread::scope(|s| {
+) -> Result<Vec<Option<Blob>>, ForgeError> {
+    let chunks: Vec<Result<Vec<Option<Blob>>, ForgeError>> = std::thread::scope(|s| {
         let calls: Vec<_> = ids
             .chunks(BLOBS_PER_CALL)
             .map(|chunk| s.spawn(move || blob_call(gh, repo, chunk, max_bytes)))
@@ -55,11 +63,11 @@ pub fn blobs(
             .map(|call| call.join().expect("a blob call doesn't panic"))
             .collect()
     });
-    let mut texts = Vec::with_capacity(ids.len());
+    let mut found = Vec::with_capacity(ids.len());
     for chunk in chunks {
-        texts.extend(chunk?);
+        found.extend(chunk?);
     }
-    Ok(texts)
+    Ok(found)
 }
 
 /// One aliased `object(expression:)` per id, the ids passed as variables.
@@ -68,14 +76,14 @@ fn blob_call(
     repo: &RepoId,
     ids: &[&str],
     max_bytes: u64,
-) -> Result<Vec<Option<String>>, ForgeError> {
+) -> Result<Vec<Option<Blob>>, ForgeError> {
     let mut params = String::from("$owner: String!, $name: String!");
     let mut fields = String::new();
     let mut vars = json!({ "owner": repo.owner(), "name": repo.name() });
     for (n, id) in ids.iter().enumerate() {
         params.push_str(&format!(", $e{n}: String!"));
         fields.push_str(&format!(
-            "    b{n}: object(expression: $e{n}) {{ ... on Blob {{ byteSize isBinary isTruncated text }} }}\n"
+            "    b{n}: object(expression: $e{n}) {{ ... on Blob {{ oid byteSize isBinary isTruncated text }} }}\n"
         ));
         vars[format!("e{n}")] = json!(id);
     }
@@ -85,20 +93,21 @@ fn blob_call(
     let data = gh.graphql(&query, vars)?;
     let repository = &data["repository"];
     Ok((0..ids.len())
-        .map(|n| blob_text(&repository[format!("b{n}")], max_bytes))
+        .map(|n| blob(&repository[format!("b{n}")], max_bytes))
         .collect())
 }
 
-fn blob_text(blob: &Value, max_bytes: u64) -> Option<String> {
+fn blob(blob: &Value, max_bytes: u64) -> Option<Blob> {
+    let oid = blob["oid"].as_str()?.to_owned();
     let whole = blob["isBinary"] == json!(false) && blob["isTruncated"] == json!(false);
     let small = blob["byteSize"]
         .as_u64()
         .is_some_and(|size| size <= max_bytes);
-    if whole && small {
-        blob["text"].as_str().map(str::to_owned)
-    } else {
-        None
-    }
+    let text = blob["text"]
+        .as_str()
+        .filter(|_| whole && small)
+        .map(str::to_owned);
+    Some(Blob { oid, text })
 }
 
 pub fn post_comment(gh: &Gh, pr: &ItemRef, at: &Anchor, body: &str) -> Result<String, ForgeError> {
@@ -196,15 +205,20 @@ mod tests {
     #[test]
     fn the_patch_comes_with_its_head_commit_and_branch() {
         let (github, fake) = github(
-            |_| json!({"repository": {"pullRequest": {"headRefOid": "abc123", "headRefName": "fix"}}}),
+            |_| json!({"repository": {"pullRequest": {"headRefOid": "abc123", "headRefName": "fix", "baseRefName": "main"}}}),
             Value::Null,
         );
         let patch = github.patch(&pr()).unwrap();
         assert_eq!(patch.diff, "diff --git a/x b/x\n");
         assert_eq!(
-            (patch.head.as_str(), patch.branch.as_str()),
-            ("abc123", "fix")
+            patch.head,
+            PrHead {
+                oid: "abc123".into(),
+                branch: "fix".into(),
+                base: "main".into(),
+            }
         );
+        assert_eq!(github.head(&pr()).unwrap(), patch.head);
         let calls = fake.calls.lock().unwrap();
         assert!(
             calls
@@ -223,13 +237,13 @@ mod tests {
                 let blob = match id.as_str().unwrap() {
                     "missing" => Value::Null,
                     "bin" => {
-                        json!({"byteSize": 3, "isBinary": true, "isTruncated": false, "text": null})
+                        json!({"oid": "bin-full", "byteSize": 3, "isBinary": true, "isTruncated": false, "text": null})
                     }
                     "big" => {
-                        json!({"byteSize": 99, "isBinary": false, "isTruncated": false, "text": "x"})
+                        json!({"oid": "big-full", "byteSize": 99, "isBinary": false, "isTruncated": false, "text": "x"})
                     }
                     id => {
-                        json!({"byteSize": 5, "isBinary": false, "isTruncated": false, "text": format!("t {id}")})
+                        json!({"oid": format!("{id}-full"), "byteSize": 5, "isBinary": false, "isTruncated": false, "text": format!("t {id}")})
                     }
                 };
                 repo.insert(format!("b{n}"), blob);
@@ -242,11 +256,19 @@ mod tests {
         ids[60] = "bin".into();
         ids[119] = "big".into();
         let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let texts = github.blobs(&"o/r".parse().unwrap(), &refs, 10).unwrap();
-        assert_eq!(texts.len(), 120);
-        assert_eq!(texts[0].as_deref(), Some("t id0"));
-        assert_eq!(texts[118].as_deref(), Some("t id118"));
-        assert_eq!((&texts[3], &texts[60], &texts[119]), (&None, &None, &None));
+        let found = github.blobs(&"o/r".parse().unwrap(), &refs, 10).unwrap();
+        assert_eq!(found.len(), 120);
+        let blob = |oid: &str, text: Option<&str>| {
+            Some(Blob {
+                oid: oid.into(),
+                text: text.map(str::to_owned),
+            })
+        };
+        assert_eq!(found[0], blob("id0-full", Some("t id0")));
+        assert_eq!(found[118], blob("id118-full", Some("t id118")));
+        assert_eq!(found[3], None, "no such object");
+        assert_eq!(found[60], blob("bin-full", None), "binary");
+        assert_eq!(found[119], blob("big-full", None), "over the cap");
         let calls = fake.calls.lock().unwrap();
         assert_eq!(calls.len(), 3, "50 blobs a call");
         let query = calls[0].1["query"].as_str().unwrap();

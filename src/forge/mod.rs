@@ -301,15 +301,17 @@ pub trait Forge: Send + Sync {
     fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String, ForgeError>;
     /// The PR's changes as a unified diff, and the head commit they end at.
     fn patch(&self, pr: &ItemRef) -> Result<PrPatch, ForgeError>;
-    /// The text of each blob in `ids`, in order. An id may be abbreviated,
-    /// as in a patch's `index` line. A missing, binary or truncated blob,
-    /// or one over `max_bytes`, is `None`.
+    /// The PR's head commit and branches alone, one quick call, to tell
+    /// whether a cached patch is still the PR's.
+    fn head(&self, pr: &ItemRef) -> Result<PrHead, ForgeError>;
+    /// Each blob in `ids`, in order; `None` for an id that names no blob.
+    /// An id may be abbreviated, as in a patch's `index` line.
     fn blobs(
         &self,
         repo: &RepoId,
         ids: &[&str],
         max_bytes: u64,
-    ) -> Result<Vec<Option<String>>, ForgeError>;
+    ) -> Result<Vec<Option<Blob>>, ForgeError>;
     fn act(&self, item: &ItemRef, action: &Action) -> Result<(), ForgeError>;
     /// Posts a review comment, or a comment on the conversation for
     /// [`Anchor::Pr`], and returns its URL.
@@ -320,10 +322,28 @@ pub trait Forge: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrPatch {
     pub diff: String,
+    pub head: PrHead,
+}
+
+/// Where a PR's patch ends and what it's compared with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrHead {
     /// The head commit's full id.
-    pub head: String,
+    pub oid: String,
     /// The head branch's name.
     pub branch: String,
+    /// The base branch's name.
+    pub base: String,
+}
+
+/// A blob, by its full id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blob {
+    pub oid: String,
+    /// `None` for a binary or truncated blob, or one over the size asked
+    /// for: it can't be shown, and never will be, since a blob never
+    /// changes.
+    pub text: Option<String>,
 }
 
 /// Where a posted comment goes.

@@ -604,8 +604,9 @@ impl Detail {
             .checked_sub(1)
             .and_then(|at| Some(self.pr()?.files.get(at)?.path.clone()));
         let item = self.item.clone();
+        let head = self.pr().map(|pr| pr.head_oid.clone());
         vec![Effect::Open(Box::new(move |dirs| {
-            crate::diff::open_pr(item, file, dirs)
+            crate::diff::open_pr(item, head, file, dirs)
         }))]
     }
 

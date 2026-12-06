@@ -5,7 +5,7 @@
 //! git doesn't track yet are read here and added as new files.
 
 use super::patch::{self, Body, Diff, FileDiff, Hunk, Kind, Line, Status};
-use crate::forge::{Forge, ItemRef};
+use crate::forge::{ItemRef, PrPatch};
 use anyhow::{Context, Result, anyhow, bail};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -209,7 +209,7 @@ pub fn load(spec: &Spec, cwd: &Path) -> Result<Patch> {
         return load_patch_file(file, cwd, repo, &mut std::io::stdin());
     }
     if let Source::Pr(item) = &spec.source {
-        unreachable!("diff::load reads {item} with load_pr");
+        unreachable!("diff::pr loads {item}");
     }
     let repo = repo.with_context(|| {
         format!(
@@ -319,22 +319,23 @@ pub fn load(spec: &Spec, cwd: &Path) -> Result<Patch> {
     })
 }
 
-/// A PR's patch as GitHub shows it. Comments are kept per PR and head
-/// commit, so a push starts a fresh review whose lines match the new diff.
-pub fn load_pr(item: &ItemRef, forge: &dyn Forge) -> Result<Patch> {
-    let fetched = forge.patch(item).map_err(|err| anyhow!("{err}"))?;
+/// A PR's patch as GitHub shows it, parsed. Comments are kept per PR and
+/// head commit, so a push starts a fresh review whose lines match the new
+/// diff.
+pub fn pr_patch(item: &ItemRef, fetched: &PrPatch) -> Result<Patch> {
     let diff = patch::parse(&fetched.diff).with_context(|| format!("reading {item}'s patch"))?;
+    let head = &fetched.head;
     Ok(Patch {
         diff,
         root: None,
         new_is_worktree: false,
         label: format!("PR {item}"),
-        key: format!("pr {item} {}", fetched.head),
-        hash: patch::fnv1a(fetched.diff.as_bytes()) ^ patch::fnv1a(fetched.head.as_bytes()),
+        key: format!("pr {item} {}", head.oid),
+        hash: patch::fnv1a(fetched.diff.as_bytes()) ^ patch::fnv1a(head.oid.as_bytes()),
         pr: Some(PrRev {
             item: item.clone(),
-            head: fetched.head,
-            branch: fetched.branch,
+            head: head.oid.clone(),
+            branch: head.branch.clone(),
         }),
     })
 }

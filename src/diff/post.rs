@@ -101,13 +101,14 @@ fn anchor(target: &Target, head: &str) -> Anchor {
 #[cfg(test)]
 mod tests {
     use super::super::layout::Mode;
+    use super::super::pr::tests::{loaded, pr_patch};
     use super::super::screen::DiffScreen;
     use super::super::source::{Source, Spec};
     use super::super::theme::Theme;
     use super::super::{Done as DiffDone, load};
     use super::*;
+    use crate::forge::ItemRef;
     use crate::forge::fake::Fake;
-    use crate::forge::{ItemRef, PrPatch};
     use crate::view::app::{Done, Screen};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::sync::Arc;
@@ -117,21 +118,18 @@ mod tests {
 
     fn pr_screen(state: &std::path::Path) -> DiffScreen {
         let forge = Fake {
-            patch: Some(PrPatch {
-                diff: PATCH.into(),
-                head: "abc123".into(),
-                branch: "feature".into(),
-            }),
+            patch: Some(pr_patch(PATCH, "abc123")),
             ..Fake::default()
         };
+        let item = ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number: 7,
+        };
+        let loaded = loaded(&item, &forge, &state.join("cache"));
         let spec = Spec {
-            source: Source::Pr(ItemRef {
-                repo: "o/r".parse().unwrap(),
-                number: 7,
-            }),
+            source: Source::Pr(item),
             paths: Vec::new(),
         };
-        let loaded = load(&spec, state, &forge).unwrap();
         let (mut screen, _) = DiffScreen::new(
             spec,
             state.into(),
@@ -306,7 +304,7 @@ mod tests {
             source: Source::Patch(file),
             paths: Vec::new(),
         };
-        let loaded = load(&spec, dir.path(), &Fake::default()).unwrap();
+        let loaded = load(&spec, dir.path()).unwrap();
         let (mut screen, _) = DiffScreen::new(
             spec,
             dir.path().into(),

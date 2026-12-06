@@ -15,6 +15,8 @@ pub struct Fake {
     /// Job logs by job id.
     pub logs: HashMap<u64, String>,
     pub posted: Mutex<Vec<(ItemRef, Anchor, String)>>,
+    /// How many ids each `blobs` call asked for.
+    pub asked: Mutex<Vec<usize>>,
 }
 
 fn none<T>(what: &str) -> Result<T, ForgeError> {
@@ -46,8 +48,22 @@ impl Forge for Fake {
         self.patch.clone().map_or_else(|| none("patch"), Ok)
     }
 
-    fn blobs(&self, _: &RepoId, ids: &[&str], _: u64) -> Result<Vec<Option<String>>, ForgeError> {
-        Ok(ids.iter().map(|id| self.blobs.get(*id).cloned()).collect())
+    fn head(&self, pr: &ItemRef) -> Result<PrHead, ForgeError> {
+        self.patch(pr).map(|patch| patch.head)
+    }
+
+    /// A blob's full id is the id it was asked by.
+    fn blobs(&self, _: &RepoId, ids: &[&str], _: u64) -> Result<Vec<Option<Blob>>, ForgeError> {
+        self.asked.lock().unwrap().push(ids.len());
+        Ok(ids
+            .iter()
+            .map(|id| {
+                self.blobs.get(*id).map(|text| Blob {
+                    oid: (*id).to_owned(),
+                    text: Some(text.clone()),
+                })
+            })
+            .collect())
     }
 
     fn act(&self, _: &ItemRef, _: &Action) -> Result<(), ForgeError> {

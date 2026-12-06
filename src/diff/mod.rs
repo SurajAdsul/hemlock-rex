@@ -3,10 +3,12 @@
 //! and `hl comments` lists the review comments left on diffs.
 
 pub mod blobs;
+pub mod cache;
 pub mod comments;
 pub mod layout;
 pub mod patch;
 pub mod post;
+pub mod pr;
 pub mod render;
 pub mod screen;
 pub mod source;
@@ -96,7 +98,9 @@ pub struct CommentsArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Loaded {
     pub patch: Patch,
-    pub contents: Vec<blobs::Contents>,
+    /// In the patch's file order; `None` while a PR's blobs load, after
+    /// its patch has painted.
+    pub contents: Option<Vec<blobs::Contents>>,
 }
 
 /// Background work the Diff screen asks the viewer for.
@@ -107,6 +111,8 @@ pub enum Job {
         cwd: PathBuf,
         /// Echoed in the answer, so a stale load is told apart.
         generation: u64,
+        /// Whether a PR's patch may come from the cache.
+        reuse: pr::Reuse,
     },
     /// Report file changes in the worktree holding `cwd`, until the
     /// screen's `Watcher` is dropped.
@@ -126,6 +132,8 @@ pub enum Job {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Done {
+    /// A load's stage: a PR's patch comes first with no contents, then
+    /// again with them. An error leaves what's shown.
     Loaded {
         generation: u64,
         result: Result<Arc<Loaded>, String>,
@@ -145,30 +153,48 @@ pub enum Done {
     },
 }
 
-pub fn load(spec: &Spec, cwd: &Path, forge: &dyn Forge) -> Result<Loaded> {
-    let patch = match &spec.source {
-        Source::Pr(item) => source::load_pr(item, forge)?,
-        _ => source::load(spec, cwd)?,
-    };
+/// A local diff, with every file's contents: git and the disk are quick,
+/// so it paints once, whole.
+pub fn load(spec: &Spec, cwd: &Path) -> Result<Loaded> {
+    let patch = source::load(spec, cwd)?;
     syntax::warm(&patch.diff);
-    let contents = blobs::load(&patch, forge);
-    Ok(Loaded { patch, contents })
+    let contents = blobs::load_git(&patch);
+    Ok(Loaded {
+        patch,
+        contents: Some(contents),
+    })
 }
 
 /// Runs `job` on a thread and hands its answers to `send`, which says
-/// whether the viewer still listens.
-pub fn start(job: Job, forge: Arc<dyn Forge>, send: impl Fn(Done) -> bool + Send + Sync + 'static) {
+/// whether the viewer still listens. A PR's patch and blobs are cached
+/// under `cache`, HemLock's cache folder.
+pub fn start(
+    job: Job,
+    forge: Arc<dyn Forge>,
+    cache: PathBuf,
+    send: impl Fn(Done) -> bool + Send + Sync + 'static,
+) {
     match job {
         Job::Load {
             spec,
             cwd,
             generation,
+            reuse,
         } => {
             std::thread::spawn(move || {
-                let result = load(&spec, &cwd, forge.as_ref())
-                    .map(Arc::new)
-                    .map_err(|err| format!("{err:#}"));
-                send(Done::Loaded { generation, result });
+                let mut answer = |result: Result<Loaded, String>| {
+                    let result = result.map(Arc::new);
+                    send(Done::Loaded { generation, result })
+                };
+                match &spec.source {
+                    Source::Pr(item) => {
+                        let cache = cache::Cache::new(&cache);
+                        pr::load(item, forge.as_ref(), &cache, &reuse, &mut answer);
+                    }
+                    _ => {
+                        answer(load(&spec, &cwd).map_err(|err| format!("{err:#}")));
+                    }
+                }
             });
         }
         Job::Post {
@@ -274,20 +300,27 @@ fn configured_mode(config: &Config) -> Mode {
 }
 
 /// The effects that push a PR's diff over the current screen, at `file`
-/// or the top; q goes back. The PR Code tab opens it.
-pub fn open_pr(item: ItemRef, file: Option<String>, dirs: &Dirs) -> Result<Vec<Effect>> {
+/// or the top; q goes back. The PR Code tab opens it. With the PR's `head`
+/// commit known, a patch kept at that head paints before any call.
+pub fn open_pr(
+    item: ItemRef,
+    head: Option<String>,
+    file: Option<String>,
+    dirs: &Dirs,
+) -> Result<Vec<Effect>> {
     let cwd = std::env::current_dir().context("reading the current directory")?;
     let config = Config::load(&dirs.config_file)?;
     let spec = Spec {
         source: Source::Pr(item),
         paths: Vec::new(),
     };
-    let (screen, mut effects) = screen::DiffScreen::new(
+    let (screen, mut effects) = screen::DiffScreen::with_head(
         spec,
         cwd,
         dirs.state.clone(),
         configured_mode(&config),
         theme::current(),
+        head,
     );
     effects.insert(0, Effect::Push(Box::new(screen.pushed(file))));
     Ok(effects)
@@ -401,73 +434,24 @@ mod tests {
     }
 
     #[test]
-    fn a_pr_loads_its_patch_and_both_sides_by_blob_id() {
-        let patch = "diff --git a/app.rs b/app.rs\nindex 1111111..2222222 100644\n\
-            --- a/app.rs\n+++ b/app.rs\n@@ -2 +2 @@\n-b\n+B\n\
-            diff --git a/new.rs b/new.rs\nnew file mode 100644\nindex 0000000..3333333\n\
-            --- /dev/null\n+++ b/new.rs\n@@ -0,0 +1 @@\n+fresh\n";
-        let forge = crate::forge::fake::Fake {
-            patch: Some(crate::forge::PrPatch {
-                diff: patch.into(),
-                head: "abc123".into(),
-                branch: "feature".into(),
-            }),
-            blobs: [
-                ("1111111", "a\nb\nc\n"),
-                ("2222222", "a\nB\nc\n"),
-                ("3333333", "fresh\n"),
-            ]
-            .map(|(id, text)| (id.to_owned(), text.to_owned()))
-            .into(),
-            ..Default::default()
-        };
-        let item: crate::forge::ItemRef = crate::forge::ItemRef {
-            repo: "o/r".parse().unwrap(),
-            number: 7,
-        };
-        let spec = Spec {
-            source: Source::Pr(item.clone()),
-            paths: Vec::new(),
-        };
-        let loaded = load(&spec, Path::new("/nonexistent"), &forge).unwrap();
-        assert_eq!(loaded.patch.label, "PR o/r#7");
-        assert_eq!(loaded.patch.key, "pr o/r#7 abc123");
-        assert_eq!(
-            loaded.patch.pr,
-            Some(source::PrRev {
-                item,
-                head: "abc123".into(),
-                branch: "feature".into(),
-            })
-        );
-        let lines = |text: &[&str]| Some(text.iter().map(|l| (*l).to_owned()).collect());
-        assert_eq!(loaded.contents[0].old, lines(&["a", "b", "c"]));
-        assert_eq!(loaded.contents[0].new, lines(&["a", "B", "c"]));
-        assert_eq!(loaded.contents[1].old, None);
-        assert_eq!(loaded.contents[1].new, lines(&["fresh"]));
-    }
-
-    #[test]
     fn a_pushed_pr_diff_opens_at_its_file_and_goes_back() {
         let home = tempfile::tempdir().unwrap();
         let item = crate::forge::ItemRef {
             repo: "o/r".parse().unwrap(),
             number: 7,
         };
+        let diff: String = (1..=40)
+            .map(|n| {
+                format!("diff --git a/f{n}.rs b/f{n}.rs\n--- a/f{n}.rs\n+++ b/f{n}.rs\n@@ -1 +1 @@\n-old {n}\n+new {n}\n")
+            })
+            .collect();
         let forge = crate::forge::fake::Fake {
-            patch: Some(crate::forge::PrPatch {
-                diff: (1..=40)
-                    .map(|n| {
-                        format!("diff --git a/f{n}.rs b/f{n}.rs\n--- a/f{n}.rs\n+++ b/f{n}.rs\n@@ -1 +1 @@\n-old {n}\n+new {n}\n")
-                    })
-                    .collect(),
-                head: "abc".into(),
-                branch: "feature".into(),
-            }),
+            patch: Some(pr::tests::pr_patch(&diff, "abc")),
             ..Default::default()
         };
         let mut effects = open_pr(
             item.clone(),
+            None,
             Some("f30.rs".into()),
             &Dirs::under(home.path()),
         )
@@ -475,11 +459,7 @@ mod tests {
         let Effect::Push(mut screen) = effects.remove(0) else {
             panic!("a push")
         };
-        let spec = Spec {
-            source: Source::Pr(item),
-            paths: Vec::new(),
-        };
-        let loaded = load(&spec, home.path(), &forge).unwrap();
+        let loaded = pr::tests::loaded(&item, &forge, home.path());
         screen.done(&crate::view::app::Done::Diff(Done::Loaded {
             generation: 1,
             result: Ok(Arc::new(loaded)),
@@ -528,7 +508,7 @@ mod tests {
         // The watcher's thread holds `alive` until it ends.
         let (alive, ended) = channel::<()>();
         let forge = Arc::new(crate::forge::fake::Fake::default());
-        start(watch, forge, move |_| {
+        start(watch, forge, repo.path().join("cache"), move |_| {
             let _ = &alive;
             true
         });

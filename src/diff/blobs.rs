@@ -2,9 +2,10 @@
 //! hunks expand to any length. Git's objects are read by one
 //! `git cat-file --batch` process; a working-tree side is read from disk.
 
+use super::cache::Blobs;
 use super::patch::{Body, FileDiff, Status};
-use super::source::{Patch, PrRev};
-use crate::forge::Forge;
+use super::source::Patch;
+use crate::forge::{Blob, Forge, RepoId};
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -22,16 +23,9 @@ pub struct Contents {
     pub new: Option<Vec<String>>,
 }
 
-/// The contents of every file in `patch`, in its order: a PR's from the
-/// forge, by the blob ids in its patch, so they're the blobs GitHub diffed.
-pub fn load(patch: &Patch, forge: &dyn Forge) -> Vec<Contents> {
-    match &patch.pr {
-        Some(pr) => load_pr(patch, pr, forge),
-        None => load_git(patch),
-    }
-}
-
-fn load_git(patch: &Patch) -> Vec<Contents> {
+/// The contents of every file in a local `patch`, in its order: git's
+/// objects, and the working tree's files for a working-tree side.
+pub fn load_git(patch: &Patch) -> Vec<Contents> {
     let Some(root) = &patch.root else {
         return vec![Contents::default(); patch.diff.files.len()];
     };
@@ -73,7 +67,16 @@ fn load_git(patch: &Patch) -> Vec<Contents> {
         .collect()
 }
 
-fn load_pr(patch: &Patch, pr: &PrRev, forge: &dyn Forge) -> Vec<Contents> {
+/// The contents of every file in a PR's `patch`, in its order, by the blob
+/// ids in its `index` lines, so they're the blobs GitHub diffed: the ones
+/// in `kept` from disk, the rest from the forge in one batch. Also returns
+/// the blobs fetched, for the caller to keep once the contents are shown.
+pub fn load_pr(
+    patch: &Patch,
+    repo: &RepoId,
+    forge: &dyn Forge,
+    kept: &Blobs,
+) -> (Vec<Contents>, Vec<Blob>) {
     let text = |f: &&FileDiff| matches!(f.body, Body::Text(_));
     let mut ids: Vec<&str> = patch
         .diff
@@ -85,16 +88,30 @@ fn load_pr(patch: &Patch, pr: &PrRev, forge: &dyn Forge) -> Vec<Contents> {
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    let texts = forge
-        .blobs(&pr.item.repo, &ids, MAX_BLOB_BYTES)
-        .unwrap_or_default();
-    let found: HashMap<&str, &str> = ids
-        .iter()
-        .zip(&texts)
-        .filter_map(|(id, text)| Some((*id, text.as_deref()?)))
-        .collect();
-    let blob = |id: &Option<String>| found.get(id.as_deref()?).map(|text| lines(text.as_bytes()));
-    patch
+    let mut found: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut missing = Vec::new();
+    for id in ids {
+        match kept.get(id) {
+            Some(blob) => {
+                found.extend(blob.text.map(|text| (id, lines(text.as_bytes()))));
+            }
+            None => missing.push(id),
+        }
+    }
+    let fetched = if missing.is_empty() {
+        Vec::new()
+    } else {
+        forge
+            .blobs(repo, &missing, MAX_BLOB_BYTES)
+            .unwrap_or_default()
+    };
+    for (id, blob) in missing.iter().zip(&fetched) {
+        if let Some(text) = blob.as_ref().and_then(|b| b.text.as_deref()) {
+            found.insert(id, lines(text.as_bytes()));
+        }
+    }
+    let blob = |id: &Option<String>| found.get(id.as_deref()?).cloned();
+    let contents = patch
         .diff
         .files
         .iter()
@@ -105,7 +122,8 @@ fn load_pr(patch: &Patch, pr: &PrRev, forge: &dyn Forge) -> Vec<Contents> {
             },
             _ => Contents::default(),
         })
-        .collect()
+        .collect();
+    (contents, fetched.into_iter().flatten().collect())
 }
 
 fn read_worktree(root: &Path, file: &FileDiff) -> Option<Vec<String>> {

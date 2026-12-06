@@ -415,7 +415,8 @@ impl App {
     fn start(&mut self, job: Job) -> Vec<Effect> {
         if let Job::Diff(job) = job {
             let tx = self.tx.clone();
-            crate::diff::start(job, self.env.forge.clone(), move |done| {
+            let cache = self.env.dirs.cache.clone();
+            crate::diff::start(job, self.env.forge.clone(), cache, move |done| {
                 tx.send(Msg::Done(Box::new(Done::Diff(done)))).is_ok()
             });
             return Vec::new();
