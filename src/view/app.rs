@@ -2928,7 +2928,7 @@ mod tests {
         let key = format!("pr cli/cli#7 {}", head_of(&detail()).oid);
         let review = crate::diff::comments::Review::load(&home.path().join("state"), &key).unwrap();
         assert!(
-            review.comments[0].posted.is_some(),
+            review.comments[0].posted().is_some(),
             "kept in the review's file"
         );
         press(&mut app, 'p');

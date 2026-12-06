@@ -4,7 +4,7 @@
 //! comment at most once at a time and records the answer in its review's
 //! file, so it's kept whether or not the screen that posted it is open.
 
-use super::comments::{CommentId, Review, Side, Target};
+use super::comments::{CommentId, Review, Side, State, Target};
 use super::screen::Standing;
 use super::{Job as DiffJob, Loaded};
 use crate::forge::{Anchor, DiffSide};
@@ -31,7 +31,7 @@ pub fn start(
     let Some(comment) = review.get(id) else {
         return Vec::new();
     };
-    if let Some(url) = &comment.posted {
+    if let Some(url) = comment.posted() {
         return vec![Effect::Say(format!("Already posted: {url}"))];
     }
     match standing {
@@ -97,8 +97,8 @@ pub fn record(
         Ok(review) => review,
         Err(err) => return unrecorded(err),
     };
-    if let Some(comment) = review.comments.iter_mut().find(|c| c.id == id) {
-        comment.posted = Some(url.clone());
+    if review.get(id).is_some() {
+        review.set_state(id, State::Posted(url.clone()));
         if let Err(err) = review.save(state) {
             return unrecorded(err);
         }
@@ -246,7 +246,7 @@ mod tests {
             "{effects:?}"
         );
         let saved = Review::load(state.path(), key).unwrap();
-        assert_eq!(saved.get(id).unwrap().posted.as_deref(), Some(url.as_str()));
+        assert_eq!(saved.get(id).unwrap().posted(), Some(url.as_str()));
         let again = press(&mut screen, "mp");
         assert!(
             matches!(again.as_slice(), [Effect::Say(s)] if s.starts_with("Already posted")),

@@ -177,6 +177,73 @@ impl<'de> Deserialize<'de> for CommentId {
     }
 }
 
+/// What happened to a comment after it was written. An ask is a comment
+/// sent to an agent, so asks and comments share one list and one dot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StateJson", into = "StateJson")]
+pub enum State {
+    /// Saved here only.
+    Draft,
+    /// Sent to an agent.
+    Agent,
+    /// Posted to the forge, at this URL.
+    Posted(String),
+}
+
+impl State {
+    /// What the comments list says.
+    pub fn label(&self) -> &'static str {
+        match self {
+            State::Draft => "draft",
+            State::Agent => "sent to agent",
+            State::Posted(_) => "posted",
+        }
+    }
+}
+
+/// `State` as saved: `"state"`, and the URL in `"posted"` once posted.
+/// Files from before asks were saved have no `"state"`: a URL makes them
+/// posted, its lack a draft.
+#[derive(Serialize, Deserialize)]
+struct StateJson {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    state: Option<StateName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    posted: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum StateName {
+    Draft,
+    Agent,
+    Posted,
+}
+
+impl From<StateJson> for State {
+    fn from(json: StateJson) -> State {
+        match (json.state, json.posted) {
+            (_, Some(url)) => State::Posted(url),
+            (Some(StateName::Agent), None) => State::Agent,
+            _ => State::Draft,
+        }
+    }
+}
+
+impl From<State> for StateJson {
+    fn from(state: State) -> StateJson {
+        let (name, posted) = match state {
+            State::Draft => (StateName::Draft, None),
+            State::Agent => (StateName::Agent, None),
+            State::Posted(url) => (StateName::Posted, Some(url)),
+        };
+        StateJson {
+            state: Some(name),
+            posted,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
     pub id: CommentId,
@@ -184,9 +251,8 @@ pub struct Comment {
     pub target: Target,
     pub body: String,
     pub created: jiff::Timestamp,
-    /// The comment's URL once posted to the forge (phase 5).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub posted: Option<String>,
+    #[serde(flatten)]
+    pub state: State,
 }
 
 /// One diff's comments and viewed marks.
@@ -247,6 +313,14 @@ fn merge<K: Ord + Clone, V: PartialEq>(
 }
 
 impl Comment {
+    /// The comment's URL once posted to the forge.
+    pub fn posted(&self) -> Option<&str> {
+        match &self.state {
+            State::Posted(url) => Some(url),
+            _ => None,
+        }
+    }
+
     pub fn file(&self) -> Option<&str> {
         match &self.target {
             Target::Line { file, .. } | Target::File { file } => Some(file),
@@ -341,7 +415,7 @@ impl Review {
             target,
             body,
             created: now,
-            posted: None,
+            state: State::Draft,
         });
         id
     }
@@ -353,6 +427,16 @@ impl Review {
     pub fn edit(&mut self, id: CommentId, body: String) {
         if let Some(comment) = self.comments.iter_mut().find(|c| c.id == id) {
             comment.body = body;
+        }
+    }
+
+    /// Sets comment `id`'s state. A posted comment stays posted: sending
+    /// it to an agent later doesn't take it off the forge.
+    pub fn set_state(&mut self, id: CommentId, state: State) {
+        if let Some(comment) = self.comments.iter_mut().find(|c| c.id == id)
+            && (matches!(state, State::Posted(_)) || !matches!(comment.state, State::Posted(_)))
+        {
+            comment.state = state;
         }
     }
 
@@ -591,6 +675,47 @@ mod tests {
         let bodies: Vec<&str> = saved.comments.iter().map(|c| c.body.as_str()).collect();
         assert_eq!(bodies, ["second, edited"]);
         assert_eq!(saved.comments[0].id, b.comments[0].id);
+    }
+
+    #[test]
+    fn a_comment_saves_its_state_and_files_from_before_states_still_load() {
+        let state = tempfile::tempdir().unwrap();
+        let file = path(state.path(), "k");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let old = serde_json::json!({"key": "k", "comments": [
+            {"id": "0000000000000000000000000000000a", "on": "change", "body": "kept here",
+             "created": "2026-12-01T10:00:00Z"},
+            {"id": "0000000000000000000000000000000b", "on": "change", "body": "on GitHub",
+             "created": "2026-12-01T10:00:01Z", "posted": "https://github.com/o/r/pull/7#r1"},
+        ]});
+        std::fs::write(&file, old.to_string()).unwrap();
+
+        let mut review = Review::load(state.path(), "k").unwrap();
+        let states: Vec<&State> = review.comments.iter().map(|c| &c.state).collect();
+        assert_eq!(
+            states,
+            [
+                &State::Draft,
+                &State::Posted("https://github.com/o/r/pull/7#r1".into())
+            ]
+        );
+        let (draft, posted) = (review.comments[0].id, review.comments[1].id);
+        review.set_state(draft, State::Agent);
+        // Sending a posted comment to an agent leaves it posted.
+        review.set_state(posted, State::Agent);
+        review.save(state.path()).unwrap();
+
+        let back = Review::load(state.path(), "k").unwrap();
+        assert_eq!(back.get(draft).unwrap().state, State::Agent);
+        assert_eq!(
+            back.get(posted).unwrap().posted(),
+            Some("https://github.com/o/r/pull/7#r1")
+        );
+        let json = serde_json::to_value(back.get(draft).unwrap()).unwrap();
+        assert_eq!(json["state"], "agent");
+        assert!(json.get("posted").is_none());
+        let json = serde_json::to_value(back.get(posted).unwrap()).unwrap();
+        assert_eq!(json["state"], "posted");
     }
 
     #[test]

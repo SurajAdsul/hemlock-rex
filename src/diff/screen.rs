@@ -1745,7 +1745,7 @@ impl DiffScreen {
                     ),
                     Span::styled(first, Style::new().fg(Color::Yellow)),
                 ]);
-                if c.posted.is_some() {
+                if c.posted().is_some() {
                     line.push_span(Span::styled("  ✓ posted", Style::new().fg(Color::Green)));
                 }
                 if n == selected {
@@ -2700,7 +2700,7 @@ mod tests {
             "{effects:?}"
         );
         let old = Review::load(&dir.path().join("state"), "pr o/r#7 aaaaaaa111").unwrap();
-        assert_eq!(old.comments[0].posted, Some(url));
+        assert_eq!(old.comments[0].posted(), Some(url.as_str()));
     }
 
     fn pr_eight() -> crate::forge::ItemRef {
