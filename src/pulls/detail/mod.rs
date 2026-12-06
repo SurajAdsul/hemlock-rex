@@ -1011,7 +1011,7 @@ impl Screen for Detail {
     }
 
     fn status(&self, paint: Paint) -> Line<'static> {
-        draw::status(self, paint.now)
+        draw::status(self, paint)
     }
 
     fn keys(&self) -> Line<'static> {

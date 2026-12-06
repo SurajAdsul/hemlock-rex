@@ -7,7 +7,6 @@ use crate::forge::{
     Change, CheckGroup, Ci, DetailKind, EventKind, IssueState, MergeStatus, Outcome, PrDetail,
     PrState, ReviewState, Size, Thread,
 };
-use crate::pulls::list::ago;
 use crate::view::app::Paint;
 use crate::view::design::{Density, Design};
 use crate::view::line::{spread, truncate};
@@ -1181,8 +1180,9 @@ fn draw_help(_d: &Detail, frame: &mut Frame, area: Rect) {
     crate::view::help::draw(frame, area, HELP);
 }
 
-pub fn status(d: &Detail, now: jiff::Timestamp) -> Line<'static> {
+pub fn status(d: &Detail, paint: Paint) -> Line<'static> {
     let n = d.number();
+    let ago = |at| paint.design.ago(at, paint.now);
     if let Some(action) = &d.busy {
         return Line::from(format!("{INDENT}{} {n}…", action.words().0)).fg(Color::Cyan);
     }
@@ -1193,10 +1193,7 @@ pub fn status(d: &Detail, now: jiff::Timestamp) -> Line<'static> {
         .min();
     if let Some(err) = &d.detail.error {
         let (verb, shown) = match (d.detail.saved, &d.detail.value) {
-            (Some(at), _) => (
-                "refresh",
-                format!(" · showing the copy saved {}", ago(at, now)),
-            ),
+            (Some(at), _) => ("refresh", format!(" · showing the copy saved {}", ago(at))),
             (None, Some(_)) => ("load", " · showing what loaded before".to_owned()),
             (None, None) => ("load", String::new()),
         };
@@ -1209,7 +1206,7 @@ pub fn status(d: &Detail, now: jiff::Timestamp) -> Line<'static> {
     if let Some(at) = saved.filter(|_| loading) {
         return Line::from(format!(
             "{INDENT}Refreshing… showing the copy saved {}",
-            ago(at, now)
+            ago(at)
         ))
         .fg(Color::DarkGray);
     }

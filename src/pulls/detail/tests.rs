@@ -675,12 +675,15 @@ fn pasted_text_goes_into_the_comment_box() {
 #[test]
 fn a_partial_detail_shows_githubs_warning() {
     let mut d = pr();
-    assert_eq!(draw::status(&d, now()).to_string(), "");
+    assert_eq!(
+        draw::status(&d, crate::view::app::Paint::at(now())).to_string(),
+        ""
+    );
     if let Some(detail) = d.detail.value.as_mut() {
         detail.warning = Some("GitHub said: You do not have permission".into());
     }
     assert_eq!(
-        draw::status(&d, now()).to_string(),
+        draw::status(&d, crate::view::app::Paint::at(now())).to_string(),
         "   GitHub said: You do not have permission"
     );
 }
@@ -731,6 +734,18 @@ fn a_saved_copy_paints_at_once_and_says_its_refreshing() {
     assert_eq!(
         d.status(crate::view::app::Paint::at(now())).to_string(),
         "   Refreshing… showing the copy saved 5m ago"
+    );
+    let relative = crate::view::app::Paint {
+        now: now(),
+        design: crate::view::design::Design {
+            dates: crate::view::design::Dates::Relative,
+            ..crate::view::design::Design::default()
+        },
+    };
+    assert_eq!(
+        d.status(relative).to_string(),
+        "   Refreshing… showing the copy saved 5m",
+        "dates as the design has them"
     );
 
     for key in ["m", "x", "a", "4r"] {
