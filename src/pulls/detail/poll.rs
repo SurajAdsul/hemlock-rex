@@ -104,7 +104,7 @@ impl Poll {
         let until = after(now, pause);
         self.paused_until = Some(until);
         if self.stop.is_none() {
-            self.next = Some(until);
+            self.next = Some(self.next.map_or(until, |next| next.max(until)));
         }
     }
 
@@ -251,6 +251,21 @@ mod tests {
         poll.reset(at(2000));
         assert_eq!(poll.note(at(2000)), None);
         assert!(poll.tick(at(2010), Watch::Waiting), "R watches again");
+    }
+
+    #[test]
+    fn a_refusal_never_brings_a_backed_off_ask_sooner() {
+        let mut poll = Poll::new(at(0));
+        poll.reset(at(0));
+        waits(&mut poll, 4, &[]);
+        let next = poll.next().unwrap();
+        let now = Timestamp::from_second(next.as_second() - 100).unwrap();
+        poll.limited(now);
+        assert_eq!(
+            poll.next(),
+            Some(next),
+            "the 120 s wait outlasts the 60 s pause"
+        );
     }
 
     #[test]

@@ -2006,3 +2006,36 @@ fn the_last_check_finishing_doesnt_wake_the_tab_sooner() {
     let effects = checks_came(&mut d, done);
     assert_eq!(wakes_in(&effects), Some(Duration::from_secs(75)));
 }
+
+/// A steps ask that failed once leaves the log under a stand-in row; the
+/// retry's real steps then open the failed step at its last error, as if
+/// the ask had never failed.
+#[test]
+fn steps_that_come_after_a_failed_ask_open_at_the_last_error() {
+    clock(now());
+    let mut d = pr();
+    press(&mut d, "4\r");
+    let job = govulncheck(&d);
+    log_came(&mut d, job);
+    d.done(&Done::Steps {
+        item: item(15111),
+        job,
+        result: Err(ForgeError::Failed("HTTP 502".into())),
+    });
+    later(10);
+    d.wake();
+    steps_came(&mut d, job, govulncheck_run());
+    let shown = screen(&d, 100, 30);
+    let fresh = {
+        let mut e = pr();
+        press(&mut e, "4\r");
+        log_came(&mut e, job);
+        steps_came(&mut e, job, govulncheck_run());
+        screen(&e, 100, 30)
+    };
+    assert!(
+        shown.contains("40  Error: Process completed with exit code 1."),
+        "{shown}"
+    );
+    assert_eq!(shown, fresh);
+}

@@ -398,8 +398,14 @@ impl JobView {
     /// now, once. Folds the person opened stay open.
     fn take_steps(&mut self, run: &JobRun, etag: &Option<String>) -> Option<u64> {
         self.etag = etag.clone();
+        // Steps that replace the stand-in "Log" row of a failed ask place
+        // the view again, at the failed step's last error.
+        let stood_in = self.steps.is_none() && self.steps_error.is_some();
         self.steps_error = None;
         let first = self.steps.is_none();
+        if stood_in && run.outcome.finished() {
+            self.settled = false;
+        }
         let was_running = self.steps.as_ref().and_then(|r| running_step(&r.steps));
         let was_finished = self.steps.as_ref().is_some_and(|r| r.outcome.finished());
         if self.steps.as_ref() == Some(run) {
