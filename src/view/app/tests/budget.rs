@@ -564,3 +564,74 @@ fn two_panes_on_one_repo() {
     }
     within(&meter.spent(), 39, 11);
 }
+
+/// Past 1,000 points this hour, spent by this HemLock or any other on the
+/// machine: resting on rows reads none ahead, an opened page fetches no
+/// patch ahead, and its Checks tab asks for the checks every 2 min, where
+/// it asked 8 times in 10 min; opening the page, `R` and the diff still
+/// run. The hour turning lifts it.
+#[test]
+fn past_the_hours_spend_only_what_the_person_asks_for_runs() {
+    let home = tempfile::tempdir().unwrap();
+    crate::clock::set(t0());
+    let fake = Arc::new(cli_running());
+    let meter = metered(&fake);
+    crate::forge::spend::Ledger::new(&Dirs::under(home.path()).cache)
+        .charge(crate::forge::spend::SOFT_CAP, t0());
+    let mut list = Pane::list(home.path(), &meter);
+    let mut reads = HashMap::new();
+    let before = meter.spent();
+    let rows = std::iter::once(None).chain(std::iter::repeat_n(Some(KeyCode::Down), 4));
+    scroll(&mut list, &fake, &meter, rows, secs(3), &mut reads);
+    assert_eq!(
+        meter.spent().since(&before),
+        Spend::default(),
+        "no read-ahead"
+    );
+    let said = list.app.message.as_ref().map(|m| m.text.clone());
+    assert!(
+        said.as_deref()
+            .is_some_and(|s| s.starts_with("Over 1000 GitHub points this hour")),
+        "{said:?}"
+    );
+
+    let before = meter.spent();
+    list.key(KeyCode::Enter);
+    list.keys("4");
+    wait(&mut [&mut list], &meter, mins(10));
+    let spent = meter.spent().since(&before);
+    assert_eq!(spent.count(Call::Detail), 1, "the page, opened: {spent}");
+    assert_eq!(spent.count(Call::Diff), 0, "no patch ahead: {spent}");
+    assert_eq!(
+        spent.count(Call::Checks),
+        1 + 5,
+        "opened, then every 2 min: {spent}"
+    );
+
+    let before = meter.spent();
+    list.keys("R");
+    settle(&mut [&mut list], &meter);
+    list.keys("5");
+    list.open_diff();
+    let spent = meter.spent().since(&before);
+    assert_eq!(
+        (spent.count(Call::Detail), spent.count(Call::Diff)),
+        (1, 1),
+        "R and the diff: {spent}"
+    );
+
+    list.keys("qq");
+    advance(
+        &mut [&mut list],
+        &meter,
+        t0() + SignedDuration::from_hours(1),
+    );
+    let before = meter.spent();
+    list.key(KeyCode::Down);
+    wait(&mut [&mut list], &meter, secs(3));
+    assert_eq!(
+        meter.spent().since(&before).count(Call::Detail),
+        1,
+        "read ahead again"
+    );
+}

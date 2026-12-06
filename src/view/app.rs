@@ -11,6 +11,7 @@ use super::line;
 use crate::agent::gather::{Origin, PrOrigin};
 use crate::agent::sendbox::{Mode, SendBox};
 use crate::dev::preview::Preview;
+use crate::forge::spend::{Ledger, SOFT_CAP};
 use crate::forge::{
     Action, CheckGroup, Depth, Detail, DetailKind, Forge, ForgeError, ItemRef, ItemState,
     ItemThreads, JobAnswer, JobLog, Kind, Listing, PrHead, Scope, Thread,
@@ -61,6 +62,11 @@ pub trait Screen {
     fn wake(&mut self) -> Vec<Effect> {
         Vec::new()
     }
+    /// Told before each wake whether work nobody asked for holds: HemLock
+    /// has spent `forge::spend::SOFT_CAP` GraphQL points this hour. A
+    /// screen that refreshes by itself stretches its waits to their
+    /// longest while it does.
+    fn background(&mut self, _held: bool) {}
     /// Reads like a page, so it and its status and key lines draw in the
     /// centred page column ([`Design::width`]) rather than across a wide
     /// pane.
@@ -478,6 +484,12 @@ struct App {
     fetching: HashMap<(ItemRef, Part), Epoch>,
     ahead: ReadAhead,
     patches: PatchPrefetch,
+    /// HemLock's GraphQL spend this hour, across every HemLock.
+    ledger: Ledger,
+    /// Until when work nobody asked for holds, as last looked.
+    held: Option<jiff::Timestamp>,
+    /// The low budgets warned of, by budget and reset, each once.
+    warned: HashSet<(String, Option<jiff::Timestamp>)>,
     /// Diff comments on their way to the forge, by review key and comment
     /// id, so one isn't posted twice at once from any screen, and since
     /// when.
@@ -669,6 +681,9 @@ impl App {
             message: None,
             tx,
             pages: cache::Pages::new(&env.dirs.cache),
+            ledger: Ledger::new(&env.dirs.cache),
+            held: None,
+            warned: HashSet::new(),
             env,
             fetching: HashMap::new(),
             ahead: ReadAhead::default(),
@@ -764,10 +779,52 @@ impl App {
             return Vec::new();
         }
         top.wake = None;
-        self.call_top(|screen| screen.wake())
+        let held = self.background_held();
+        self.call_top(|screen| {
+            screen.background(held);
+            screen.wake()
+        })
     }
 
     fn handle(&mut self, msg: Msg) -> Vec<Effect> {
+        let mut effects = self.handle_msg(msg);
+        effects.extend(self.low_note(&effects));
+        effects
+    }
+
+    /// The status-line warning for a GitHub budget a reply showed under
+    /// `spend::LOW`, once per budget and window, unless a screen's own
+    /// word is being said now: then it waits for the next message.
+    fn low_note(&mut self, effects: &[Effect]) -> Option<Effect> {
+        let speaks = effects
+            .iter()
+            .any(|e| matches!(e, Effect::Say(_) | Effect::Warn(_)));
+        let low = self.env.forge.running_low()?;
+        if speaks || !self.warned.insert((low.budget.clone(), low.reset)) {
+            return None;
+        }
+        Some(Effect::Warn(low.note()))
+    }
+
+    /// Whether work nobody asked for holds now: HemLock's spend this hour,
+    /// across every HemLock, is past `spend::SOFT_CAP`. The status line
+    /// says so as the hold starts.
+    fn background_held(&mut self) -> bool {
+        let until = self.ledger.held_until(crate::clock::now());
+        if let Some(until) = until
+            && self.held.is_none()
+        {
+            let at = until.to_zoned_datetime(jiff::tz::TimeZone::system());
+            self.say(format!(
+                "Over {SOFT_CAP} GitHub points this hour: reading ahead paused and checks slowed until {}",
+                at.strftime("%H:%M")
+            ));
+        }
+        self.held = until;
+        until.is_some()
+    }
+
+    fn handle_msg(&mut self, msg: Msg) -> Vec<Effect> {
         match msg {
             Msg::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => {
                 match self.preview.as_mut().and_then(|p| p.key(key)) {
@@ -1179,6 +1236,9 @@ impl App {
         let DetailKind::Pr(pr) = &detail.kind else {
             return;
         };
+        if self.background_held() {
+            return;
+        }
         if !self.patches.opened.contains(&cache::key(item)) {
             return;
         }
@@ -1213,6 +1273,9 @@ impl App {
         let Some((item, head)) = self.patches.next.take() else {
             return;
         };
+        if self.background_held() {
+            return;
+        }
         self.patches
             .started
             .insert((item.clone(), head.oid.clone()));
@@ -1277,6 +1340,10 @@ impl App {
     /// that part's age is theirs. While another item is read ahead, `item`
     /// waits for it, replacing any item already waiting.
     fn read_ahead(&mut self, item: ItemRef, kind: Kind) {
+        if self.background_held() {
+            self.ahead.next = None;
+            return;
+        }
         let jobs = crate::pulls::detail::page_jobs(&item, Some(kind == Kind::Prs));
         let now = crate::clock::now();
         let fresh = jobs
@@ -2602,6 +2669,36 @@ mod tests {
             calls,
             ["blobs", "diff", "head", "head"],
             "one diff, one blob call"
+        );
+    }
+
+    /// A reply that shows a GitHub budget under 200 warns on the status
+    /// line, once for that budget's window.
+    #[test]
+    fn a_budget_running_low_warns_once() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(github());
+        *fake.low.lock().unwrap() = Some(crate::forge::spend::Low {
+            budget: "graphql".into(),
+            remaining: 150,
+            reset: None,
+        });
+        let (mut app, rx) = app(home.path(), &fake);
+        open(&mut app, 7);
+        pump(&mut app, &rx, 1);
+        let said = app.message.take().map(|m| (m.text, m.warn));
+        assert_eq!(
+            said,
+            Some((
+                "GitHub: 150 GraphQL points left, shared with your other tools".to_owned(),
+                true
+            ))
+        );
+        settle(&mut app, &rx);
+        assert!(
+            app.message.is_none(),
+            "{:?}",
+            app.message.as_ref().map(|m| &m.text)
         );
     }
 

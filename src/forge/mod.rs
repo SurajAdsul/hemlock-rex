@@ -9,6 +9,7 @@ pub mod joblog;
 #[cfg(test)]
 pub mod meter;
 pub mod record;
+pub mod spend;
 
 pub use detail::*;
 pub use joblog::JobLog;
@@ -328,6 +329,12 @@ pub trait Forge: Send + Sync {
     fn detail(&self, item: &ItemRef) -> Result<(Detail, ItemThreads), ForgeError>;
     /// Review threads, unresolved first.
     fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>, ForgeError>;
+    /// GitHub's budget the latest replies showed lowest, while it's under
+    /// [`spend::LOW`]; read from heads already asked for, so it costs no
+    /// call.
+    fn running_low(&self) -> Option<spend::Low> {
+        None
+    }
     /// The checks on the head commit, failing groups first.
     fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError>;
     /// A finished job's log, its tail kept when it's long. A job that is

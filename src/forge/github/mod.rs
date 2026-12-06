@@ -13,6 +13,7 @@ use super::{
     Scope, Thread,
 };
 use gh::Gh;
+pub use query::points;
 use serde_json::{Value, json};
 
 /// Rows per list and per search. A whole listing of cli/cli takes 4 to 8 s
@@ -82,6 +83,10 @@ impl Forge for GitHub {
     fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>, ForgeError> {
         let data = self.gh.graphql(&query::threads(), item_vars(pr))?;
         detail::threads(&data).map_err(failed)
+    }
+
+    fn running_low(&self) -> Option<crate::forge::spend::Low> {
+        self.gh.running_low()
     }
 
     fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError> {

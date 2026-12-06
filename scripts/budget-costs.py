@@ -90,6 +90,12 @@ def variables_for(doc_name, owner, name, number, login):
              "assigned": f"is:pr is:open assignee:{login}"}
     if doc_name.startswith("RepoPrs"):
         return repo
+    if doc_name == "RepoIssues":
+        return {"owner": owner, "name": name, "states": ["OPEN"], "first": 50}
+    if doc_name == "QueueIssues":
+        return {"first": 50, "issuesAssigned": f"is:issue is:open assignee:{login}",
+                "issuesAuthored": f"is:issue is:open author:{login}",
+                "issuesMentioned": f"is:issue is:open mentions:{login}"}
     if doc_name.startswith("Queue"):
         return queue
     return item

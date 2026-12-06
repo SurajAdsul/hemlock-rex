@@ -1,6 +1,21 @@
 //! GraphQL documents. Each listing of PRs or issues is one document, so
 //! one round trip.
 
+/// What one request of a document costs in GraphQL points, by its
+/// operation name, as GitHub's `rateLimit(dryRun: true)` and
+/// `x-ratelimit-used` priced it on cli/cli (scripts/budget-costs.py,
+/// 2026-12-06): a full PR listing of a repo 3 and of the queue 6, the
+/// queue's issues 2, every other document 1, the least a query costs.
+/// Each document has a name of its own, so none is priced as another.
+pub fn points(operation: &str) -> u32 {
+    match operation {
+        "RepoPrs" => 3,
+        "QueuePrs" => 6,
+        "QueueIssues" => 2,
+        _ => 1,
+    }
+}
+
 /// The fields a PR row needs. `reviewDecision` is the slow one: about a
 /// second per 50 PRs on cli/cli (measured 2026-12-05).
 pub const PR: &str = "
@@ -29,10 +44,13 @@ fragment Issue on Issue {
 }";
 
 /// A repo's PRs, newest activity first, and the open PRs whose review is
-/// requested from the viewer or a team of theirs.
+/// requested from the viewer or a team of theirs. Named `RepoPrsQuick`
+/// with [`PR_QUICK`], so each document has a name of its own to be priced
+/// and recorded by.
 pub fn repo_prs(fragment: &str) -> String {
+    let quick = if fragment == PR_QUICK { "Quick" } else { "" };
     format!(
-        "query RepoPrs($owner: String!, $name: String!, $states: [PullRequestState!]!, $first: Int!,
+        "query RepoPrs{quick}($owner: String!, $name: String!, $states: [PullRequestState!]!, $first: Int!,
        $open: Boolean!, $reviewRequested: String!) {{
   viewer {{ login }}
   repository(owner: $owner, name: $name) {{
@@ -66,18 +84,24 @@ pub fn repo_issues() -> String {
 pub const QUEUE_PRS: [&str; 4] = ["authored", "reviewRequested", "reviewed", "assigned"];
 pub const QUEUE_ISSUES: [&str; 3] = ["issuesAssigned", "issuesAuthored", "issuesMentioned"];
 
-/// The viewer's PRs or issues across repos, one aliased search each.
+/// The viewer's PRs or issues across repos, one aliased search each:
+/// `QueuePrs`, `QueuePrsQuick` or `QueueIssues` by the fragment.
 pub fn queue(aliases: &[&str], fragment: &str) -> String {
     let vars: Vec<String> = aliases.iter().map(|a| format!("${a}: String!")).collect();
     let mut body = String::new();
     let name = if fragment == ISSUE { "Issue" } else { "Pr" };
+    let operation = match fragment {
+        ISSUE => "QueueIssues",
+        PR_QUICK => "QueuePrsQuick",
+        _ => "QueuePrs",
+    };
     for alias in aliases {
         body.push_str(&format!(
             "  {alias}: search(type: ISSUE, first: $first, query: ${alias}) {{ nodes {{ ...{name} }} }}\n"
         ));
     }
     format!(
-        "query Queue($first: Int!, {}) {{\n  viewer {{ login }}\n{body}}}{fragment}",
+        "query {operation}($first: Int!, {}) {{\n  viewer {{ login }}\n{body}}}{fragment}",
         vars.join(", ")
     )
 }
@@ -224,8 +248,10 @@ mod tests {
         let docs = serde_json::json!({
             "RepoPrs": super::repo_prs(super::PR),
             "RepoPrsQuick": super::repo_prs(super::PR_QUICK),
-            "Queue": super::queue_prs(super::PR),
-            "QueueQuick": super::queue_prs(super::PR_QUICK),
+            "QueuePrs": super::queue_prs(super::PR),
+            "QueuePrsQuick": super::queue_prs(super::PR_QUICK),
+            "RepoIssues": super::repo_issues(),
+            "QueueIssues": super::queue_issues(),
             "Detail": super::detail(),
             "Threads": super::threads(),
             "Checks": super::CHECKS,

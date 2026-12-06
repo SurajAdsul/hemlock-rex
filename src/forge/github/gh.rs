@@ -3,6 +3,7 @@
 
 use crate::forge::ForgeError;
 use crate::forge::record::{self, Counters, Record};
+use crate::forge::spend::{self, Ledger, Low};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -26,6 +27,11 @@ pub struct Gh {
     runner: Box<dyn Runner>,
     record: Option<Record>,
     gate: Mutex<Gate>,
+    /// Where each GraphQL request's price is counted, across HemLocks.
+    ledger: Option<Ledger>,
+    /// Each budget a reply showed under [`spend::LOW`], until one shows
+    /// more.
+    low: Mutex<HashMap<String, Low>>,
 }
 
 /// GitHub's rate limits as this process last heard them. The person's
@@ -76,25 +82,46 @@ fn budget(args: &[&str]) -> &'static str {
 
 impl Gh {
     pub fn new() -> Gh {
-        Gh::make(Box::new(Spawn), crate::paths::gh_record().map(Record::new))
+        let ledger = crate::paths::Dirs::from_env()
+            .ok()
+            .map(|dirs| Ledger::new(&dirs.cache));
+        Gh::make(
+            Box::new(Spawn),
+            crate::paths::gh_record().map(Record::new),
+            ledger,
+        )
     }
 
-    fn make(runner: Box<dyn Runner>, record: Option<Record>) -> Gh {
+    fn make(runner: Box<dyn Runner>, record: Option<Record>, ledger: Option<Ledger>) -> Gh {
         Gh {
             runner,
             record,
             gate: Mutex::default(),
+            ledger,
+            low: Mutex::default(),
         }
     }
 
     #[cfg(test)]
     pub fn with(runner: Box<dyn Runner>) -> Gh {
-        Gh::make(runner, None)
+        Gh::make(runner, None, None)
     }
 
     #[cfg(test)]
     pub fn recording(runner: Box<dyn Runner>, path: std::path::PathBuf) -> Gh {
-        Gh::make(runner, Some(Record::new(path)))
+        Gh::make(runner, Some(Record::new(path)), None)
+    }
+
+    #[cfg(test)]
+    pub fn charging(runner: Box<dyn Runner>, cache: &std::path::Path) -> Gh {
+        Gh::make(runner, None, Some(Ledger::new(cache)))
+    }
+
+    /// The budget the latest replies showed lowest, while it's under
+    /// [`spend::LOW`].
+    pub fn running_low(&self) -> Option<Low> {
+        let low = self.low.lock().unwrap_or_else(PoisonError::into_inner);
+        low.values().min_by_key(|low| low.remaining).cloned()
     }
 
     /// Runs one GraphQL document and returns its `data`; any `errors` fail
@@ -206,20 +233,64 @@ impl Gh {
             (String::new(), &reply.stdout[..])
         };
         reply.stdout = body.to_vec();
+        let counters = Counters::read(&head);
         if let Some(record) = &self.record {
             record.write(
                 &record::what(args, stdin),
-                &Counters::read(&head),
+                &counters,
                 reply.code,
                 timer.elapsed().as_millis(),
             );
         }
+        self.heard(&counters);
         match limit(&head, &reply, crate::clock::now()) {
             Some(limit) => Err(self.hold(started, limit)),
             None => {
                 self.answered(started, budget);
+                // GitHub answered a GraphQL request it didn't refuse, so
+                // it priced it: an api run's head says GitHub answered,
+                // and a gh subcommand's success does.
+                let priced = budget == "graphql"
+                    && if with_head {
+                        !head.is_empty()
+                    } else {
+                        reply.code == Some(0)
+                    };
+                if priced && let Some(ledger) = &self.ledger {
+                    let points = if with_head {
+                        crate::forge::github::points(&record::graphql_operation(stdin))
+                    } else {
+                        1
+                    };
+                    ledger.charge(points, crate::clock::now());
+                }
                 Ok((head, reply))
             }
+        }
+    }
+
+    /// Keeps the books on a reply's counters: a budget under
+    /// [`spend::LOW`] is kept to warn of, and one that shows more again
+    /// (its window turned) is let go.
+    fn heard(&self, counters: &Counters) {
+        let (Some(budget), Some(remaining)) = (&counters.budget, counters.remaining) else {
+            return;
+        };
+        let mut low = self.low.lock().unwrap_or_else(PoisonError::into_inner);
+        if remaining < spend::LOW {
+            let reset = counters
+                .reset
+                .and_then(|at| Timestamp::from_second(at).ok());
+            low.insert(
+                budget.clone(),
+                Low {
+                    budget: budget.clone(),
+                    remaining,
+                    reset,
+                },
+            );
+        } else {
+            low.remove(budget);
         }
     }
 
@@ -928,6 +999,70 @@ mod tests {
             Ok(json!({}))
         );
         assert!(replies.replies.lock().unwrap().is_empty());
+    }
+
+    /// Each GraphQL request GitHub answered and didn't refuse counts its
+    /// document's price toward the hour's spend, shared through the cache
+    /// folder; REST requests and refusals count nothing.
+    #[test]
+    fn graphql_requests_count_their_price_toward_the_hours_spend() {
+        crate::clock::set(at(0));
+        let dir = tempfile::tempdir().unwrap();
+        let replies = turns([
+            graphql_ok(),
+            graphql_ok(),
+            rest_ok(),
+            Replay::ok(""),
+            spent("graphql", at(1800)),
+        ]);
+        let gh = Gh::charging(Box::new(replies.clone()), dir.path());
+        gh.graphql("query RepoPrs($owner: String!) { x }", json!({}))
+            .unwrap();
+        gh.graphql("query Detail($owner: String!) { x }", json!({}))
+            .unwrap();
+        gh.rest("GET", "repos/o/r/pulls/7", None).unwrap();
+        gh.text(&["pr", "ready", "7", "-R", "o/r"]).unwrap();
+        assert!(gh.graphql("query Checks { x }", json!({})).is_err());
+        assert!(replies.replies.lock().unwrap().is_empty());
+        let spent = crate::forge::spend::Ledger::new(dir.path()).spent(at(0));
+        assert_eq!(spent, 3 + 1 + 1, "RepoPrs, Detail and gh pr ready");
+    }
+
+    /// A reply under 200 left on either budget is kept to warn of, from
+    /// the head already asked for; a reply with more lets it go.
+    #[test]
+    fn a_budget_running_low_is_kept_until_a_reply_shows_more() {
+        let left = |budget: &str, remaining: u32| {
+            Replay::ok(format!(
+                "HTTP/2.0 200 OK\nX-Ratelimit-Remaining: {remaining}\r\nX-Ratelimit-Reset: {}\r\n\
+                 X-Ratelimit-Resource: {budget}\r\n\r\n{{\"data\":{{\"a\":1}}}}",
+                at(1800).as_second()
+            ))
+        };
+        let replies = turns([
+            left("graphql", 4000),
+            left("core", 150),
+            left("graphql", 120),
+            left("core", 4999),
+        ]);
+        let gh = Gh::with(Box::new(replies));
+        gh.graphql("q", json!({})).unwrap();
+        assert_eq!(gh.running_low(), None);
+        gh.rest("GET", "x", None).unwrap();
+        let core = Low {
+            budget: "core".into(),
+            remaining: 150,
+            reset: Some(at(1800)),
+        };
+        assert_eq!(gh.running_low(), Some(core));
+        gh.graphql("q", json!({})).unwrap();
+        assert_eq!(
+            gh.running_low().map(|l| l.remaining),
+            Some(120),
+            "the lowest"
+        );
+        gh.rest("GET", "x", None).unwrap();
+        assert_eq!(gh.running_low().map(|l| l.budget), Some("graphql".into()));
     }
 
     /// A clock behind GitHub's, or a long `Retry-After`, can't hold

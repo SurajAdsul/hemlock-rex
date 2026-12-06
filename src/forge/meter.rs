@@ -12,9 +12,11 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Call {
     ListQuick,
+    ListQueueQuick,
     ListRepo,
     ListQueue,
     ListIssues,
+    ListQueueIssues,
     Detail,
     Threads,
     Checks,
@@ -31,24 +33,27 @@ pub enum Call {
 }
 
 impl Call {
-    /// GraphQL points and REST requests: what GitHub's own counters
-    /// (`x-ratelimit-used`) and `rateLimit(dryRun: true)` said on
-    /// cli/cli#15111 and microsoft/vscode#352226, 2026-12-06. A `Detail`
-    /// that carries a PR's review threads prices 1, as without them
-    /// (`rateLimit(dryRun: true)` on cli/cli#15111, 2026-12-06); `Threads`
-    /// is now only what asks for threads alone. A 304 moved the core
-    /// counter by 0 in 10 tries. Issue listings weren't measured: a GraphQL
-    /// query costs at least 1 point.
-    const fn cost(self) -> (u32, u32) {
-        match self {
-            Call::ListQuick => (1, 0),
-            Call::ListRepo => (3, 0),
-            Call::ListQueue => (6, 0),
-            Call::ListIssues => (1, 0),
-            Call::Detail | Call::Threads | Call::Checks | Call::Head | Call::Blobs => (1, 0),
-            Call::Diff | Call::JobLog | Call::StepsChanged => (0, 1),
-            Call::StepsUnchanged | Call::Write => (0, 0),
-        }
+    /// GraphQL points and REST requests. A GraphQL call costs what its
+    /// document does (`github::points`, the table the live count charges
+    /// by too); a REST call 1, but a 304 moved the core counter by 0 in
+    /// 10 tries (2026-12-06).
+    fn cost(self) -> (u32, u32) {
+        let document = match self {
+            Call::Diff | Call::JobLog | Call::StepsChanged => return (0, 1),
+            Call::StepsUnchanged | Call::Write => return (0, 0),
+            Call::ListQuick => "RepoPrsQuick",
+            Call::ListQueueQuick => "QueuePrsQuick",
+            Call::ListRepo => "RepoPrs",
+            Call::ListQueue => "QueuePrs",
+            Call::ListIssues => "RepoIssues",
+            Call::ListQueueIssues => "QueueIssues",
+            Call::Detail => "Detail",
+            Call::Threads => "Threads",
+            Call::Checks => "Checks",
+            Call::Head => "Head",
+            Call::Blobs => "Blobs",
+        };
+        (super::github::points(document), 0)
     }
 }
 
@@ -141,8 +146,10 @@ impl Forge for Metered {
         depth: Depth,
     ) -> Result<Listing, ForgeError> {
         let call = match (kind, depth, scope) {
-            (Kind::Issues, _, _) => Call::ListIssues,
-            (Kind::Prs, Depth::Quick, _) => Call::ListQuick,
+            (Kind::Issues, _, Scope::Repo(_)) => Call::ListIssues,
+            (Kind::Issues, _, Scope::Queue) => Call::ListQueueIssues,
+            (Kind::Prs, Depth::Quick, Scope::Repo(_)) => Call::ListQuick,
+            (Kind::Prs, Depth::Quick, Scope::Queue) => Call::ListQueueQuick,
             (Kind::Prs, Depth::Full, Scope::Repo(_)) => Call::ListRepo,
             (Kind::Prs, Depth::Full, Scope::Queue) => Call::ListQueue,
         };
@@ -155,6 +162,10 @@ impl Forge for Metered {
 
     fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>, ForgeError> {
         self.charge(|| self.inner.threads(pr), |_| Call::Threads)
+    }
+
+    fn running_low(&self) -> Option<spend::Low> {
+        self.inner.running_low()
     }
 
     fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError> {

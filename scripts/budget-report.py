@@ -6,8 +6,10 @@ GitHub's counters move for every tool on the token, so over a long run
 they include other tools' spend; the record lists only HemLock's own
 requests. Each GraphQL request is priced by what its query measured
 (scripts/budget-costs.py, 2026-12-06: the full repo listing 3, the full
-queue 6, every other document 1); a REST request costs 1 unless GitHub
-answered 304, which moved the core counter by 0.
+queue 6, the queue's issues 2, every other document 1, as
+`github::points` has it); a REST request costs 1 unless GitHub answered
+304, which moved the core counter by 0. Records from before the queue's
+documents had names of their own say `Queue` for all three.
 
     python3 scripts/budget-report.py DIR
 """
@@ -17,7 +19,7 @@ import json
 import os
 import sys
 
-FULL = {"RepoPrs": 3, "Queue": 6}
+FULL = {"RepoPrs": 3, "QueuePrs": 6, "QueueIssues": 2, "Queue": 6}
 
 
 def price(line):

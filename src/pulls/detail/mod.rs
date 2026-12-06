@@ -127,6 +127,8 @@ const POLL: Duration = poll::FIRST;
 /// The checks' own wait while a job is open: its steps stay live on the
 /// poll's waits, by REST asks whose unchanged answers cost nothing, while
 /// the list under it, a GraphQL point an ask, is asked for every 2 min.
+/// The same while HemLock is past its hourly spend
+/// (`Screen::background`): the poll's longest wait.
 const CHECKS_GAP: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
 
 /// What the keys do right now: browse, or answer a prompt.
@@ -230,6 +232,8 @@ pub struct Detail {
     poll: Poll,
     /// When the checks were last asked for, for [`CHECKS_GAP`].
     checks_asked: jiff::Timestamp,
+    /// HemLock is past its hourly spend: the checks keep [`CHECKS_GAP`].
+    capped: bool,
     /// When the open job's log, which failed to load, or its steps, which
     /// came behind the checks, are asked for again; not inside a rate
     /// limit's pause.
@@ -266,6 +270,7 @@ impl Detail {
             log: None,
             poll: Poll::new(now()),
             checks_asked: now(),
+            capped: false,
             retry_at: None,
             mode: Mode::Browse,
             busy: None,
@@ -500,11 +505,12 @@ impl Detail {
         }
     }
 
-    /// When the checks are next asked for while a job is open and the
-    /// poll watches; `None` while they ride the poll's own waits.
+    /// When the checks are next asked for while a job is open or HemLock
+    /// is past its hourly spend, and the poll watches; `None` while they
+    /// ride the poll's own waits.
     fn checks_due(&self) -> Option<jiff::Timestamp> {
         let watching = self.tab == Tab::Checks && self.poll.next().is_some();
-        (self.log.is_some() && watching)
+        ((self.log.is_some() || self.capped) && watching)
             .then(|| self.poll.not_before(self.checks_asked + CHECKS_GAP))
     }
 
@@ -1295,6 +1301,10 @@ impl Screen for Detail {
         effects.extend(steps.map(|(job, etag)| self.fetch_steps(job, etag)));
         effects.extend(self.arm(now));
         effects
+    }
+
+    fn background(&mut self, held: bool) {
+        self.capped = held;
     }
 
     fn draw(&self, frame: &mut Frame, area: Rect, paint: Paint) {

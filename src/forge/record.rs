@@ -127,11 +127,7 @@ impl Record {
 /// operation name, or the REST method and path.
 pub fn what(args: &[&str], stdin: &[u8]) -> String {
     if args.get(1) == Some(&"graphql") || args.contains(&"graphql") {
-        let name = serde_json::from_slice::<Value>(stdin)
-            .ok()
-            .and_then(|body| body["query"].as_str().map(operation))
-            .unwrap_or_else(|| "?".to_owned());
-        return format!("graphql {name}");
+        return format!("graphql {}", graphql_operation(stdin));
     }
     if args.first() != Some(&"api") {
         return args.join(" ");
@@ -157,6 +153,15 @@ pub fn what(args: &[&str], stdin: &[u8]) -> String {
         ""
     };
     format!("{method} {path}{accept}{tagged}")
+}
+
+/// The operation name of the GraphQL document in a request body, `?` if
+/// it has none.
+pub fn graphql_operation(stdin: &[u8]) -> String {
+    serde_json::from_slice::<Value>(stdin)
+        .ok()
+        .and_then(|body| body["query"].as_str().map(operation))
+        .unwrap_or_else(|| "?".to_owned())
 }
 
 /// A document's operation name: `Checks` in `query Checks($owner: …`.

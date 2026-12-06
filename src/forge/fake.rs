@@ -58,6 +58,8 @@ pub struct Fake {
     /// A post waits while a test holds this, as gh does on a stalled
     /// network; it's counted in `posted` first.
     pub post_gate: Mutex<()>,
+    /// What `running_low` says, as GitHub's counters would.
+    pub low: Mutex<Option<spend::Low>>,
 }
 
 impl Fake {
@@ -106,6 +108,10 @@ impl Forge for Fake {
     fn threads(&self, item: &ItemRef) -> Result<Vec<Thread>, ForgeError> {
         self.ask("threads", item);
         Ok(self.threads.clone())
+    }
+
+    fn running_low(&self) -> Option<spend::Low> {
+        self.low.lock().unwrap().clone()
     }
 
     fn checks(&self, item: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError> {
