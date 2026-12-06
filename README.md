@@ -177,7 +177,7 @@ A PR opens in five tabs: **Summary**, **Timeline**, **Comments**, **Checks**, an
 | R | Reload |
 | q, Esc | Go back to the list, or quit |
 
-**Checks** lists each workflow's checks under its name, failing ones first, with a tally on top. Enter opens a check as GitHub's checks page does: its steps, with the failed step open to its own part of the log, scrolled to its last error. While a check runs, the tab refreshes every 10 seconds; GitHub has a job's log only once the job finishes. A check from another service (a commit status or another app's check) has no log here, and `o` opens its page.
+**Checks** lists each workflow's checks under its name, failing ones first, with a tally on top. Enter opens a check as GitHub's checks page does: its steps, with the failed step open to its own part of the log, scrolled to its last error. While a check runs, the tab refreshes every 10 seconds, less often (up to every 2 minutes) while nothing changes. It stops after 15 minutes when the only checks left are queued or waiting, or after 2 hours, and pauses when GitHub's rate limit says so; `R` checks again. GitHub has a job's log only once the job finishes. A check from another service (a commit status or another app's check) has no log here, and `o` opens its page.
 
 | Key in an open check | Action |
 |---|---|
