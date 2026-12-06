@@ -1500,10 +1500,15 @@ impl DiffScreen {
         else {
             return Vec::new();
         };
+        let first = self.select_from.map(|from| from.min(self.cursor));
         let id = self.save_box(purpose, editor.body());
         let mut effects = self.save();
         if ask {
             effects.extend(self.deliver(id));
+            // As leaf does, the cursor goes to the first line asked about.
+            if let Some(first) = first {
+                self.cursor = first;
+            }
         } else {
             effects.push(Effect::Say(match self.review.get(id).map(|c| &c.target) {
                 Some(Target::Line { file, start, end }) => format!(
@@ -3324,7 +3329,7 @@ mod tests {
             said(&early),
             [
                 "Not posted yet: still checking that this is o/r#7's current diff; \
-              p posts it once that's done"
+              posting works once that's done"
             ]
         );
         deliver_current(&mut screen, &stages[1]);
@@ -3353,7 +3358,7 @@ mod tests {
         assert_eq!(post_of(&effects), None);
         assert!(
             matches!(effects.as_slice(), [Effect::Warn(w)]
-                if w == "Not posted: this may not be o/r#7's current diff; r reloads it, then p posts"),
+                if w == "Not posted: this may not be o/r#7's current diff; r reloads it, then post again"),
             "{effects:?}"
         );
     }

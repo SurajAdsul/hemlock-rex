@@ -480,3 +480,15 @@ fn a_question_from_the_rex_palette_is_asked_at_once_about_the_line() {
         }
     ));
 }
+
+#[test]
+fn after_an_ask_the_cursor_goes_to_the_first_line_asked_about() {
+    let (_repo, mut screen) = rust_screen();
+    to_text(&mut screen, "let v29");
+    let first = screen.cursor;
+    typed(&mut screen, "Vj@why");
+    assert_ne!(screen.cursor, first);
+    assert!(sent(&press(&mut screen, KeyCode::Enter)).is_some());
+    assert_eq!(screen.cursor, first);
+    assert_eq!(screen.select_from, None);
+}

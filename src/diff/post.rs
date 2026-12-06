@@ -37,13 +37,13 @@ pub fn refusal(
         Standing::Current => {}
         Standing::Checking => {
             return Some(vec![Effect::Say(format!(
-                "Not posted yet: still checking that this is {}'s current diff; p posts it once that's done",
+                "Not posted yet: still checking that this is {}'s current diff; posting works once that's done",
                 pr.item
             ))]);
         }
         Standing::Unsure => {
             return Some(vec![Effect::Warn(format!(
-                "Not posted: this may not be {}'s current diff; r reloads it, then p posts",
+                "Not posted: this may not be {}'s current diff; r reloads it, then post again",
                 pr.item
             ))]);
         }
