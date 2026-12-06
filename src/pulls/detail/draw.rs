@@ -16,7 +16,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use std::cell::Cell;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const INDENT: &str = "   ";
 
@@ -203,23 +203,33 @@ fn header(d: &Detail, width: usize, now: jiff::Timestamp) -> Vec<Line<'static>> 
     lines
 }
 
-/// `title` word-wrapped to `room` columns on at most two rows, the second
-/// cut with `…` when it doesn't all fit.
+/// `title` wrapped to `room` columns on at most two rows, the second cut
+/// with `…` when it doesn't all fit. The first row ends at a space, or
+/// between two wide characters, as CJK has no spaces; failing both, it
+/// breaks inside a word.
 fn title_rows(title: &str, room: usize) -> Vec<String> {
-    let mut rows = vec![String::new()];
-    for word in title.split_whitespace() {
-        let last = rows.len() == 2;
-        let row = rows.last_mut().expect("starts with a row");
-        if row.is_empty() {
-            row.push_str(word);
-        } else if last || row.width() + 1 + word.width() <= room {
-            row.push(' ');
-            row.push_str(word);
-        } else {
-            rows.push(word.to_owned());
-        }
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.width() <= room {
+        return vec![title];
     }
-    rows.iter().map(|row| truncate(row, room)).collect()
+    let (mut used, mut fit, mut wide, mut cut) = (0, 0, false, None);
+    for (at, ch) in title.char_indices() {
+        let width = ch.width().unwrap_or(0);
+        if at > 0 && (ch == ' ' || wide && width == 2) {
+            cut = Some(at);
+        }
+        if used + width > room {
+            break;
+        }
+        (used, fit, wide) = (used + width, at + ch.len_utf8(), width == 2);
+    }
+    let first_char = title.chars().next().map_or(0, char::len_utf8);
+    let (first, rest) = title.split_at(cut.unwrap_or(fit.max(first_char)));
+    [first.trim_end(), rest.trim_start()]
+        .iter()
+        .filter(|row| !row.is_empty())
+        .map(|row| truncate(row, room))
+        .collect()
 }
 
 fn tab_bar(d: &Detail, width: usize) -> Paragraph<'static> {

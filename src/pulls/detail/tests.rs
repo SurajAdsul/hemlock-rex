@@ -743,3 +743,55 @@ fn a_wide_pane_centres_the_page_and_its_key_line() {
         "nothing right of the column"
     );
 }
+
+#[test]
+fn a_narrow_key_line_drops_whole_hints_and_keeps_the_help_key() {
+    let d = pr();
+    for width in [40, 60, 80] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        terminal
+            .draw(|f| crate::view::app::draw_screen(f, &d, None, now()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let keys: String = (0..width).map(|x| buffer[(x, 19)].symbol()).collect();
+        let full = draw::keys(&d).to_string();
+        let hints: Vec<&str> = full.trim().split(" · ").collect();
+        let parts: Vec<&str> = keys.trim().split(" · ").collect();
+        assert_eq!(parts.last(), Some(&"? keys"), "{keys:?}");
+        assert!(parts.len() < hints.len(), "{keys:?}");
+        let (shown, help) = parts.split_at(parts.len() - 1);
+        assert_eq!(shown, &hints[..shown.len()], "{keys:?}");
+        assert_eq!(help, ["? keys"]);
+    }
+}
+
+#[test]
+fn a_title_without_spaces_still_wraps_to_its_second_line() {
+    let mut d = pr();
+    let cjk = "日本語のタイトルを二行目まで折り返して表示するためのとても長いテキストです";
+    let long_word = format!("{} and more", "x".repeat(70));
+    for title in [cjk.to_owned(), long_word] {
+        d.detail.value.as_mut().unwrap().title = title.clone();
+        let shown = screen(&d, 40, 20);
+        let lines: Vec<&str> = shown.lines().collect();
+        // A wide character's second cell reads as a space.
+        assert!(
+            lines[1].chars().count() >= 38 && !lines[1].contains('…'),
+            "the first line fills up: {shown}"
+        );
+        assert!(
+            lines[2].starts_with("   ") && lines[2].ends_with('…'),
+            "{shown}"
+        );
+        assert!(lines[3].contains("cli/cli#15111"), "{shown}");
+    }
+    d.detail.value.as_mut().unwrap().title =
+        "Fix 日本語 handling in the very long title here".into();
+    let shown = screen(&d, 40, 20);
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(
+        lines[1], "   Fix 日 本 語  handling in the very long",
+        "{shown}"
+    );
+    assert_eq!(lines[2], "   title here", "{shown}");
+}

@@ -44,3 +44,55 @@ pub fn truncate(text: &str, room: usize) -> String {
     out.push('…');
     out
 }
+
+/// `line` without its leading spaces, and how many there were.
+pub fn unindent(mut line: Line<'static>) -> (usize, Line<'static>) {
+    let mut indent = 0;
+    for span in &mut line.spans {
+        let text = span.content.trim_start_matches(' ');
+        indent += span.content.len() - text.len();
+        let rest = !text.is_empty();
+        span.content = text.to_owned().into();
+        if rest {
+            break;
+        }
+    }
+    line.spans.retain(|span| !span.content.is_empty());
+    (indent, line)
+}
+
+/// A key line, one style with its hints joined by ` · `, cut to `room`
+/// columns by dropping whole hints from its end; `? keys`, which lists
+/// them all, stays last.
+pub fn fit_hints(keys: Line<'static>, room: usize) -> Line<'static> {
+    if keys.width() <= room {
+        return keys;
+    }
+    let style = keys
+        .spans
+        .first()
+        .map_or(keys.style, |s| keys.style.patch(s.style));
+    let text: String = keys.spans.iter().map(|s| s.content.as_ref()).collect();
+    let mut hints: Vec<&str> = text.split(HINT_GAP).collect();
+    let help = hints
+        .iter()
+        .position(|&hint| hint == HELP)
+        .map(|at| hints.remove(at));
+    let line = |n: usize| {
+        hints[..n]
+            .iter()
+            .copied()
+            .chain(help)
+            .collect::<Vec<_>>()
+            .join(HINT_GAP)
+    };
+    let shown = (0..=hints.len())
+        .rev()
+        .map(line)
+        .find(|line| line.width() <= room)
+        .unwrap_or_default();
+    Line::from(Span::styled(shown, style))
+}
+
+const HINT_GAP: &str = " · ";
+const HELP: &str = "? keys";

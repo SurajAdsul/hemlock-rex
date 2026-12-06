@@ -431,12 +431,22 @@ impl Screen for List {
     }
 
     fn draw(&self, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
+        // A short pane loses the blank lines, top first, then the blank
+        // after each row and then the details, before the cursor's row
+        // would no longer fit.
+        let row_height: u16 = match area.height {
+            5.. => 3,
+            4 => 2,
+            _ => 1,
+        };
+        let blanks = area.height.saturating_sub(2 + row_height).min(3);
+        let blank = |kept: bool| Constraint::Length(u16::from(kept));
         let [_, header, _, filter, _, body] = Layout::vertical([
+            blank(blanks >= 3),
             Constraint::Length(1),
+            blank(blanks >= 2),
             Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
+            blank(blanks >= 1),
             Constraint::Fill(1),
         ])
         .areas(area);
@@ -469,18 +479,16 @@ impl Screen for List {
             .enumerate()
             .map(|(i, entry)| {
                 let marked = Some(i) == selected;
-                match entry {
-                    Entry::Header(section, count) => {
-                        ListItem::new(section_line(*section, *count, width))
-                    }
-                    Entry::Pr(pr) => ListItem::new(pr_lines(pr, queue, marked, width, now)),
-                    Entry::Issue(issue) => {
-                        ListItem::new(issue_lines(issue, queue, marked, width, now))
-                    }
-                }
+                let mut lines = match entry {
+                    Entry::Header(section, count) => section_line(*section, *count, width).into(),
+                    Entry::Pr(pr) => pr_lines(pr, queue, marked, width, now),
+                    Entry::Issue(issue) => issue_lines(issue, queue, marked, width, now),
+                };
+                lines.lines.truncate(usize::from(row_height));
+                ListItem::new(lines)
             })
             .collect();
-        self.page.set(usize::from(body.height / 3).max(1));
+        self.page.set(usize::from(body.height / row_height).max(1));
         let mut state = ListState::default()
             .with_offset(self.offset.get())
             .with_selected(selected);
@@ -1195,6 +1203,92 @@ mod tests {
             line(&wide, "⏎ open").ends_with("esc quit"),
             "the key line runs on past the column rather than cut a hint"
         );
+    }
+
+    #[test]
+    fn a_short_pane_drops_blank_lines_before_it_hides_the_cursor_row() {
+        let mut list = loaded(vec![row(3), row(4), row(5)]);
+        list.key(key(KeyCode::Down));
+        for height in 5..=14 {
+            let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+            terminal
+                .draw(|f| crate::view::app::draw_screen(f, &list, None, now()))
+                .unwrap();
+            let shown = text_of(&terminal, 80, height);
+            let marked: Vec<&str> = shown.lines().filter(|l| l.contains('▌')).collect();
+            assert!(
+                marked.first().is_some_and(|l| l.contains("PR ")),
+                "the cursor's title at 80×{height}:\n{shown}"
+            );
+            if height >= 6 {
+                assert!(
+                    marked.get(1).is_some_and(|l| l.contains("someone")),
+                    "the cursor's details at 80×{height}:\n{shown}"
+                );
+            }
+            assert!(shown.contains("Pull requests"), "{shown}");
+        }
+    }
+
+    fn drawn(list: &List, message: Option<(&str, bool)>, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|f| crate::view::app::draw_screen(f, list, message, now()))
+            .unwrap();
+        text_of(&terminal, width, height)
+    }
+
+    #[test]
+    fn the_key_line_keeps_every_hint_a_full_width_line_would_and_cuts_none() {
+        let list = loaded(vec![row(3)]);
+        let full = list.keys().to_string();
+        let hints: Vec<&str> = full.trim().split(" · ").collect();
+        for width in 30..=220 {
+            let shown = drawn(&list, None, width, 12);
+            let keys = shown.lines().last().unwrap();
+            assert!(keys.width() <= usize::from(width), "{keys:?}");
+            let parts: Vec<&str> = keys.trim().split(" · ").collect();
+            assert_eq!(
+                parts,
+                hints[..parts.len()],
+                "whole hints at {width}: {keys:?}"
+            );
+            // As many as a line one column in from the pane's edge holds.
+            let room = usize::from(width) - 1;
+            let whole = (1..=hints.len())
+                .take_while(|&n| hints[..n].join(" · ").width() <= room)
+                .count();
+            assert!(parts.len() >= whole, "{width}: {keys:?}");
+        }
+        let keys = drawn(&list, None, 150, 12)
+            .lines()
+            .last()
+            .unwrap()
+            .to_owned();
+        assert!(keys.ends_with("esc quit"), "{keys:?}");
+        assert_eq!(keys.width(), 150, "as near the column as fits: {keys:?}");
+    }
+
+    #[test]
+    fn a_long_message_wraps_with_every_line_indented() {
+        let list = loaded(vec![row(3)]);
+        let message = "Couldn't send: the agent pane closed before the prompt arrived there";
+        let shown = drawn(&list, Some((message, true)), 40, 14);
+        let lines: Vec<&str> = shown
+            .lines()
+            .filter(|l| {
+                ["Couldn't", "closed", "arrived"]
+                    .iter()
+                    .any(|w| l.contains(w))
+            })
+            .collect();
+        assert!(lines.len() >= 2, "{shown}");
+        for line in lines {
+            assert!(
+                line.starts_with("   ") && !line.starts_with("    "),
+                "{shown}"
+            );
+        }
     }
 
     #[test]

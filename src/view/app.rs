@@ -6,6 +6,7 @@
 //! terminal, `gh` or Rex.
 
 use super::control::{self, Incoming, Request};
+use super::line;
 use crate::forge::{
     Action, CheckGroup, Depth, Detail, Forge, ForgeError, ItemRef, ItemState, Kind, Listing, Scope,
     Thread,
@@ -515,9 +516,11 @@ impl App {
 }
 
 /// `top` above its status line (a message, `(text, warn)`, when there is
-/// one) and its key line. A page screen draws in the centred page column,
-/// and its status and key lines start at the column's left edge but may
-/// run on to the pane's, so no key hint is cut.
+/// one) and its key line. A page screen draws in the centred page column.
+/// The status and key lines start at the column's edge when they fit from
+/// there, else further left, down to one column in from the pane's edge.
+/// A status line that fits nowhere wraps from the column's edge, every
+/// line indented; a key line drops whole hints from its end to fit.
 pub fn draw_screen(
     frame: &mut Frame,
     top: &dyn Screen,
@@ -526,37 +529,61 @@ pub fn draw_screen(
 ) {
     let pane = frame.area();
     let column = if top.page() { page_column(pane) } else { pane };
-    // A message starts where the screen's own status line does.
-    let pad = if top.page() { "   " } else { " " };
-    let status_line = match message {
-        Some((text, true)) => Line::from(format!("{pad}{text}")).fg(Color::Red),
-        Some((text, false)) => Line::from(format!("{pad}{text}")).fg(Color::Cyan),
-        None => top.status(now),
+    let (status_indent, status_line) = match message {
+        // A message starts where the screen's own status line does.
+        Some((text, warn)) => {
+            let colour = if warn { Color::Red } else { Color::Cyan };
+            let indent = if top.page() { 3 } else { 1 };
+            (indent, Line::from(text.to_owned()).fg(colour))
+        }
+        None => line::unindent(top.status(now)),
     };
-    let lines = Rect {
-        width: pane.right() - column.x,
-        ..column
+    let (keys_indent, keys) = line::unindent(top.keys());
+    let right = pane.right();
+    let edge = (pane.x + 1).min(right);
+    // Where a line `width` wide that's indented `indent` starts.
+    let natural = |indent: usize| column.x.saturating_add(indent as u16).min(right);
+    let start = |indent: usize, width: usize| {
+        let at = natural(indent);
+        let shifted = usize::from(right).saturating_sub(width) as u16;
+        if usize::from(at) + width <= usize::from(right) || shifted < edge {
+            at
+        } else {
+            shifted
+        }
     };
+    let keys = line::fit_hints(keys, usize::from(right - natural(keys_indent).min(edge)));
+    let status_x = start(status_indent, status_line.width());
+    let keys_x = start(keys_indent, keys.width());
     let rows = status_line
         .width()
-        .div_ceil(usize::from(lines.width.max(1)))
+        .div_ceil(usize::from((right - status_x).max(1)))
         .clamp(1, 3) as u16;
     let [body, status, footer] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(rows),
         Constraint::Length(1),
     ])
-    .areas(lines);
-    let body = Rect {
-        width: column.width,
-        ..body
+    .areas(pane);
+    let from = |x: u16, area: Rect| Rect {
+        x,
+        width: right - x,
+        ..area
     };
-    top.draw(frame, body, now);
+    top.draw(
+        frame,
+        Rect {
+            x: column.x,
+            width: column.width,
+            ..body
+        },
+        now,
+    );
     frame.render_widget(
         Paragraph::new(status_line).wrap(Wrap { trim: false }),
-        status,
+        from(status_x, status),
     );
-    frame.render_widget(top.keys(), footer);
+    frame.render_widget(keys, from(keys_x, footer));
 }
 
 pub fn open_browser(url: &str) -> Result<()> {
