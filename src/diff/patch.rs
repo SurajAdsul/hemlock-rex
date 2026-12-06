@@ -74,8 +74,11 @@ pub struct Line {
     pub no_eol: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a diff line is; a comment keeps it with each line it's on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
+    #[default]
     Context,
     Removed,
     Added,

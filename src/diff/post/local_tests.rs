@@ -600,7 +600,7 @@ fn a_comment_whose_code_moved_says_so_and_isnt_posted() {
         .expect("a copy");
     assert!(
         text.starts_with("app.rs:2 as it read when commented on (it has changed since)")
-            && text.contains("```diff\n B\n```\n\nthis B is wrong")
+            && text.contains("```diff\n+B\n```\n\nthis B is wrong")
             && !text.contains("INSERTED"),
         "{text}"
     );
@@ -819,4 +819,36 @@ fn a_comment_on_lines_outside_the_hunks_keeps_them_and_knows_when_they_change() 
         text.contains("line 7") && !text.contains("line seven"),
         "quotes what it was written on: {text}"
     );
+}
+
+#[test]
+fn a_moved_comments_old_code_keeps_its_marks_and_each_line_once() {
+    let repo = repo(|repo| {
+        repo.write("app.rs", "a\nb\nb\nc\nd\n");
+        repo.commit("five");
+        repo.write("app.rs", "a\nNEW\nb\nb\nd\n");
+    });
+    let state = tempfile::tempdir().unwrap();
+    let mut screen = screen(&repo, state.path(), Mode::Inline);
+    let (onto_new, select_down_to_c) = ("jj", "Vjjj");
+    press(
+        &mut screen,
+        &[onto_new, select_down_to_c, "cright to left\r"].concat(),
+    );
+    assert_eq!(
+        saved(state.path(), &key_of(&repo)).place(),
+        "app.rs:2-4 (old)",
+        "from the added line down to the removed one"
+    );
+    repo.write("app.rs", "TOP\na\nNEW\nb\nb\nd\n");
+    reload(&mut screen, &repo);
+    let copied = press(&mut screen, "my");
+    let text = copied
+        .iter()
+        .find_map(|e| match e {
+            Effect::Copy { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("a copy");
+    assert!(text.contains("```diff\n+NEW\n b\n b\n-c\n```"), "{text}");
 }

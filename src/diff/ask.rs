@@ -67,6 +67,7 @@ pub fn quoted(file: &FileDiff, start: LineNo, end: LineNo) -> Option<Vec<Quoted>
                         side,
                         no,
                         text: line.text.clone(),
+                        kind: line.kind,
                     })
                 })
             })
@@ -92,6 +93,7 @@ pub fn outside(contents: &Contents, start: LineNo, end: LineNo) -> Option<Vec<Qu
                 side: start.side,
                 no,
                 text: text.get(no.checked_sub(1)? as usize)?.clone(),
+                kind: Kind::Context,
             })
         })
         .collect()
@@ -401,7 +403,8 @@ mod tests {
             Some(vec![Quoted {
                 side: Side::New,
                 no: 3,
-                text: "three".into()
+                text: "three".into(),
+                kind: Kind::Context,
             }])
         );
         let target = Target::Line {

@@ -3,7 +3,7 @@
 //! plus the source, so `hl diff --staged` and `hl diff` keep separate notes,
 //! and every worktree of a repo shares them.
 
-use super::patch::fnv1a;
+use super::patch::{Kind, fnv1a};
 use crate::paths::write_atomic;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -254,12 +254,19 @@ impl From<State> for StateJson {
     }
 }
 
-/// A line a comment is on, numbered on one side, as the diff showed it.
+/// A line a comment is on, numbered on one side, as the diff showed it:
+/// unchanged, removed or added.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quoted {
     pub side: Side,
     pub no: u32,
     pub text: String,
+    #[serde(default, skip_serializing_if = "is_context")]
+    pub kind: Kind,
+}
+
+fn is_context(kind: &Kind) -> bool {
+    *kind == Kind::Context
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

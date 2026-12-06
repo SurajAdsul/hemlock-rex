@@ -994,21 +994,34 @@ impl DiffScreen {
         self.code_of(file, *start, *end)
     }
 
-    /// The lines a comment whose code has moved was written on, each once:
-    /// an unchanged line kept on both sides shows once.
+    /// The lines a comment whose code has moved was written on, as patch
+    /// text, each once: an unchanged line kept on both sides, in either
+    /// order, shows once.
     fn written_code(&self, comment: &Comment) -> Option<String> {
         let lines = comment
             .lines
             .as_ref()
             .filter(|_| self.code_moved(comment))?;
         let mut out: Vec<String> = Vec::new();
+        // The line before was the second of a pair, so this one starts
+        // the next line's.
+        let mut paired = false;
         for (n, line) in lines.iter().enumerate() {
-            let twin = n > 0
-                && lines[n - 1].side == Side::Old
-                && line.side == Side::New
-                && lines[n - 1].text == line.text;
+            let twin = !paired && n > 0 && {
+                let before = &lines[n - 1];
+                before.kind == Kind::Context
+                    && line.kind == Kind::Context
+                    && before.side != line.side
+                    && before.text == line.text
+            };
+            paired = twin;
             if !twin {
-                out.push(format!(" {}", line.text));
+                let mark = match line.kind {
+                    Kind::Context => ' ',
+                    Kind::Removed => '-',
+                    Kind::Added => '+',
+                };
+                out.push(format!("{mark}{}", line.text));
             }
         }
         Some(out.join("\n"))
