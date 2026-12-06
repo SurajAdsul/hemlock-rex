@@ -154,6 +154,18 @@ fn a_composite_actions_inner_steps_stay_in_its_step_on_windows() {
         "the composite's own Run line and its inner steps' are one step"
     );
     assert_eq!(titles(&steps[3]), ["Run make"]);
+    assert!(
+        matches!(&steps[2].items[0], Item::Line(l) if l.text == "Prepare all required actions"),
+        "the composite fetches its actions in its own step: {:?}",
+        steps[2].items[0]
+    );
+    assert!(
+        steps[0]
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Line(l) if l.text == "Prepare all required actions")),
+        "as Set up job does"
+    );
     let lines = |log: &StepLog| -> Vec<String> {
         log.items
             .iter()

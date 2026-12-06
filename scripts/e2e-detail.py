@@ -171,14 +171,20 @@ def public_pr(pane):
           re.search(r"develop_test\.go:\d+", shown) is not None, shown)
     pane.keys("4")
     shown = pane.wait_for("LINT")
-    check("Checks groups jobs by workflow, failing first", "✗  govulncheck" in shown, shown)
+    check("Checks tallies the checks and groups them by workflow, failing first",
+          "1 failing · " in shown and "▌ ✗  govulncheck" in shown, shown)
     pane.keys("\r")
     shown = pane.wait(lambda s: "Check Go vulnerabilities" in s and "Loading the log" not in s)
-    check("Enter shows the job's steps and its log at the error",
-          "Check Go vulnerabilities" in shown and "websocket" in shown, shown)
-    excerpt("cli/cli#15111 govulncheck log", shown, 26)
-    if "esc jobs" in shown:
-        pane.keys("\x1b")
+    check("Enter opens the job: its failed step's own log, at the last error",
+          "▾ ✗  Check Go vulnerabilities" in shown and "Process completed with exit code 1." in shown
+          and "Current runner version" not in shown, shown)
+    excerpt("cli/cli#15111 govulncheck job", shown, 30)
+    pane.keys("n")
+    shown = pane.wait_for("#1: internal/codespaces", timeout=5)
+    check("n goes round to the first error line", "#1: internal/codespaces" in shown, shown)
+    pane.keys("\x1b")
+    shown = pane.wait_for("1 failing · ", timeout=5)
+    check("esc goes back to the list on the same check", "▌ ✗  govulncheck" in shown, shown)
     pane.keys("5")
     shown = pane.wait_for("files changed")
     check("Code lists the changed files", "develop_test.go" in shown, shown)
@@ -198,8 +204,8 @@ def sandbox_reads(pane):
     pane.wait_for("CI")
     pane.keys("\r")
     shown = pane.wait(lambda s: "test_parse_rows" in s, timeout=20)
-    check("#3's Checks show the failing Unit tests step and its log",
-          "▌ ✗  Unit tests" in shown and "error: test_parse_rows failed" in shown, shown)
+    check("#3's Checks open the failing Unit tests step to its log",
+          "▾ ✗  Unit tests" in shown and "error: test_parse_rows failed" in shown, shown)
     excerpt("sandbox #3 failing job", shown, 26)
     pane.quit()
 

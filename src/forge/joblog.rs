@@ -146,7 +146,8 @@ impl JobLog {
     ///
     /// The runner opens each step with a line of its own: `##[group]Run …`,
     /// `Post job cleanup.` for a post step, `Cleaning up orphan processes`
-    /// for "Complete job". A composite action repeats the first two for its
+    /// for "Complete job", and `Prepare all required actions` before a
+    /// composite action's own `Run` line. A composite action repeats the first two for its
     /// inner steps, so an opening line moves to the next step only when
     /// that step had started by the line's time and hadn't finished, and
     /// never inside `##[start-action]`. Steps carry whole seconds and lines
@@ -200,6 +201,7 @@ impl JobLog {
             };
             let next = match opens {
                 Some(Opens::Run) if begun || name == SETUP => after(&|s| is_main(&s.name)),
+                Some(Opens::Prepare) if begun => after(&|s| is_main(&s.name)),
                 Some(Opens::Post) if begun || !is_post(name) => after(&|s| is_post(&s.name)),
                 Some(Opens::Complete) => after(&|s| s.name == COMPLETE),
                 _ => t
@@ -211,7 +213,8 @@ impl JobLog {
                 at = next;
                 begun = false;
             }
-            if opens.is_some() {
+            // A composite step's `Run` line comes after its downloads.
+            if opens.is_some_and(|o| !matches!(o, Opens::Prepare)) {
                 begun = true;
             }
             match line.kind {
@@ -249,6 +252,9 @@ fn is_main(name: &str) -> bool {
 #[derive(Clone, Copy)]
 enum Opens {
     Run,
+    /// `Prepare all required actions`: a composite action's step fetching
+    /// its actions before its own `Run` line, as "Set up job" does first.
+    Prepare,
     Post,
     Complete,
 }
@@ -256,6 +262,7 @@ enum Opens {
 fn opener(line: &LogLine) -> Option<Opens> {
     match (line.kind, line.text.as_str()) {
         (LineKind::Group, title) if title.starts_with("Run ") => Some(Opens::Run),
+        (LineKind::Plain, "Prepare all required actions") => Some(Opens::Prepare),
         (LineKind::Plain, "Post job cleanup.") => Some(Opens::Post),
         (LineKind::Plain, "Cleaning up orphan processes") => Some(Opens::Complete),
         _ => None,
