@@ -516,7 +516,7 @@ Doctor checks the managed block in `init.lua`, the `hemlock` binary it runs, the
 | `~/.local/state/hemlock/agent-cli` | The agent CLI that `hl agents` chose |
 | `~/.local/state/hemlock/agent-routes.json` | The pane that each place last sent to. Entries unused for 30 days are dropped. |
 | `~/.cache/hemlock/pulls/` | The last PR and issue listings, shown while fresh ones load. Only you can read the folder. Safe to delete. |
-| `~/.cache/hemlock/diff/` | PR patches at their head commits and file contents by blob id, so a PR diff you've opened before paints at once. 64 MiB of patches and 256 MiB of contents at most; the oldest go first. Only you can read the folder. Safe to delete. |
+| `~/.cache/hemlock/diff/` | PR patches at their head commits and file contents by blob id, so a PR diff you've opened before paints at once. 64 MiB of patches and 256 MiB of contents at most; the least recently used go first. Only you can read the folder. Safe to delete. |
 | `/tmp/hemlock-<uid>/<block>.sock` | A running viewer's control socket |
 
 `hemlock config path` prints the paths of `config.toml`, the prompts folder, `usage.json`, Rex's `init.lua`, and the plugin folder. `$XDG_CONFIG_HOME`, `$XDG_STATE_HOME`, and `$XDG_CACHE_HOME` move these files. `$HEMLOCK_HOME` puts all of them in one directory, which the tests use. Nothing moves the sockets: a Rex action runs with launchd's environment, not your shell's, and still has to find them. HemLock refuses the socket folder unless it's yours with mode 700.

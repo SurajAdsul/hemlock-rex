@@ -51,7 +51,7 @@ src/
       mod.rs         GitHub: Forge, built on Gh
       gh.rs          runs `gh` (the one place that spawns it); a fixture runner for tests
       query.rs       GraphQL documents (list, detail, threads, checks)
-      review.rs      a PR's patch and head commit, blobs by id, posting review comments
+      review.rs      a PR's diff (REST) and head (GraphQL), blobs by id, posting review comments
       parse.rs       JSON into forge types; all validation happens here
   view/              the viewer app (shape B)
     app.rs           screen stack, effect runner, background jobs over a channel
@@ -70,7 +70,7 @@ src/
   diff/
     mod.rs           FEATURE row, `hl diff` and `hl comments`
     source.rs        DiffSource into a unified patch (git or forge)
-    pr.rs            a PR diff in stages: patch (cached by head), then blobs; head check; prefetch
+    pr.rs            a PR diff in stages: patch (kept once two head reads agree), then blobs; prefetch
     cache.rs         disk caches: each PR's patch at its head, blob texts by blob id
     patch.rs         unified diff parser into Diff
     layout.rs        pure: Diff and settings into display rows (split, inline, folds)
@@ -141,15 +141,15 @@ pub trait Forge {
     fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>>;        // unresolved first, file:line
     fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckRun>>;
     fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String>;
-    fn patch(&self, pr: &ItemRef) -> Result<PrPatch>;               // unified diff + head sha
-    fn head(&self, pr: &ItemRef) -> Result<PrHead>;                 // head sha and branches alone
+    fn diff(&self, pr: &ItemRef) -> Result<String>;                 // unified diff, one REST call; names no commit
+    fn head(&self, pr: &ItemRef) -> Result<PrHead>;                 // head sha and branches, one GraphQL call
     fn blobs(&self, repo: &RepoId, ids: &[&str], max_bytes: u64) -> Result<Vec<Option<Blob>>>;
     fn act(&self, item: &ItemRef, action: Action) -> Result<()>;
     fn post_comment(&self, pr: &ItemRef, at: &Anchor, body: &str) -> Result<String>;  // url
 }
-pub struct PrPatch { diff: String, head: PrHead }   // gh pr diff, and the head, asked at once
+pub struct PrPatch { diff: String, head: PrHead }   // a diff and the head read before it
 pub struct PrHead { oid: String, branch: String, base: String }   // headRefOid, headRefName, baseRefName
-pub struct Blob { oid: String, text: Option<String> }   // full id; no text when binary, truncated or too large
+pub struct Blob { oid: String, text: Option<String> }   // full id; no text only when GitHub says binary, truncated or too large
 pub enum Anchor {                                   // where a posted comment goes
     Line { commit: String, path: String, side: DiffSide, start: u32, end: u32 },
     File { commit: String, path: String },          // subject_type=file
@@ -251,9 +251,9 @@ Toggling views or states runs the same steps for the new scope.
 6. Delivery reads the target's state again, sends a bracketed paste with Enter outside it, records continuity, and confirms where it went. A PR send records and reads continuity under its PR alone (changed 2026-12-06): under the pane's session-and-repo key as well, a send about one PR followed the pane's last send about another PR instead of the agent on its own head branch.
 
 **Diff:**
-1. `DiffSource` produces a patch: `git diff --no-color --find-renames` for local sources, `Forge::patch` for a PR (`gh pr diff` and the head commit, asked at once). A PR's patch is kept in `~/.cache/hemlock/diff/pr/`, one file per PR at the head it was fetched at. The diff paints from the kept patch when it ends at the head the caller knows (the PR page passes `headRefOid`), or at any head for `hl diff owner/repo#N`, before any call; then `Forge::head` checks the head and base in the background, and a moved PR loads again and says so. `r` always fetches the patch, so a reload pairs patch and head again. `pr::prefetch_pr_patch` fills the cache ahead of an open, with a small PR's blobs too.
+1. `DiffSource` produces a patch: `git diff --no-color --find-renames` for local sources; for a PR, `Forge::head` then `Forge::diff` (REST `pulls/<n>` with the diff media type, one round trip where `gh pr diff` makes two). GitHub's diff names no commit, so it's paired with the head read before it was asked for, and a head read after it (in the background, once it has painted) must agree before the pair is kept; when they differ, a commit landed in between, and the diff is read again. So the first paint costs the same two round trips as before, and an old diff is never kept under a new head. A PR's patch is kept in `~/.cache/hemlock/diff/pr/`, one file per PR at the head it was confirmed at, and only after it parses; a kept patch that doesn't parse is dropped and fetched. The diff paints from the kept patch when it ends at the head the caller knows (the PR page passes `headRefOid`), or at any head for `hl diff owner/repo#N`, before any call; `Forge::head` runs meanwhile, and its answer decides what follows: the kept patch's blobs at the same head, or straight to the new patch when the head moved (that head read pairs the new diff, so it costs one round trip), with a message naming the new head, any new base branch, and where comments written on the old head went (a review is kept per head; `hl comments` lists them). `r` always fetches the patch. Every load is a `diff::Load` the screen holds: its job and each answer carry a `LoadRef` to it, so only the screen that asked applies an answer (the viewer hands every answer to every screen), and the loader stops before its next call once the screen reloads or closes. `pr::prefetch_pr_patch` fills the cache ahead of an open by the same rules, with a small PR's blobs too.
 2. `patch.rs` parses it into a `Diff`, and `layout.rs` lays it out as rows.
-3. `blobs.rs` loads the full old and new contents in one batch: `git cat-file --batch` locally; for a PR, the blob ids from the patch's `index` lines, 50 aliased `object(expression:)` lookups per GraphQL call, the calls at once. Binary, truncated and over-2-MB blobs aren't kept, as locally. Unchanged runs between hunks fold, labelled with the enclosing function from the parse tree, and expand from the contents already loaded. A local diff paints once, with its contents. A PR's diff paints from the patch first, its folds shown but not yet openable ("loading files…" in the status line); the contents arrive as a second stage of the same load, and the cursor, scroll, selection and an open comment box stay put. A fold opened before then opens when they land. A PR's blobs are kept by full blob id (GraphQL `oid`) in `~/.cache/hemlock/diff/blobs/<owner>--<name>/`, found by the patch's abbreviated ids, so a warm open asks GitHub only for blobs it hasn't seen. A blob never changes, so a kept one is never checked again; its file holds its length and FNV-1a hash, and one that doesn't match is a miss.
+3. `blobs.rs` loads the full old and new contents in one batch: `git cat-file --batch` locally; for a PR, the blob ids from the patch's `index` lines, 50 aliased `object(expression:)` lookups per GraphQL call, the calls at once. Binary, truncated and over-2-MB blobs aren't kept, as locally. Unchanged runs between hunks fold, labelled with the enclosing function from the parse tree, and expand from the contents already loaded. A local diff paints once, with its contents. A PR's diff paints from the patch first, its folds shown but not yet openable ("loading files…" in the status line); the contents arrive as a second stage of the same load, and the cursor, scroll, selection and an open comment box stay put. A fold opened before then opens when they land. A PR's blobs are kept by full blob id (GraphQL `oid`) in `~/.cache/hemlock/diff/blobs/<owner>--<name>/`, found by the patch's abbreviated ids, so a warm open asks GitHub only for blobs it hasn't seen. An abbreviated id could also start another kept blob's id, so a kept blob is used only if it holds every line the patch shows of that side at its line numbers; one that doesn't is fetched. A blob never changes, so a kept one is never checked again; its file holds its length and FNV-1a hash, and one that doesn't match is a miss. A blob is kept as "can't be shown" only when GitHub says it's binary, truncated or over the cap; an answer that says neither is a miss. When the blob call fails, the status line says so and `r` loads them again.
 4. `syntax.rs` parses a file's side the first time one of its rows is drawn, so opening a big diff costs only the files on screen. The colours, the fold labels, the scope headers pinned above the code, the outline (`t`, `T`) and the context sent with an ask all come from that one parse, for a PR's blobs as for local ones.
 5. Comments load from and save to `~/.local/state/hemlock/comments/<key-hash>.json`.
 6. An ask (`@`, ctrl+enter, ⇧⌘A) in a PR's diff carries the PR as its `Origin.pr`, with the head branch from the same GraphQL call as the head commit (`headRefName`). It ranks and continues as a PR send does, and its header says "on branch <head>" instead of the viewer's directory, which may be no checkout of the PR at all.
@@ -276,8 +276,10 @@ Toggling views or states runs the same steps for the new scope.
 
 ```
 ~/.cache/hemlock/pulls/<scope>-<state>.json      last listing, shown first
-~/.cache/hemlock/diff/pr/<owner>--<name>--<n>.json   a PR's patch at its last head (64 MiB at most)
-~/.cache/hemlock/diff/blobs/<owner>--<name>/<oid>    blob texts by id (256 MiB at most, oldest pruned)
+~/.cache/hemlock/diff/pr/<owner>--<name>--<n>.json   a PR's patch at its last confirmed head (64 MiB of disk at most)
+~/.cache/hemlock/diff/blobs/<owner>--<name>/<oid>    blob texts by id (256 MiB of disk at most)
+~/.cache/hemlock/diff/{pr,blobs}/.usage               each cache's running size estimate: past its bound, the
+                                                      least recently used files go, down to three quarters
 ~/.local/state/hemlock/comments/<key-hash>.json  diff comments
 ~/.local/state/hemlock/agent-routes.json         {origin key: {block, at}} for continuity
 /tmp/hemlock-<uid>/<block>.sock                  a running viewer's control socket (mode 700 folder)
