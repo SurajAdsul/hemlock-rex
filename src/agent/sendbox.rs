@@ -207,7 +207,7 @@ impl SendBox {
     fn handle(&mut self, key: KeyEvent) -> (Vec<Effect>, Option<Job>) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('c')) {
-            self.tell(Err("no agent was picked, so nothing was sent".into()));
+            self.tell(Ok(Outcome::Cancelled));
             return (vec![Effect::Pop], None);
         }
         match (&self.stage, key.code) {
@@ -310,7 +310,8 @@ impl SendBox {
                 outcome @ (Outcome::Waiting(..)
                 | Outcome::Gone(_)
                 | Outcome::Unsent(..)
-                | Outcome::Copied(_)),
+                | Outcome::Copied(_)
+                | Outcome::Cancelled),
             ) => warn(outcome.line()),
             Stage::Done(outcome) => Line::from(format!(" {}", outcome.line())).fg(Color::Green),
             Stage::Ready => match self.choices.get(self.selected) {
@@ -672,10 +673,7 @@ pub(crate) mod tests {
         let (mut b, heard) = reporting_box();
         b.key(KeyEvent::from(KeyCode::Esc));
         b.key(KeyEvent::from(KeyCode::Esc));
-        assert_eq!(
-            *heard.lock().unwrap(),
-            [Err("no agent was picked, so nothing was sent".to_owned())]
-        );
+        assert_eq!(*heard.lock().unwrap(), [Ok(Outcome::Cancelled)]);
 
         let (mut b, heard) = reporting_box();
         b.key(KeyEvent::from(KeyCode::Tab));

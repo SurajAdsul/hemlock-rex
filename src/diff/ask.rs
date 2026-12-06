@@ -194,7 +194,8 @@ pub fn payload(heading: &str, scope: Option<&str>, code: Option<&str>, body: &st
 /// file under `state`, and says so, naming `what` went when it's more than
 /// one comment (a review). Sent, or handed to an agent started for them,
 /// they're "sent to agent"; otherwise they stay drafts and `text` is
-/// copied, so nothing written is lost.
+/// copied, so nothing written is lost. A picker closed on purpose copies
+/// nothing: the clipboard keeps what the user put there.
 pub fn record(
     state: &Path,
     key: &str,
@@ -246,6 +247,7 @@ pub fn record(
             effects
         }
         Outcome::Copied(_) => vec![Effect::Warn(format!("{}; {kept}", outcome.line()))],
+        Outcome::Cancelled => vec![Effect::Say(said(format!("Not sent; {kept}")))],
         Outcome::Waiting(..) | Outcome::Gone(_) | Outcome::Unsent(..) => copied(outcome.line()),
     }
 }

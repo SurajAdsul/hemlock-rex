@@ -354,7 +354,9 @@ fn deliver_once(
     let outcome = router.unasked(&plan, &text)?;
     println!("{}", outcome.line());
     Ok(match outcome {
-        Outcome::Waiting(..) | Outcome::Gone(_) | Outcome::Unsent(..) => ExitCode::FAILURE,
+        Outcome::Waiting(..) | Outcome::Gone(_) | Outcome::Unsent(..) | Outcome::Cancelled => {
+            ExitCode::FAILURE
+        }
         _ => ExitCode::SUCCESS,
     })
 }

@@ -3075,18 +3075,15 @@ mod tests {
         let told = rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the picker reports");
-        // Not run: its copy would reach the real clipboard.
+        // Not run: a copy would reach the real clipboard.
         let effects = app.handle(told);
         assert!(
-            effects
-                .iter()
-                .any(|e| matches!(e, Effect::Copy { text, .. } if text == "the text")),
-            "{effects:?}"
+            !effects.iter().any(|e| matches!(e, Effect::Copy { .. })),
+            "a cancel leaves the clipboard alone: {effects:?}"
         );
         assert!(
-            effects.iter().any(|e| matches!(e, Effect::Warn(w) if w
-                == "Couldn't send it: no agent was picked, so nothing was sent; \
-                    the text is copied and the comment kept as a draft")),
+            effects.iter().any(|e| matches!(e, Effect::Say(s)
+                if s == "Not sent; the comment kept as a draft")),
             "{effects:?}"
         );
         assert_eq!(

@@ -73,6 +73,9 @@ pub enum Outcome {
     /// quit (`None`), so the text sits there unsent.
     Unsent(Target, Option<Wait>),
     Copied(Why),
+    /// The send box closed before an agent was picked, as asked; nothing
+    /// was sent or copied.
+    Cancelled,
 }
 
 impl Outcome {
@@ -100,6 +103,7 @@ impl Outcome {
                 format!("{why}, so the text was pasted but Enter wasn't pressed")
             }
             Outcome::Copied(why) => format!("{why}, so the text was copied to the clipboard"),
+            Outcome::Cancelled => "No agent was picked, so nothing was sent".to_owned(),
         }
     }
 
@@ -111,7 +115,7 @@ impl Outcome {
             | Outcome::Gone(target)
             | Outcome::Unsent(target, _) => Some(&target.pane),
             Outcome::Started { pane, .. } => Some(pane),
-            Outcome::Copied(_) => None,
+            Outcome::Copied(_) | Outcome::Cancelled => None,
         }
     }
 }
