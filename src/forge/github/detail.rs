@@ -554,6 +554,8 @@ struct RawSuite {
 #[serde(rename_all = "camelCase")]
 struct RawWorkflowRun {
     database_id: u64,
+    run_number: Option<u64>,
+    run_attempt: Option<u32>,
     workflow: Name,
 }
 
@@ -626,9 +628,19 @@ pub fn checks(data: &Value) -> Result<Vec<CheckGroup>> {
         .into_iter()
         .filter(|s| !s.check_runs.nodes.is_empty())
         .map(|s| {
-            let (name, run) = match s.workflow_run {
-                Some(run) => (run.workflow.name, Some(run.database_id)),
-                None => (s.app.map_or_else(|| "Checks".to_owned(), |a| a.name), None),
+            let (name, run, number, attempt) = match s.workflow_run {
+                Some(run) => (
+                    run.workflow.name,
+                    Some(run.database_id),
+                    run.run_number,
+                    run.run_attempt,
+                ),
+                None => (
+                    s.app.map_or_else(|| "Checks".to_owned(), |a| a.name),
+                    None,
+                    None,
+                    None,
+                ),
             };
             let jobs = s
                 .check_runs
@@ -659,6 +671,8 @@ pub fn checks(data: &Value) -> Result<Vec<CheckGroup>> {
             CheckGroup {
                 name,
                 run,
+                number,
+                attempt,
                 commit: oid.to_owned(),
                 jobs,
             }
@@ -672,6 +686,8 @@ pub fn checks(data: &Value) -> Result<Vec<CheckGroup>> {
         groups.push(CheckGroup {
             name: "Statuses".to_owned(),
             run: None,
+            number: None,
+            attempt: None,
             commit: oid.to_owned(),
             jobs: contexts
                 .into_iter()

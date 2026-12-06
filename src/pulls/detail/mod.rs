@@ -2,6 +2,7 @@
 //! Checks, Code) and every action on it.
 
 mod draw;
+mod job;
 
 use crate::forge::{
     self, Action, CheckGroup, CheckJob, Ci, CloseReason, DetailKind, EventKind, ForgeError,
@@ -11,11 +12,13 @@ use crate::pulls::cache::PartData;
 use crate::pulls::send::PrFacts;
 use crate::view::app::{Done, Effect, Job, Paint, Screen, ToAgent};
 use crate::view::input::{self, Input};
+use job::JobView;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 use std::cell::Cell;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -113,17 +116,9 @@ pub fn page_jobs(item: &ItemRef, pr: Option<bool>) -> Vec<Job> {
     jobs
 }
 
-/// A job's steps and log, opened from the Checks tab.
-#[derive(Debug)]
-struct LogView {
-    group: String,
-    run: Option<u64>,
-    job: CheckJob,
-    log: Load<crate::forge::JobLog>,
-    scroll: Cell<usize>,
-    /// Scrolled to the first error, or the end, once the log arrived.
-    placed: Cell<bool>,
-}
+/// How often the checks are asked for again while one runs and the
+/// Checks tab shows.
+const POLL: Duration = Duration::from_secs(10);
 
 /// What the keys do right now: browse, or answer a prompt.
 #[derive(Debug)]
@@ -220,7 +215,8 @@ pub struct Detail {
     /// The picked line on the Code tab: 0 is the whole change, then each
     /// file.
     code: usize,
-    log: Option<LogView>,
+    /// The job opened from the Checks tab.
+    log: Option<JobView>,
     mode: Mode,
     /// An action under way; one at a time.
     busy: Option<Action>,
@@ -282,14 +278,8 @@ impl Detail {
             }
         }
         let mut effects: Vec<Effect> = jobs.into_iter().map(Effect::Fetch).collect();
-        if let Some(view) = &mut self.log
-            && let Some(id) = view.job.id
-        {
-            view.log.loading = true;
-            effects.push(Effect::Fetch(Job::Log {
-                item: self.item.clone(),
-                job: id,
-            }));
+        if let Some(id) = self.log.as_mut().and_then(JobView::retry) {
+            effects.push(self.fetch_log(id));
         }
         effects
     }
@@ -392,15 +382,57 @@ impl Detail {
     }
 
     fn scroll(&self) -> &Cell<usize> {
-        match (&self.log, self.tab) {
-            (Some(view), Tab::Checks) => &view.scroll,
-            _ => &self.scroll[self.tab.index()],
-        }
+        &self.scroll[self.tab.index()]
     }
 
     fn scroll_by(&self, delta: isize) {
-        let cell = self.scroll();
-        cell.set(cell.get().saturating_add_signed(delta));
+        match (&self.log, self.tab) {
+            (Some(view), Tab::Checks) => view.scroll_by(delta),
+            _ => {
+                let cell = self.scroll();
+                cell.set(cell.get().saturating_add_signed(delta));
+            }
+        }
+    }
+
+    fn scroll_to(&self, top: usize) {
+        match (&self.log, self.tab) {
+            (Some(view), Tab::Checks) => view.scroll_to(top),
+            _ => self.scroll().set(top),
+        }
+    }
+
+    /// The picked check, so the cursor stays on it when the list is
+    /// reordered: its workflow, its id and its name.
+    fn picked_check(&self) -> Option<(String, Option<u64>, String)> {
+        let jobs = self.jobs();
+        let (group, job) = jobs.get(self.job)?;
+        Some((group.name.clone(), job.id, job.name.clone()))
+    }
+
+    fn pick_check(&mut self, check: Option<(String, Option<u64>, String)>) {
+        let jobs = self.jobs();
+        let found = check.and_then(|(group, id, name)| {
+            jobs.iter().position(|(g, j)| match id {
+                Some(_) => j.id == id,
+                None => g.name == group && j.name == name,
+            })
+        });
+        self.job = found.unwrap_or(self.job).min(jobs.len().saturating_sub(1));
+    }
+
+    /// Whether a check is still running or waiting to.
+    fn checks_running(&self) -> bool {
+        self.jobs()
+            .iter()
+            .any(|(_, j)| matches!(j.outcome, forge::Outcome::Running | forge::Outcome::Queued))
+    }
+
+    fn fetch_log(&self, job: u64) -> Effect {
+        Effect::Fetch(Job::Log {
+            item: self.item.clone(),
+            job,
+        })
     }
 
     fn switch_tab(&mut self, step: isize) {
@@ -630,6 +662,35 @@ impl Detail {
         )
     }
 
+    /// Fresh checks: the list keeps its cursor on the same check, an open
+    /// job takes its new state (and its log once it's done), and while one
+    /// runs they're asked for again.
+    fn checks_came(&mut self, result: &Result<Vec<CheckGroup>, ForgeError>) -> Vec<Effect> {
+        let picked = self.picked_check();
+        self.checks.finish(result);
+        self.pick_check(picked);
+        let mut effects = Vec::new();
+        if let Some(view) = &mut self.log
+            && let Some(id) = view.job.id
+            && let Some(job) = self
+                .checks
+                .value
+                .iter()
+                .flatten()
+                .flat_map(|g| &g.jobs)
+                .find(|j| j.id == Some(id))
+        {
+            view.update(job.clone());
+            if let Some(id) = view.wants_log() {
+                effects.push(self.fetch_log(id));
+            }
+        }
+        if result.is_ok() && self.checks_running() {
+            effects.push(Effect::WakeIn(POLL));
+        }
+        effects
+    }
+
     fn reply(&mut self) -> Vec<Effect> {
         let at = self.pick.unwrap_or(0);
         let picked = self.entries().get(at).map(|e| match e {
@@ -651,35 +712,62 @@ impl Detail {
         }
     }
 
-    fn open_log(&mut self) -> Vec<Effect> {
-        let Some((group, job)) = self.jobs().get(self.job).map(|&(g, j)| (g, j.clone())) else {
+    /// The picked check's steps, painted from the checks already loaded;
+    /// a finished Actions job's log is fetched to fill them in.
+    fn open_job(&mut self) -> Vec<Effect> {
+        let Some(view) = self
+            .jobs()
+            .get(self.job)
+            .map(|&(g, j)| JobView::new(g, j.clone()))
+        else {
             return vec![];
         };
-        let mut log = Load::default();
-        let mut effects = vec![];
-        match job.id {
-            Some(id) if group.run.is_some() => {
-                log.loading = true;
-                effects.push(Effect::Fetch(Job::Log {
-                    item: self.item.clone(),
-                    job: id,
-                }));
-            }
-            _ => {
-                log.error = Some(ForgeError::Failed(
-                    "GitHub keeps this check's details outside Actions; o opens them".to_owned(),
-                ))
-            }
+        let mut effects = Vec::new();
+        if let Some(id) = view.wants_log() {
+            effects.push(self.fetch_log(id));
         }
-        self.log = Some(LogView {
-            group: group.name.clone(),
-            run: group.run,
-            job,
-            log,
-            scroll: Cell::new(0),
-            placed: Cell::new(false),
-        });
+        if view.running() {
+            effects.push(Effect::WakeIn(POLL));
+        }
+        self.log = Some(view);
         effects
+    }
+
+    /// Back to the list, the cursor on the check that was open.
+    fn close_job(&mut self) {
+        if let Some(view) = self.log.take() {
+            let job = &view.job;
+            self.pick_check(Some((view.group.clone(), job.id, job.name.clone())));
+        }
+    }
+
+    /// The keys of an open job; `None` for those it shares with the page.
+    fn job_key(&mut self, key: KeyEvent) -> Option<Vec<Effect>> {
+        let view = self.log.as_mut()?;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => view.move_pick(-1),
+            KeyCode::Down | KeyCode::Char('j') => view.move_pick(1),
+            KeyCode::Enter | KeyCode::Char(' ') => view.toggle(),
+            KeyCode::Char(c @ ('n' | 'N')) if !ctrl => {
+                return Some(
+                    view.jump(c == 'n')
+                        .map_or_else(Vec::new, |s| say(s.to_owned())),
+                );
+            }
+            KeyCode::Char('y') if !ctrl => {
+                return Some(match view.copy() {
+                    Ok((name, text)) => vec![Effect::Copy {
+                        text,
+                        what: format!("the log of {name}"),
+                    }],
+                    Err(why) => say(why),
+                });
+            }
+            KeyCode::Esc | KeyCode::Char('q') => self.close_job(),
+            _ => return None,
+        }
+        Some(vec![])
     }
 
     /// The PR's diff over this screen, at the picked file or the top.
@@ -769,6 +857,11 @@ impl Detail {
     }
 
     fn browse_key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        if self.tab == Tab::Checks
+            && let Some(effects) = self.job_key(key)
+        {
+            return effects;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let page = self.page.get().max(1) as isize;
         let in_jobs = self.tab == Tab::Checks && self.log.is_none();
@@ -778,9 +871,6 @@ impl Detail {
             KeyCode::Char('d') if ctrl => self.scroll_by(page / 2),
             KeyCode::Char('u') if ctrl => self.scroll_by(-page / 2),
             KeyCode::Esc | KeyCode::Char('q') => {
-                if self.tab == Tab::Checks && self.log.take().is_some() {
-                    return vec![];
-                }
                 return vec![if self.root { Effect::Quit } else { Effect::Pop }];
             }
             KeyCode::Left | KeyCode::BackTab => self.switch_tab(-1),
@@ -803,13 +893,13 @@ impl Detail {
             KeyCode::Down | KeyCode::Char('j') => self.scroll_by(1),
             KeyCode::PageUp | KeyCode::Char('b') => self.scroll_by(-page),
             KeyCode::PageDown | KeyCode::Char(' ') => self.scroll_by(page),
-            KeyCode::Home | KeyCode::Char('g') => self.scroll().set(0),
-            KeyCode::End | KeyCode::Char('G') => self.scroll().set(usize::MAX / 2),
+            KeyCode::Home | KeyCode::Char('g') => self.scroll_to(0),
+            KeyCode::End | KeyCode::Char('G') => self.scroll_to(usize::MAX / 2),
             KeyCode::Char(']') => self.pick_by(1),
             KeyCode::Char('[') => self.pick_by(-1),
             KeyCode::Enter => match self.tab {
                 Tab::Comments => return self.reply(),
-                Tab::Checks if self.log.is_none() => return self.open_log(),
+                Tab::Checks => return self.open_job(),
                 Tab::Code => return self.open_code(),
                 _ => {}
             },
@@ -956,8 +1046,9 @@ impl Screen for Detail {
                     self.threads.show_saved(threads, saved.fetched);
                 }
                 PartData::Checks(checks) if self.is_pr() != Some(false) => {
+                    let picked = self.picked_check();
                     self.checks.show_saved(checks, saved.fetched);
-                    self.job = self.job.min(self.jobs().len().saturating_sub(1));
+                    self.pick_check(picked);
                 }
                 _ => {}
             },
@@ -968,15 +1059,14 @@ impl Screen for Detail {
             }
             Done::Checks { item, result } if item.same(&self.item) => {
                 if self.is_pr() != Some(false) {
-                    self.checks.finish(result);
-                    self.job = self.job.min(self.jobs().len().saturating_sub(1));
+                    return self.checks_came(result);
                 }
             }
             Done::Log { item, job, result } if *item == self.item => {
                 if let Some(view) = &mut self.log
                     && view.job.id == Some(*job)
                 {
-                    view.log.finish(result);
+                    view.arrive(result);
                 }
             }
             Done::Acted {
@@ -1004,6 +1094,18 @@ impl Screen for Detail {
             _ => {}
         }
         vec![]
+    }
+
+    /// While a check runs, the Checks tab asks for them again every
+    /// [`POLL`]; on another tab it only keeps time until it's back.
+    fn wake(&mut self) -> Vec<Effect> {
+        if !self.checks_running() {
+            return vec![];
+        }
+        if self.tab != Tab::Checks {
+            return vec![Effect::WakeIn(POLL)];
+        }
+        vec![Effect::Fetch(Job::Checks(self.item.clone()))]
     }
 
     fn draw(&self, frame: &mut Frame, area: Rect, paint: Paint) {

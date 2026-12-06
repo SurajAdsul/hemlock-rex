@@ -802,7 +802,7 @@ mod tests {
             .find(|s| s.outcome == Outcome::Failed)
             .unwrap();
         assert_eq!(failed.name, "Check Go vulnerabilities");
-        assert!(lint.jobs[0].duration().unwrap().as_secs() > 0);
+        assert!(lint.jobs[0].finished > lint.jobs[0].started);
         assert!(lint.jobs[0].url.as_deref().unwrap().contains("/job/"));
         let advanced = groups
             .iter()

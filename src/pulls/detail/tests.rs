@@ -468,15 +468,71 @@ fn issues_close_as_completed_or_not_planned_and_have_no_pr_actions() {
     );
 }
 
+/// The id of the recorded govulncheck job, the first failing one.
+fn govulncheck(d: &Detail) -> u64 {
+    d.checks.value.as_ref().unwrap()[0].jobs[0].id.unwrap()
+}
+
+fn log_came(d: &mut Detail, job: u64) {
+    let raw = Replay::file("job-log.txt");
+    d.done(&Done::Log {
+        item: item(15111),
+        job,
+        result: Ok(crate::forge::JobLog::parse(&raw.stdout)),
+    });
+}
+
+/// The rows of a screen from the first one holding `from`.
+fn rows_from(shown: &str, from: &str) -> Vec<String> {
+    shown
+        .lines()
+        .skip_while(|l| !l.contains(from))
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
-fn checks_open_a_jobs_steps_and_log_at_the_first_error() {
+fn the_checks_list_tallies_them_and_lists_each_workflow_failing_first() {
     let mut d = pr();
     press(&mut d, "4");
-    let shown = screen(&d, 100, 30);
-    assert!(shown.contains("LINT  2  ✗ 1 failed"), "{shown}");
-    assert!(shown.contains("▌ ✗  govulncheck"), "{shown}");
+    let shown = screen(&d, 100, 40);
+    let rows = rows_from(&shown, "1 failing ·");
+    assert_eq!(rows[0], "   1 failing · 10 passed", "{shown}");
+    assert_eq!(rows[2], "   LINT  2  ✗ 1 failed");
+    assert!(rows[4].starts_with(" ▌ ✗  govulncheck") && rows[4].ends_with("42s"));
+    assert!(rows[5].starts_with("   ✓  lint") && rows[5].ends_with("2m 51s"));
+    assert_eq!(rows[7], "   CODE SCANNING  2");
+}
+
+#[test]
+fn a_running_check_counts_its_time_and_sorts_before_the_passed_ones() {
+    let mut d = pr();
+    let mut checks = d.checks.value.clone().unwrap();
+    let lint = &mut checks[0].jobs[1];
+    lint.outcome = Outcome::Running;
+    lint.started = Some("2026-12-05T23:58:30Z".parse().unwrap());
+    lint.finished = None;
+    checks[0].jobs.sort_by_key(|j| j.outcome);
+    d.done(&Done::Checks {
+        item: item(15111),
+        result: Ok(checks),
+    });
+    press(&mut d, "4");
+    let shown = screen(&d, 100, 40);
+    let rows = rows_from(&shown, "1 failing ·");
+    assert_eq!(rows[0], "   1 failing · 1 running · 9 passed", "{shown}");
+    assert!(
+        rows[5].starts_with("   ●  lint") && rows[5].ends_with("1m 30s"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn opening_a_failed_job_paints_its_steps_then_only_the_failed_steps_log() {
+    let mut d = pr();
+    press(&mut d, "4");
     let effects = press(&mut d, "\r");
-    let job = d.checks.value.as_ref().unwrap()[0].jobs[0].id.unwrap();
+    let job = govulncheck(&d);
     assert_eq!(
         fetches(&effects),
         [Job::Log {
@@ -484,30 +540,142 @@ fn checks_open_a_jobs_steps_and_log_at_the_first_error() {
             job
         }]
     );
-    assert!(screen(&d, 100, 30).contains("Loading the log…"));
-    let raw = Replay::file("job-log.txt");
-    d.done(&Done::Log {
-        item: item(15111),
-        job,
-        result: Ok(crate::forge::JobLog::parse(&raw.stdout)),
-    });
-    let shown = screen(&d, 100, 30);
+    let shown = screen(&d, 100, 40);
+    assert!(shown.contains("   Lint · govulncheck"), "{shown}");
+    assert!(shown.contains("   ✗ Failed after 42s"), "{shown}");
+    let rows = rows_from(&shown, "Set up job");
+    assert!(rows[0].starts_with("   ▸ ✓  Set up job"), "{shown}");
+    assert!(rows[3].starts_with(" ▌ ▾ ✗  Check Go vulnerabilities") && rows[3].ends_with("36s"));
+    assert_eq!(
+        rows[4].trim(),
+        "Loading the log…",
+        "the steps paint before the log"
+    );
+    assert!(rows[6].starts_with("   ▸ –  Post Set up Go"));
+
+    log_came(&mut d, job);
+    let shown = screen(&d, 100, 60);
     assert!(
-        shown.contains("Lint · govulncheck · failed after 42s"),
+        shown.contains("40  Error: Process completed with exit code 1."),
+        "opens on the last error:\n{shown}"
+    );
+    assert!(
+        shown.contains(" ▌ ▾ ✗  Check Go vulnerabilities"),
         "{shown}"
     );
-    assert!(shown.contains("▌ ✗  Check Go vulnerabilities"), "{shown}");
     assert!(
-        shown.contains("#1: internal/codespaces/connection/connection.go"),
-        "scrolled to the error:\n{shown}"
+        shown.contains("1  ▸ Run govulncheck_version=$(grep -E") && shown.contains("· 5 lines"),
+        "the step's command is a closed group:\n{shown}"
     );
-    assert!(!shown.contains("Current runner version"), "{shown}");
+    for elsewhere in [
+        "Current runner version",
+        "Post job cleanup.",
+        "Syncing repository",
+    ] {
+        assert!(
+            !shown.contains(elsewhere),
+            "{elsewhere} is in a closed step:\n{shown}"
+        );
+    }
     press(&mut d, "\x1b");
-    assert!(d.log.is_none(), "esc goes back to the jobs, not the list");
+    assert!(d.log.is_none());
+    assert!(screen(&d, 100, 40).contains(" ▌ ✗  govulncheck"));
 }
 
 #[test]
-fn statuses_without_a_log_say_where_to_look() {
+fn steps_and_groups_open_and_close() {
+    let mut d = pr();
+    press(&mut d, "4\r");
+    let job = govulncheck(&d);
+    log_came(&mut d, job);
+    press(&mut d, "kk\r");
+    let shown = screen(&d, 100, 40);
+    assert!(shown.contains(" ▌ ▾ ✓  Check out code"), "{shown}");
+    assert!(
+        shown.contains(
+            "1  ▸ Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 · 15 lines"
+        ),
+        "{shown}"
+    );
+    assert!(shown.contains("17  Syncing repository: cli/cli"), "{shown}");
+    press(&mut d, "j ");
+    let shown = screen(&d, 100, 40);
+    assert!(
+        shown.contains(" ▌    1  ▾ Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"),
+        "the group's row takes the cursor and opens:\n{shown}"
+    );
+    assert!(shown.contains("3      repository: cli/cli"), "{shown}");
+    press(&mut d, "k\r");
+    let shown = screen(&d, 100, 40);
+    assert!(shown.contains(" ▌ ▸ ✓  Check out code"), "{shown}");
+    assert!(!shown.contains("Syncing repository"), "{shown}");
+}
+
+#[test]
+fn n_and_n_shifted_go_between_error_lines() {
+    let mut d = pr();
+    press(&mut d, "4\r");
+    let job = govulncheck(&d);
+    log_came(&mut d, job);
+    let effects = press(&mut d, "n");
+    assert!(
+        matches!(effects.as_slice(), [Effect::Say(s)] if s == "Back at the first error"),
+        "{effects:?}"
+    );
+    let shown = screen(&d, 100, 30);
+    assert!(
+        shown.contains("Error:       #1: internal/codespaces/connection/connection.go:118:33:"),
+        "{shown}"
+    );
+    press(&mut d, "n");
+    assert!(screen(&d, 100, 30).contains("#2: internal/codespaces"));
+    press(&mut d, "NN");
+    let shown = screen(&d, 100, 30);
+    assert!(
+        shown.contains("Process completed with exit code 1."),
+        "{shown}"
+    );
+}
+
+#[test]
+fn y_in_a_job_copies_the_picked_steps_log() {
+    let mut d = pr();
+    press(&mut d, "4\r");
+    assert!(
+        matches!(press(&mut d, "y").as_slice(), [Effect::Say(s)] if s == "Still loading the log…")
+    );
+    let job = govulncheck(&d);
+    log_came(&mut d, job);
+    match press(&mut d, "y").as_slice() {
+        [Effect::Copy { text, what }] => {
+            assert_eq!(what, "the log of Check Go vulnerabilities");
+            assert!(text.starts_with("Run govulncheck_version="), "{text}");
+            assert!(text.ends_with("Error: Process completed with exit code 1.\n"));
+            assert!(!text.contains("Current runner version"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn esc_goes_back_to_the_check_that_was_open_even_after_the_list_reorders() {
+    let mut d = pr();
+    press(&mut d, "4j\r");
+    assert!(screen(&d, 100, 40).contains("   Lint · lint"));
+    let mut checks = d.checks.value.clone().unwrap();
+    checks[0].jobs.reverse();
+    d.done(&Done::Checks {
+        item: item(15111),
+        result: Ok(checks),
+    });
+    press(&mut d, "q");
+    let shown = screen(&d, 100, 40);
+    assert!(shown.contains(" ▌ ✓  lint"), "{shown}");
+    assert!(shown.contains("   ✗  govulncheck"), "{shown}");
+}
+
+#[test]
+fn a_check_from_outside_actions_says_so_and_o_opens_it() {
     let mut d = pr();
     if let Some(groups) = d.checks.value.as_mut() {
         groups.insert(
@@ -515,6 +683,8 @@ fn statuses_without_a_log_say_where_to_look() {
             CheckGroup {
                 name: "Statuses".into(),
                 run: None,
+                number: None,
+                attempt: None,
                 commit: HEAD.into(),
                 jobs: vec![CheckJob {
                     id: None,
@@ -530,9 +700,144 @@ fn statuses_without_a_log_say_where_to_look() {
     }
     press(&mut d, "4");
     assert!(fetches(&press(&mut d, "\r")).is_empty());
-    assert!(screen(&d, 100, 30).contains("o opens them"));
+    let shown = screen(&d, 100, 30);
+    assert!(
+        shown.contains("   ✗ Failed · not a GitHub Actions job"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("This check isn't a GitHub Actions job, so its log isn't here. o opens"),
+        "{shown}"
+    );
     assert!(
         matches!(press(&mut d, "o").as_slice(), [Effect::OpenBrowser(u)] if u == "https://ci.example/1")
+    );
+}
+
+#[test]
+fn the_job_header_names_the_run_and_a_later_attempt() {
+    let mut d = pr();
+    if let Some(groups) = d.checks.value.as_mut() {
+        groups[0].number = Some(4512);
+        groups[0].attempt = Some(2);
+    }
+    press(&mut d, "4\r");
+    let shown = screen(&d, 100, 30);
+    assert!(
+        shown.contains("   ✗ Failed after 42s · run #4512, attempt 2"),
+        "{shown}"
+    );
+}
+
+/// The recorded checks with govulncheck still running its fourth step.
+fn running(step: u32) -> Vec<CheckGroup> {
+    let (_, _, mut checks, _) = crate::forge::github::sample().unwrap();
+    let job = &mut checks[0].jobs[0];
+    job.outcome = Outcome::Running;
+    job.finished = None;
+    for s in &mut job.steps {
+        if s.number == step {
+            s.outcome = Outcome::Running;
+            s.finished = None;
+        } else if s.number > step {
+            s.outcome = Outcome::Queued;
+            s.started = None;
+            s.finished = None;
+        } else {
+            s.outcome = Outcome::Passed;
+        }
+    }
+    checks
+}
+
+fn checks_came(d: &mut Detail, checks: Vec<CheckGroup>) -> Vec<Effect> {
+    d.done(&Done::Checks {
+        item: item(15111),
+        result: Ok(checks),
+    })
+}
+
+#[test]
+fn a_running_job_refreshes_keeping_its_folds_and_opens_the_failure_when_done() {
+    let mut d = pr();
+    checks_came(&mut d, running(3));
+    press(&mut d, "4");
+    let effects = press(&mut d, "\r");
+    assert!(fetches(&effects).is_empty(), "no log while it runs");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::WakeIn(t) if *t == POLL))
+    );
+    let shown = screen(&d, 100, 40);
+    assert!(shown.contains(" ▌ ▾ ●  Set up Go"), "{shown}");
+    assert!(
+        shown.contains("Running. Its log shows once the job finishes"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("   ▸ ○  Check Go vulnerabilities"),
+        "{shown}"
+    );
+    press(&mut d, "kk\r");
+
+    assert_eq!(
+        fetches(&d.wake()),
+        [Job::Checks(item(15111))],
+        "the Checks tab asks again"
+    );
+    let effects = checks_came(&mut d, running(4));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::WakeIn(t) if *t == POLL))
+    );
+    let shown = screen(&d, 100, 40);
+    assert!(
+        shown.contains(" ▌ ▾ ✓  Set up job"),
+        "the person's fold stays:\n{shown}"
+    );
+    assert!(
+        shown.contains("   ▾ ●  Check Go vulnerabilities"),
+        "{shown}"
+    );
+
+    press(&mut d, "1");
+    assert!(
+        matches!(d.wake().as_slice(), [Effect::WakeIn(t)] if *t == POLL),
+        "another tab only keeps time"
+    );
+    press(&mut d, "4");
+
+    let (_, _, done, _) = crate::forge::github::sample().unwrap();
+    let effects = checks_came(&mut d, done);
+    let job = govulncheck(&d);
+    assert_eq!(
+        fetches(&effects),
+        [Job::Log {
+            item: item(15111),
+            job
+        }]
+    );
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::WakeIn(_))),
+        "nothing runs now"
+    );
+    log_came(&mut d, job);
+    let shown = screen(&d, 100, 40);
+    assert!(
+        shown.contains(" ▌ ▾ ✗  Check Go vulnerabilities"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Process completed with exit code 1."),
+        "{shown}"
+    );
+    press(&mut d, "gg");
+    let shown = screen(&d, 100, 40);
+    assert!(
+        shown.contains("1  Current runner version: '2.338.2'"),
+        "Set up job is still open:\n{shown}"
     );
 }
 

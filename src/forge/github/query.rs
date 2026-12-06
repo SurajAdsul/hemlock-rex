@@ -179,7 +179,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         oid
         checkSuites(first: 50) { nodes {
           app { name }
-          workflowRun { databaseId workflow { name } }
+          workflowRun { databaseId runNumber runAttempt workflow { name } }
           checkRuns(first: 50) { nodes {
             databaseId name status conclusion startedAt completedAt detailsUrl
             steps(first: 100) { nodes { number name status conclusion startedAt completedAt } }

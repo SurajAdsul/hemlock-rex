@@ -160,6 +160,12 @@ pub struct CheckGroup {
     /// The GitHub Actions run, which can be re-run; `None` for statuses
     /// and other apps' checks.
     pub run: Option<u64>,
+    /// The run's number in its workflow and which attempt this is, as
+    /// GitHub titles a run ("#4512, attempt 2").
+    #[serde(default)]
+    pub number: Option<u64>,
+    #[serde(default)]
+    pub attempt: Option<u32>,
     /// The full id of the commit it ran on.
     pub commit: String,
     pub jobs: Vec<CheckJob>,
@@ -196,18 +202,6 @@ pub enum Outcome {
     Passed,
     Neutral,
     Skipped,
-}
-
-impl CheckJob {
-    pub fn duration(&self) -> Option<jiff::SignedDuration> {
-        Some(self.finished?.duration_since(self.started?))
-    }
-}
-
-impl Step {
-    pub fn duration(&self) -> Option<jiff::SignedDuration> {
-        Some(self.finished?.duration_since(self.started?))
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

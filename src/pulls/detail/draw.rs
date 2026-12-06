@@ -2,7 +2,7 @@
 //! at the bottom. Every tab is built as lines for the current width and
 //! then scrolled.
 
-use super::{Compose, Detail, Entry, LogView, Mode, Seed, Tab};
+use super::{Compose, Detail, Entry, Mode, Seed, Tab};
 use crate::forge::{
     Change, CheckGroup, Ci, DetailKind, EventKind, IssueState, MergeStatus, Outcome, PrDetail,
     PrState, ReviewState, Size, Thread,
@@ -19,9 +19,9 @@ use ratatui::widgets::{Block, Paragraph};
 use std::cell::Cell;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-const INDENT: &str = "   ";
+pub const INDENT: &str = "   ";
 
-fn dim(text: impl Into<String>) -> Span<'static> {
+pub fn dim(text: impl Into<String>) -> Span<'static> {
     Span::raw(text.into()).fg(Color::DarkGray)
 }
 
@@ -53,9 +53,9 @@ pub fn draw(d: &Detail, frame: &mut Frame, area: Rect, paint: Paint) {
     frame.render_widget(tab_bar(d, width, &paint.design), tabs);
     d.page.set(usize::from(content.height).max(1));
     match (d.tab, &d.log) {
-        (Tab::Checks, Some(view)) => draw_log(view, frame, content),
+        (Tab::Checks, Some(view)) => view.draw(frame, content, paint.now),
         (Tab::Checks, None) => {
-            let (lines, picked) = checks_lines(d, width);
+            let (lines, picked) = checks_lines(d, width, paint.now);
             let scroll = &d.scroll[Tab::Checks.index()];
             if let Some(at) = picked {
                 keep_in_view(scroll, at, at + 1, content.height);
@@ -774,7 +774,7 @@ fn thread_lines(
     }
 }
 
-fn outcome_mark(outcome: Outcome) -> Span<'static> {
+pub fn outcome_mark(outcome: Outcome) -> Span<'static> {
     match outcome {
         Outcome::Passed => Span::raw("✓").fg(Color::Green),
         Outcome::Failed => Span::raw("✗").fg(Color::Red),
@@ -787,7 +787,7 @@ fn outcome_mark(outcome: Outcome) -> Span<'static> {
 }
 
 /// `42s`, `2m 51s`, `1h 3m`.
-fn duration(d: Option<jiff::SignedDuration>) -> String {
+pub fn duration(d: Option<jiff::SignedDuration>) -> String {
     let Some(d) = d else {
         return String::new();
     };
@@ -799,8 +799,41 @@ fn duration(d: Option<jiff::SignedDuration>) -> String {
     }
 }
 
+/// `1 failing · 2 running · 8 passed`, each count in its outcome's colour.
+fn checks_tally(groups: &[CheckGroup]) -> Line<'static> {
+    let words = [
+        (Outcome::Failed, "failing", Color::Red),
+        (Outcome::Cancelled, "cancelled", Color::DarkGray),
+        (Outcome::Running, "running", Color::Yellow),
+        (Outcome::Queued, "queued", Color::DarkGray),
+        (Outcome::Passed, "passed", Color::Green),
+        (Outcome::Neutral, "neutral", Color::DarkGray),
+        (Outcome::Skipped, "skipped", Color::DarkGray),
+    ];
+    let mut spans = vec![Span::raw(INDENT)];
+    for (outcome, word, color) in words {
+        let count = groups
+            .iter()
+            .flat_map(|g| &g.jobs)
+            .filter(|j| j.outcome == outcome)
+            .count();
+        if count == 0 {
+            continue;
+        }
+        if spans.len() > 1 {
+            spans.push(dim(" · "));
+        }
+        spans.push(Span::raw(format!("{count} {word}")).fg(color));
+    }
+    Line::from(spans)
+}
+
 /// The Checks tab's job list, and the picked job's line.
-fn checks_lines(d: &Detail, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
+fn checks_lines(
+    d: &Detail,
+    width: usize,
+    now: jiff::Timestamp,
+) -> (Vec<Line<'static>>, Option<usize>) {
     let Some(groups) = &d.checks.value else {
         let text = match &d.checks.error {
             Some(err) => format!("Couldn't load the checks: {err}"),
@@ -817,7 +850,7 @@ fn checks_lines(d: &Detail, width: usize) -> (Vec<Line<'static>>, Option<usize>)
             None,
         );
     }
-    let mut lines = Vec::new();
+    let mut lines = vec![checks_tally(groups), Line::default()];
     let mut picked = None;
     let mut index = 0;
     for group in groups {
@@ -840,7 +873,15 @@ fn checks_lines(d: &Detail, width: usize) -> (Vec<Line<'static>>, Option<usize>)
             };
             lines.push(spread(
                 vec![marker, outcome_mark(job.outcome), Span::raw("  "), name],
-                vec![dim(duration(job.duration())), Span::raw(" ")],
+                vec![
+                    dim(duration(super::job::took(
+                        job.started,
+                        job.finished,
+                        job.outcome,
+                        now,
+                    ))),
+                    Span::raw(" "),
+                ],
                 width,
             ));
             index += 1;
@@ -867,81 +908,7 @@ fn group_line(group: &CheckGroup) -> Line<'static> {
     Line::from(spans)
 }
 
-fn draw_log(view: &LogView, frame: &mut Frame, area: Rect) {
-    let width = usize::from(area.width);
-    let mut head = vec![Line::from(vec![
-        Span::raw(INDENT),
-        Span::raw(format!("{} · ", view.group)).fg(Color::DarkGray),
-        Span::raw(view.job.name.clone()).bold(),
-        dim(match view.job.duration() {
-            Some(d) => format!(
-                " · {} after {}",
-                outcome_word(view.job.outcome),
-                duration(Some(d))
-            ),
-            None => format!(" · {}", outcome_word(view.job.outcome)),
-        }),
-    ])];
-    head.push(Line::default());
-    let failing = view
-        .job
-        .steps
-        .iter()
-        .find(|s| s.outcome == Outcome::Failed)
-        .map(|s| s.number);
-    for step in &view.job.steps {
-        let mark = if Some(step.number) == failing {
-            Span::raw(" ▌ ").fg(Color::Red)
-        } else {
-            Span::raw("   ")
-        };
-        let name = if Some(step.number) == failing {
-            Span::raw(step.name.clone()).bold()
-        } else {
-            Span::raw(step.name.clone())
-        };
-        head.push(spread(
-            vec![mark, outcome_mark(step.outcome), Span::raw("  "), name],
-            vec![dim(duration(step.duration())), Span::raw(" ")],
-            width,
-        ));
-    }
-    let room = (usize::from(area.height) / 3).max(3);
-    let steps = head.split_off(2);
-    let failing_at = view
-        .job
-        .steps
-        .iter()
-        .position(|s| Some(s.number) == failing);
-    let from = match failing_at {
-        Some(at) if at >= room => at + 1 - room,
-        _ => 0,
-    };
-    head.extend(steps.into_iter().skip(from).take(room));
-    head.push(Line::from(vec![
-        Span::raw(INDENT),
-        dim("─".repeat(width.saturating_sub(6))),
-    ]));
-    let [top, rest] =
-        Layout::vertical([Constraint::Length(head.len() as u16), Constraint::Fill(1)]).areas(area);
-    frame.render_widget(Paragraph::new(head), top);
-    let lines: Vec<Line> = match (&view.log.value, &view.log.error) {
-        (Some(text), _) => log_lines(&text.text(), width),
-        (None, Some(err)) => vec![Line::from(vec![Span::raw(INDENT), dim(err.to_string())])],
-        (None, None) => vec![Line::from(vec![Span::raw(INDENT), dim("Loading the log…")])],
-    };
-    if view.log.value.is_some() && !view.placed.replace(true) {
-        let error = lines.iter().position(|l| l.style.fg == Some(Color::Red));
-        let height = usize::from(rest.height);
-        view.scroll.set(match error {
-            Some(at) => at.saturating_sub(height / 3),
-            None => lines.len().saturating_sub(height),
-        });
-    }
-    scrolled(frame, rest, lines, &view.scroll);
-}
-
-fn outcome_word(outcome: Outcome) -> &'static str {
+pub fn outcome_word(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::Passed => "passed",
         Outcome::Failed => "failed",
@@ -951,51 +918,6 @@ fn outcome_word(outcome: Outcome) -> &'static str {
         Outcome::Skipped => "skipped",
         Outcome::Neutral => "neutral",
     }
-}
-
-/// A log's lines, wrapped, with GitHub's markers turned into styles.
-fn log_lines(text: &str, width: usize) -> Vec<Line<'static>> {
-    let room = width.saturating_sub(INDENT.width()).max(10);
-    let mut lines = Vec::new();
-    for raw in text.lines() {
-        let (style, shown) = if let Some(rest) = raw.strip_prefix("##[error]") {
-            (Style::new().fg(Color::Red), rest.to_owned())
-        } else if let Some(rest) = raw.strip_prefix("##[warning]") {
-            (Style::new().fg(Color::Yellow), rest.to_owned())
-        } else if let Some(rest) = raw.strip_prefix("##[group]") {
-            (
-                Style::new().add_modifier(Modifier::BOLD),
-                format!("▸ {rest}"),
-            )
-        } else if raw.starts_with("##[endgroup]") {
-            continue;
-        } else if raw.starts_with("[command]") {
-            (Style::new().fg(Color::DarkGray), raw.to_owned())
-        } else {
-            (Style::new(), raw.to_owned())
-        };
-        let mut rest = shown.as_str();
-        loop {
-            let mut cut = rest.len();
-            let mut used = 0;
-            for (i, c) in rest.char_indices() {
-                let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-                if used + w > room {
-                    cut = i;
-                    break;
-                }
-                used += w;
-            }
-            lines.push(
-                Line::from(vec![Span::raw(INDENT), Span::raw(rest[..cut].to_owned())]).style(style),
-            );
-            rest = &rest[cut..];
-            if rest.is_empty() {
-                break;
-            }
-        }
-    }
-    lines
 }
 
 /// The changed files, and the line of the picked one: the summary line
@@ -1137,14 +1059,21 @@ fn draw_prompt(d: &Detail, frame: &mut Frame, area: Rect) {
 
 const HELP: &[(&str, &str)] = &[
     ("←→, tab, 1-5", "switch tabs"),
-    ("↑↓ j k", "scroll; on Checks and Code, pick a job or file"),
-    ("space b, PgDn PgUp", "scroll a page"),
+    (
+        "↑↓ j k",
+        "scroll; on Checks and Code, pick a check or file; in a job, a step",
+    ),
+    (
+        "space b, PgDn PgUp",
+        "scroll a page; in a job, space opens a step",
+    ),
     ("^d ^u", "scroll half a page"),
     ("g G, Home End", "go to the top or the bottom"),
     (
         "enter",
-        "Comments: reply · Checks: steps and log · Code: review the diff here",
+        "Comments: reply · Checks: the job's steps, or open a step · Code: review the diff here",
     ),
+    ("n N", "in a job: the next or previous error"),
     ("] [", "pick the next or previous comment"),
     (
         "m",
@@ -1170,10 +1099,13 @@ const HELP: &[(&str, &str)] = &[
     ("o", "open on GitHub: the item, the picked comment or job"),
     (
         "y, Y, n",
-        "copy the checkout command (an issue's link), the link, the number",
+        "copy the checkout command (an issue's link), the link, the number; in a job, the step's log",
     ),
     ("R", "reload"),
-    ("q, esc", "back to the list, or quit"),
+    (
+        "q, esc",
+        "back to the checks from a job, to the list, or quit",
+    ),
 ];
 
 fn draw_help(_d: &Detail, frame: &mut Frame, area: Rect) {
@@ -1251,22 +1183,23 @@ pub fn keys(d: &Detail) -> Line<'static> {
         }
         (_, Tab::Checks, false, _) => vec![
             "↑↓ pick",
-            "enter steps and log",
+            "enter steps",
             "r re-run failed",
             "←→ tabs",
             "q back",
             "o open",
             "? keys",
         ],
-        (_, Tab::Checks, true, _) => {
-            vec![
-                "↑↓ scroll",
-                "r re-run failed",
-                "o open",
-                "esc jobs",
-                "? keys",
-            ]
-        }
+        (_, Tab::Checks, true, _) => vec![
+            "↑↓ step",
+            "enter open/close",
+            "n N errors",
+            "esc checks",
+            "y copy step",
+            "o open",
+            "r re-run failed",
+            "? keys",
+        ],
         (_, Tab::Code, ..) => vec![
             "↑↓ pick",
             "enter review",

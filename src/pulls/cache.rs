@@ -432,6 +432,8 @@ mod tests {
         PartData::Checks(vec![CheckGroup {
             name: name.to_owned(),
             run: Some(1),
+            number: None,
+            attempt: None,
             commit: "abc".to_owned(),
             jobs: vec![],
         }])
