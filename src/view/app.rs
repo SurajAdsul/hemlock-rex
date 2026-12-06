@@ -1973,7 +1973,9 @@ mod tests {
         let page = shown(&app);
         assert!(page.contains("Loading"), "{page}");
         assert!(!page.contains("saved"), "{page}");
-        assert_eq!(asked(&fake).len(), 6, "opening it asks gh");
+        // The fetches record what they ask on their own threads.
+        assert!(asked_reaches(&fake, 6), "opening it asks gh");
+        assert_eq!(asked(&fake).len(), 6, "once");
     }
 
     #[test]
