@@ -75,7 +75,7 @@ impl Cache {
     /// matches names in any case: one patch per PR, the last fetched, since
     /// an older head's diff is rarely opened again. GitHub owners can't
     /// contain `--`, so the name is unambiguous.
-    fn patch_file(&self, item: &ItemRef) -> PathBuf {
+    pub(super) fn patch_file(&self, item: &ItemRef) -> PathBuf {
         let repo = item.repo.lowercase();
         self.dir.join("pr").join(format!(
             "{}--{}--{}.json",

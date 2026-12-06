@@ -2604,6 +2604,38 @@ mod tests {
         );
     }
 
+    /// The Code tab opened before the page's `Detail` lands: the diff's
+    /// own load fetches the patch, and the prefetch that `Detail` starts
+    /// leaves it to that load rather than fetching it too.
+    #[test]
+    fn a_code_tab_opened_before_the_page_lands_fetches_the_patch_once() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(github());
+        let (mut app, rx) = app(home.path(), &fake);
+        let gh = fake.gate.lock().unwrap();
+        let diff_gh = fake.diff_gate.lock().unwrap();
+        open(&mut app, 7);
+        press(&mut app, '5');
+        key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        drop(gh);
+        assert!(
+            calls_reach(&fake, 2, Duration::from_secs(5)),
+            "the load's head read and diff"
+        );
+        pump(&mut app, &rx, 3);
+        assert!(
+            !calls_reach(&fake, 3, Duration::from_millis(300)),
+            "the prefetch fetched it too: {:?}",
+            calls(&fake)
+        );
+        drop(diff_gh);
+        settle(&mut app, &rx);
+        let diff = shown(&app);
+        assert!(diff.contains("a freshly added line"), "{diff}");
+        let diffs = calls(&fake).iter().filter(|c| **c == "diff").count();
+        assert_eq!(diffs, 1, "{:?}", calls(&fake));
+    }
+
     #[test]
     fn resting_on_a_list_row_reads_its_page_and_opening_it_its_patch() {
         let home = tempfile::tempdir().unwrap();

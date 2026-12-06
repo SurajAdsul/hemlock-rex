@@ -19,7 +19,8 @@
 //! prefetch rather than fetching the patch too, for at most [`JOIN_WAIT`]
 //! in all: for the patch at the head it knows, or at GitHub's head once a
 //! head read says GitHub has moved past it, and for that patch to be
-//! confirmed.
+//! confirmed. A prefetch starting while a diff of the same PR loads makes
+//! no call: the load fetches and keeps the patch itself.
 
 use super::blobs;
 use super::cache::{Cache, Pairing};
@@ -28,7 +29,7 @@ use super::{Loaded, Stage};
 use crate::forge::{Forge, ItemRef, PrHead, PrPatch};
 use crate::panics;
 use anyhow::{Result, anyhow, bail};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::{Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
@@ -181,6 +182,7 @@ pub fn load(
     send: &mut dyn FnMut(Stage),
     wanted: &dyn Fn() -> bool,
 ) {
+    let _loading = Loading::start(cache, item);
     let mut emit = |stage: Stage| {
         if wanted() {
             send(stage);
@@ -189,7 +191,7 @@ pub fn load(
     };
     let unchecked = |err: String| format!("couldn't check {item} for new commits: {err}");
     let join = Join {
-        item,
+        key: cache.patch_file(item),
         wanted,
         until: Instant::now() + JOIN_WAIT,
     };
@@ -459,20 +461,24 @@ fn contents(
     }
 }
 
-/// The prefetches running in this process, by item, so a diff opening
-/// meanwhile can wait on one. Each change, a prefetch starting, keeping a
-/// patch or ending, wakes every waiter.
-static PREFETCHING: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static PREFETCH_CHANGED: Condvar = Condvar::new();
-
-/// The one key an item has among the prefetches: GitHub matches owners
-/// and names in any case.
-fn prefetch_key(item: &ItemRef) -> String {
-    item.to_string().to_lowercase()
+/// What runs in this process, by the file the item's patch is kept in
+/// (`Cache::patch_file`), which both write: patch prefetches, so a diff
+/// opening meanwhile can wait on one, and diff loads, so a prefetch
+/// starting meanwhile leaves the patch to the load. A prefetch starting,
+/// keeping a patch or ending wakes every waiter.
+struct Running {
+    prefetches: Vec<PathBuf>,
+    loads: Vec<PathBuf>,
 }
 
-fn prefetching() -> MutexGuard<'static, Vec<String>> {
-    PREFETCHING
+static RUNNING: Mutex<Running> = Mutex::new(Running {
+    prefetches: Vec::new(),
+    loads: Vec::new(),
+});
+static PREFETCH_CHANGED: Condvar = Condvar::new();
+
+fn running() -> MutexGuard<'static, Running> {
+    RUNNING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -480,19 +486,27 @@ fn prefetching() -> MutexGuard<'static, Vec<String>> {
 /// Wakes every load waiting on a prefetch, to look again. Taking the lock
 /// first means none is between looking and waiting, so none misses it.
 fn changed() {
-    drop(prefetching());
+    drop(running());
     PREFETCH_CHANGED.notify_all();
 }
 
 /// A prefetch of an item, listed while it lives, even through a panic.
-struct Prefetch(String);
+struct Prefetch(PathBuf);
 
 impl Prefetch {
-    fn start(item: &ItemRef) -> Prefetch {
-        let key = prefetch_key(item);
-        prefetching().push(key.clone());
-        changed();
-        Prefetch(key)
+    /// `None` while a diff of the item loads. Looking and listing take one
+    /// lock, so a load starting at the same moment either is seen here or
+    /// sees this prefetch and waits on it.
+    fn start(cache: &Cache, item: &ItemRef) -> Option<Prefetch> {
+        let key = cache.patch_file(item);
+        let mut running = running();
+        if running.loads.contains(&key) {
+            return None;
+        }
+        running.prefetches.push(key.clone());
+        drop(running);
+        PREFETCH_CHANGED.notify_all();
+        Some(Prefetch(key))
     }
 
     /// Wakes the diffs waiting on it, as when it has kept a patch.
@@ -503,19 +517,39 @@ impl Prefetch {
 
 impl Drop for Prefetch {
     fn drop(&mut self) {
-        let mut running = prefetching();
-        if let Some(at) = running.iter().position(|key| *key == self.0) {
-            running.swap_remove(at);
+        let mut running = running();
+        if let Some(at) = running.prefetches.iter().position(|key| *key == self.0) {
+            running.prefetches.swap_remove(at);
         }
         drop(running);
         PREFETCH_CHANGED.notify_all();
     }
 }
 
+/// A diff load of an item, listed while it lives, even through a panic.
+struct Loading(PathBuf);
+
+impl Loading {
+    fn start(cache: &Cache, item: &ItemRef) -> Loading {
+        let key = cache.patch_file(item);
+        running().loads.push(key.clone());
+        Loading(key)
+    }
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        let mut running = running();
+        if let Some(at) = running.loads.iter().position(|key| *key == self.0) {
+            running.loads.swap_remove(at);
+        }
+    }
+}
+
 /// A diff load's waits on a prefetch of its PR: while the viewer wants the
 /// diff, until a shared deadline.
 struct Join<'a> {
-    item: &'a ItemRef,
+    key: PathBuf,
     wanted: &'a dyn Fn() -> bool,
     until: Instant,
 }
@@ -523,9 +557,8 @@ struct Join<'a> {
 impl Join<'_> {
     /// Waits while a prefetch of the item runs, until `ready` says so.
     fn wait(&self, ready: impl Fn() -> bool) {
-        let key = prefetch_key(self.item);
-        let mut running = prefetching();
-        while running.contains(&key) && !ready() && (self.wanted)() {
+        let mut running = running();
+        while running.prefetches.contains(&self.key) && !ready() && (self.wanted)() {
             let left = self.until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return;
@@ -551,7 +584,8 @@ impl Join<'_> {
 /// the diff agrees; when it doesn't, the diff is read again under that
 /// head. A small PR's blobs, at most one call's worth, are kept too, so its
 /// diff opens with colours and expandable folds; a larger PR's blobs load
-/// when its diff opens.
+/// when its diff opens. Makes no call while a diff of the item loads,
+/// which fetches and keeps its patch and blobs itself.
 pub fn prefetch_pr_patch(
     item: &ItemRef,
     head: PrHead,
@@ -559,7 +593,9 @@ pub fn prefetch_pr_patch(
     cache_dir: &Path,
 ) -> Result<()> {
     let cache = Cache::new(cache_dir);
-    let running = Prefetch::start(item);
+    let Some(running) = Prefetch::start(&cache, item) else {
+        return Ok(());
+    };
     let fetched = match kept(item, &cache, Some(&head.oid))
         .filter(|kept| kept.pairing == Pairing::Confirmed)
     {
@@ -1160,8 +1196,6 @@ pub mod tests {
 
     #[test]
     fn a_patch_closed_before_its_head_was_confirmed_is_fetched_again_even_under_a_hung_prefetch() {
-        // Its own number, since a prefetch held here would hold up other
-        // tests' loads of the same PR.
         let item = ItemRef {
             repo: "o/r".parse().unwrap(),
             number: 951,
@@ -1180,7 +1214,7 @@ pub mod tests {
             &|| open.get(),
         );
         // A prefetch of the PR hangs in gh: it vouches for no pair.
-        let _hung = Prefetch::start(&item);
+        let _hung = Prefetch::start(&Cache::new(home.path()), &item);
         let back = github("old");
         let mut sent = Vec::new();
         load(
