@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -109,10 +110,12 @@ impl Record {
         text.push('\n');
         // One write of the whole line to a file opened for appending, so
         // two HemLocks recording to one file don't split each other's
-        // lines.
+        // lines. Made readable by the person alone: it names their repos
+        // and PRs.
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
+            .mode(0o600)
             .open(&self.path)
         {
             let _ = file.write_all(text.as_bytes());
@@ -268,5 +271,18 @@ mod tests {
         assert_eq!(costs, [&Value::Null, &json!(1), &Value::Null]);
         assert_eq!(lines[1]["what"], "graphql B");
         assert_eq!(lines[1]["trigger"], "screen");
+    }
+
+    #[test]
+    fn the_record_is_the_persons_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let record = Record::new(dir.path().join("r.jsonl"));
+        record.write("graphql A", &Counters::default(), Some(0), 5);
+        let mode = std::fs::metadata(&record.path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }

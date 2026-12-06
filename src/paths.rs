@@ -145,17 +145,43 @@ impl std::fmt::Display for Unusable {
 impl std::error::Error for Unusable {}
 
 /// Where the request record goes (`forge::record`): the file
-/// `HEMLOCK_GH_RECORD` names, when it's an absolute path outside
-/// HemLock's and other tools' homes (`~/.cache`, `~/.local`, `~/.config`),
-/// so a measuring run never writes among real state. `None` turns the
-/// record off.
+/// `HEMLOCK_GH_RECORD` names, when [`record_path`] allows it outside
+/// HemLock's and other tools' homes (`~/.cache`, `~/.local`, `~/.config`
+/// and the `XDG_CACHE_HOME`, `XDG_STATE_HOME` and `XDG_CONFIG_HOME` they
+/// may be moved to), so a measuring run never writes among real state.
+/// `None` turns the record off.
 pub fn gh_record() -> Option<PathBuf> {
     let path = PathBuf::from(non_empty(std::env::var_os("HEMLOCK_GH_RECORD"))?);
     let home = home().ok()?;
-    let refused = [".cache", ".local", ".config"]
+    let mut refused: Vec<PathBuf> = [".cache", ".local", ".config"]
         .iter()
-        .any(|dir| path.starts_with(home.join(dir)));
-    (path.is_absolute() && !refused).then_some(path)
+        .map(|dir| home.join(dir))
+        .collect();
+    refused.extend(
+        ["XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME"]
+            .iter()
+            .filter_map(|var| non_empty(std::env::var_os(var)).map(PathBuf::from)),
+    );
+    record_path(&path, &refused)
+}
+
+/// `path` with its folder's links and `..` resolved, unless it's relative,
+/// names no file, is itself a link, or lands inside any of `refused`
+/// (their links resolved too): a `..` or a link can't carry the record
+/// into a folder the plain path stays out of.
+fn record_path(path: &Path, refused: &[PathBuf]) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let name = path.file_name()?;
+    let at = fs::canonicalize(path.parent()?).ok()?.join(name);
+    if fs::symlink_metadata(&at).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return None;
+    }
+    let inside = refused
+        .iter()
+        .any(|dir| at.starts_with(fs::canonicalize(dir).unwrap_or_else(|_| dir.clone())));
+    (!inside).then_some(at)
 }
 
 /// `$XDG_CONFIG_HOME`, else `~/.config`.
@@ -293,6 +319,36 @@ fn non_empty(value: Option<OsString>) -> Option<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_record_stays_out_of_real_state_however_its_path_is_spelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let (state, out) = (root.join("state"), root.join("out"));
+        fs::create_dir_all(state.join("sub")).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        let refused = [state.clone()];
+        let ok = out.join("r.jsonl");
+        assert_eq!(record_path(&ok, &refused), Some(ok.clone()));
+        assert_eq!(
+            record_path(Path::new("r.jsonl"), &refused),
+            None,
+            "relative"
+        );
+        assert_eq!(record_path(&state.join("r.jsonl"), &refused), None);
+        let dotted = out.join("../state/sub/r.jsonl");
+        assert_eq!(record_path(&dotted, &refused), None, "through ..");
+        std::os::unix::fs::symlink(&state, root.join("link")).unwrap();
+        let linked = root.join("link/r.jsonl");
+        assert_eq!(record_path(&linked, &refused), None, "through a link");
+        std::os::unix::fs::symlink(state.join("x"), out.join("file-link")).unwrap();
+        assert_eq!(
+            record_path(&out.join("file-link"), &refused),
+            None,
+            "the file a link"
+        );
+        assert_eq!(record_path(&out.join(".."), &refused), None, "no file name");
+    }
 
     #[test]
     fn rex_config_wins_then_xdg_then_home() {
