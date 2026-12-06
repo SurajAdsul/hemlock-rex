@@ -149,7 +149,7 @@ impl Forge for Metered {
         self.charge(|| self.inner.list(scope, state, kind, depth), |_| call)
     }
 
-    fn detail(&self, item: &ItemRef) -> Result<(Detail, Option<Vec<Thread>>), ForgeError> {
+    fn detail(&self, item: &ItemRef) -> Result<(Detail, ItemThreads), ForgeError> {
         self.charge(|| self.inner.detail(item), |_| Call::Detail)
     }
 

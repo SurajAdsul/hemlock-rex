@@ -6,8 +6,8 @@
 
 use crate::forge::{
     Action, Anchor, Blob, CheckGroup, CheckJob, Ci, Depth, Detail, DetailKind, Forge, ForgeError,
-    Involvement, IssueRow, IssueState, ItemRef, ItemState, JobAnswer, JobLog, JobRun, Kind,
-    Listing, Outcome, PrHead, PrRow, PrState, RepoId, Review, Rows, Scope, Size, Thread,
+    Involvement, IssueRow, IssueState, ItemRef, ItemState, ItemThreads, JobAnswer, JobLog, JobRun,
+    Kind, Listing, Outcome, PrHead, PrRow, PrState, RepoId, Review, Rows, Scope, Size, Thread,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -163,7 +163,7 @@ impl Snapshot {
             repo: repo.clone(),
             prs,
             issues,
-            threads: threads.unwrap_or_default(),
+            threads: threads.transpose()?.unwrap_or_default(),
             checks,
             runs,
             page,
@@ -279,7 +279,7 @@ impl Forge for SnapshotForge {
         Ok(listing)
     }
 
-    fn detail(&self, item: &ItemRef) -> Result<(Detail, Option<Vec<Thread>>), ForgeError> {
+    fn detail(&self, item: &ItemRef) -> Result<(Detail, ItemThreads), ForgeError> {
         if let Some(row) = self.snap.issue(item) {
             let issue = Detail {
                 item: item.clone(),
@@ -311,7 +311,7 @@ impl Forge for SnapshotForge {
                 pr.head = row.head.clone();
             }
         }
-        let threads = matches!(page.kind, DetailKind::Pr(_)).then(|| self.snap.threads.clone());
+        let threads = matches!(page.kind, DetailKind::Pr(_)).then(|| Ok(self.snap.threads.clone()));
         Ok((page, threads))
     }
 

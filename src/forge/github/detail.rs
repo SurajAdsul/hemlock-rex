@@ -130,8 +130,13 @@ struct StateField {
 }
 
 /// `detail()`'s reply into a [`Detail`], and a PR's review threads as
-/// [`threads`] has them; `None` for an issue.
-pub fn detail(repo: &RepoId, number: u64, data: &Value) -> Result<(Detail, Option<Vec<Thread>>)> {
+/// [`threads`] has them, or why they couldn't be read, which doesn't fail
+/// the item; `None` for an issue.
+pub fn detail(
+    repo: &RepoId,
+    number: u64,
+    data: &Value,
+) -> Result<(Detail, Option<Result<Vec<Thread>>>)> {
     let raw: Repo = Deserialize::deserialize(
         data.get("repository")
             .filter(|r| !r.is_null())
@@ -161,10 +166,11 @@ pub fn detail(repo: &RepoId, number: u64, data: &Value) -> Result<(Detail, Optio
                 (raw.merge_commit_allowed, MergeMethod::Merge),
                 (raw.rebase_merge_allowed, MergeMethod::Rebase),
             ];
-            let threads = review_threads(
-                node.pointer("/reviewThreads/nodes")
-                    .context("the reply has no review threads")?,
-            )?;
+            let threads = node
+                .pointer("/reviewThreads/nodes")
+                .context("the reply has no review threads")
+                .and_then(review_threads)
+                .context("couldn't read the review threads");
             let pr = pr_detail(&shared.state, pr, &methods)?;
             (DetailKind::Pr(Box::new(pr)), Some(threads))
         }

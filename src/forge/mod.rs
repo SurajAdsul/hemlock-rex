@@ -309,6 +309,11 @@ impl fmt::Display for ForgeError {
 
 impl std::error::Error for ForgeError {}
 
+/// A PR's review threads as its item's call brought them, or why they
+/// couldn't be read there, which fails them alone and not the item;
+/// `None` for an issue.
+pub type ItemThreads = Option<Result<Vec<Thread>, ForgeError>>;
+
 pub trait Forge: Send + Sync {
     /// One call to the host, so a listing is one round trip.
     fn list(
@@ -319,9 +324,8 @@ pub trait Forge: Send + Sync {
         depth: Depth,
     ) -> Result<Listing, ForgeError>;
     /// A PR or an issue, whichever the number is, and a PR's review
-    /// threads as [`Forge::threads`] has them, from the same call; `None`
-    /// for an issue.
-    fn detail(&self, item: &ItemRef) -> Result<(Detail, Option<Vec<Thread>>), ForgeError>;
+    /// threads as [`Forge::threads`] has them, from the same call.
+    fn detail(&self, item: &ItemRef) -> Result<(Detail, ItemThreads), ForgeError>;
     /// Review threads, unresolved first.
     fn threads(&self, pr: &ItemRef) -> Result<Vec<Thread>, ForgeError>;
     /// The checks on the head commit, failing groups first.

@@ -9,7 +9,8 @@ mod review;
 
 use super::{
     Action, Anchor, Blob, CheckGroup, CloseReason, Depth, Detail, Forge, ForgeError, ItemRef,
-    ItemState, JobAnswer, JobLog, Kind, Listing, MergeMethod, PrHead, RepoId, Rows, Scope, Thread,
+    ItemState, ItemThreads, JobAnswer, JobLog, Kind, Listing, MergeMethod, PrHead, RepoId, Rows,
+    Scope, Thread,
 };
 use gh::Gh;
 use serde_json::{Value, json};
@@ -62,11 +63,18 @@ impl Forge for GitHub {
         })
     }
 
-    fn detail(&self, item: &ItemRef) -> Result<(Detail, Option<Vec<Thread>>), ForgeError> {
+    /// Threads GitHub nulled in a partial reply fail with its words.
+    fn detail(&self, item: &ItemRef) -> Result<(Detail, ItemThreads), ForgeError> {
         let ((mut detail, threads), warning) =
             self.partial(&query::detail(), item_vars(item), |data| {
                 detail::detail(&item.repo, item.number, data)
             })?;
+        let threads = threads.map(|threads| {
+            threads.map_err(|err| match &warning {
+                Some(said) => ForgeError::Failed(said.clone()),
+                None => failed(err),
+            })
+        });
         detail.warning = warning;
         Ok((detail, threads))
     }
@@ -755,7 +763,9 @@ mod tests {
             detail.timeline.windows(2).all(|w| w[0].at <= w[1].at),
             "oldest first"
         );
-        let threads = threads.expect("a PR's threads come with it");
+        let threads = threads
+            .expect("a PR's threads come with it")
+            .expect("its threads read");
         let resolved: Vec<bool> = threads.iter().map(|t| t.resolved).collect();
         assert_eq!(resolved, [false, false, true, true, true]);
         assert_eq!(threads[1].place(), "skills/gh/SKILL.md:343");
@@ -1451,6 +1461,46 @@ mod tests {
         let (detail, _) = github.detail(&cli_item(15163)).unwrap();
         assert!(matches!(detail.kind, DetailKind::Issue(_)), "{detail:?}");
         assert_eq!(detail.warning.as_deref(), Some(SAID));
+    }
+
+    /// cli/cli#15111's recorded page with its review threads as `threads`,
+    /// GitHub's `errors` beside them if `said`, and gh's exit code for it.
+    fn page_with_threads(threads: Value, said: Option<&str>) -> (GitHub, Arc<Replay>) {
+        let path = format!(
+            "{}/src/forge/github/fixtures/detail-pr.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut reply: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        reply["data"]["repository"]["issueOrPullRequest"]["reviewThreads"] = threads;
+        if let Some(said) = said {
+            reply["errors"] = json!([{ "message": said }]);
+        }
+        let code = if said.is_some() { 1 } else { 0 };
+        replay(Replay::exit(Some(code), reply.to_string(), ""))
+    }
+
+    /// The item's call brings the threads, but the page doesn't hang on
+    /// them: threads GitHub couldn't send, or sent in a shape HemLock
+    /// can't read, fail as the Threads part alone.
+    #[test]
+    fn threads_that_fail_leave_the_page_whole() {
+        let said = "Something went wrong while executing your query.";
+        let (github, _) = page_with_threads(Value::Null, Some(said));
+        let (detail, threads) = github.detail(&cli_item(15111)).unwrap();
+        assert!(matches!(detail.kind, DetailKind::Pr(_)), "{detail:?}");
+        assert_eq!(
+            threads,
+            Some(Err(ForgeError::Failed(format!("GitHub said: {said}"))))
+        );
+
+        let (github, _) = page_with_threads(json!({ "nodes": [{ "id": 5 }] }), None);
+        let (detail, threads) = github.detail(&cli_item(15111)).unwrap();
+        assert!(matches!(detail.kind, DetailKind::Pr(_)), "{detail:?}");
+        assert_eq!(detail.warning, None);
+        assert!(
+            matches!(&threads, Some(Err(ForgeError::Failed(why))) if why.contains("review threads")),
+            "{threads:?}"
+        );
     }
 
     #[test]

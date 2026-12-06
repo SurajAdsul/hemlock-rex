@@ -13,7 +13,7 @@ use crate::agent::sendbox::{Mode, SendBox};
 use crate::dev::preview::Preview;
 use crate::forge::{
     Action, CheckGroup, Depth, Detail, DetailKind, Forge, ForgeError, ItemRef, ItemState,
-    JobAnswer, JobLog, Kind, Listing, PrHead, Scope, Thread,
+    ItemThreads, JobAnswer, JobLog, Kind, Listing, PrHead, Scope, Thread,
 };
 use crate::paths::Dirs;
 use crate::pulls::cache::{self, Epoch, Part, PartData, Saved};
@@ -353,17 +353,15 @@ impl Done {
 }
 
 /// What a `Detail` job brings: a PR's threads, then the item, whose landing
-/// ends the fetch, so the threads are kept by then. A failure fails both,
-/// since a page that may be a PR waits on its threads.
-fn detail_done(
-    item: ItemRef,
-    result: Result<(Detail, Option<Vec<Thread>>), ForgeError>,
-) -> Vec<Done> {
+/// ends the fetch, so the threads are kept by then. The item's failure
+/// fails both, since a page that may be a PR waits on its threads; the
+/// threads' own fails them alone.
+fn detail_done(item: ItemRef, result: Result<(Detail, ItemThreads), ForgeError>) -> Vec<Done> {
     match result {
         Ok((detail, threads)) => threads
-            .map(|threads| Done::Threads {
+            .map(|result| Done::Threads {
                 item: item.clone(),
-                result: Ok(threads),
+                result,
             })
             .into_iter()
             .chain([Done::Detail {
