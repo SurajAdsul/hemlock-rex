@@ -41,6 +41,13 @@ pub struct Fake {
     pub head_crash: bool,
     /// How many ids each `blobs` call asked for.
     pub blob_asks: Mutex<Vec<usize>>,
+    /// Once `heads` is used up, `head` fails, as when the network drops.
+    pub heads_then_fail: bool,
+    /// A `blobs` call waits while a test holds this; it's counted first.
+    pub blobs_gate: Mutex<()>,
+    /// A post waits while a test holds this, as gh does on a stalled
+    /// network; it's counted in `posted` first.
+    pub post_gate: Mutex<()>,
 }
 
 impl Fake {
@@ -107,6 +114,9 @@ impl Forge for Fake {
         if let Some(head) = self.heads.lock().unwrap().pop_front() {
             return Ok(head);
         }
+        if self.heads_then_fail {
+            return Err(ForgeError::Network("offline".into()));
+        }
         self.patch
             .as_ref()
             .map_or_else(|| none("patch"), |p| Ok(p.head.clone()))
@@ -116,6 +126,7 @@ impl Forge for Fake {
     fn blobs(&self, _: &RepoId, ids: &[&str], _: u64) -> Result<Vec<Option<Blob>>, ForgeError> {
         self.calls.lock().unwrap().push("blobs");
         self.blob_asks.lock().unwrap().push(ids.len());
+        drop(self.blobs_gate.lock());
         if self.blobs_fail {
             return Err(ForgeError::Network("offline".into()));
         }
@@ -141,13 +152,15 @@ impl Forge for Fake {
     }
 
     fn post_comment(&self, pr: &ItemRef, at: &Anchor, body: &str) -> Result<String, ForgeError> {
-        let mut posted = self.posted.lock().unwrap();
-        posted.push((pr.clone(), at.clone(), body.to_owned()));
-        Ok(format!(
-            "https://github.com/{}/pull/{}#c{}",
-            pr.repo,
-            pr.number,
+        let count = {
+            let mut posted = self.posted.lock().unwrap();
+            posted.push((pr.clone(), at.clone(), body.to_owned()));
             posted.len()
+        };
+        drop(self.post_gate.lock());
+        Ok(format!(
+            "https://github.com/{}/pull/{}#c{count}",
+            pr.repo, pr.number
         ))
     }
 }

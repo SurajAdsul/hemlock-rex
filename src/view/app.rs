@@ -355,6 +355,9 @@ enum Msg {
     /// or not.
     Prefetched(Instant),
     Control(Incoming),
+    /// The viewer can't go on, for this reason: it gives the terminal back
+    /// and exits with it.
+    Fatal(String),
 }
 
 /// A screen on the stack, and when it asked to be woken.
@@ -383,9 +386,26 @@ struct App {
     ahead: ReadAhead,
     patches: PatchPrefetch,
     /// Diff comments on their way to the forge, by review key and comment
-    /// id, so one isn't posted twice at once from any screen.
-    posting: HashSet<(String, u64)>,
+    /// id, so one isn't posted twice at once from any screen, and since
+    /// when.
+    posting: HashMap<(String, u64), Posting>,
+    /// Diff comments posted this run and their URLs, by review key and
+    /// comment id, so one isn't posted again even when its review's file
+    /// couldn't record it.
+    posted: HashMap<(String, u64), String>,
 }
+
+/// A diff comment on its way to the forge.
+struct Posting {
+    item: ItemRef,
+    since: Instant,
+}
+
+/// gh has no timeout, so a post can hang on a stalled network. One with
+/// no answer after this long is given up on: the user is told its outcome
+/// is unknown, and `p` may post it again. It's never retried by itself,
+/// since a second copy of a comment is worse than none.
+const POST_GIVE_UP: Duration = Duration::from_secs(60);
 
 /// Read-ahead runs one item at a time, so resting on row after row costs
 /// one fetch at once, and the latest rest is the one read next.
@@ -477,14 +497,7 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     // Keys come through the channel too, so a finished job paints at once
     // instead of waiting out a poll for input.
-    let input_tx = app.tx.clone();
-    std::thread::spawn(move || {
-        while let Ok(event) = event::read() {
-            if input_tx.send(Msg::Input(event)).is_err() {
-                break;
-            }
-        }
-    });
+    read_keys(event::read, app.tx.clone());
     let outcome = app.run_effects(effects).and_then(|go| {
         if go {
             app.event_loop(&mut terminal, &rx)
@@ -501,6 +514,26 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
     outcome
 }
 
+/// Hands each event `read` brings to the loop, on a thread of its own. A
+/// viewer that can't read keys can't be used or left, so a read that fails
+/// or panics ends it.
+fn read_keys(mut read: impl FnMut() -> std::io::Result<Event> + Send + 'static, tx: Sender<Msg>) {
+    let crashed = tx.clone();
+    crate::panics::spawn(
+        move || loop {
+            let msg = match read() {
+                Ok(event) => Msg::Input(event),
+                Err(err) => Msg::Fatal(format!("couldn't read the keyboard: {err}")),
+            };
+            let fatal = matches!(msg, Msg::Fatal(_));
+            if tx.send(msg).is_err() || fatal {
+                return;
+            }
+        },
+        move |bug| drop(crashed.send(Msg::Fatal(bug))),
+    );
+}
+
 impl App {
     fn new(screen: Box<dyn Screen>, env: Env, tx: Sender<Msg>) -> App {
         App {
@@ -512,7 +545,8 @@ impl App {
             fetching: HashMap::new(),
             ahead: ReadAhead::default(),
             patches: PatchPrefetch::default(),
-            posting: HashSet::new(),
+            posting: HashMap::new(),
+            posted: HashMap::new(),
         }
     }
 
@@ -533,6 +567,9 @@ impl App {
             });
             let mut next = rx.recv_timeout(wait).ok();
             while let Some(msg) = next {
+                if let Msg::Fatal(reason) = msg {
+                    return Err(anyhow::anyhow!(reason));
+                }
                 let effects = self.handle(msg);
                 if !self.run_effects(effects)? {
                     return Ok(());
@@ -543,7 +580,10 @@ impl App {
             if !self.run_effects(woken)? {
                 return Ok(());
             }
-            self.give_up_hung(Instant::now());
+            let given_up = self.give_up_hung(Instant::now());
+            if !self.run_effects(given_up)? {
+                return Ok(());
+            }
             let polled = (0..self.stack.len())
                 .flat_map(|depth| self.call(depth, |screen| screen.poll()))
                 .collect();
@@ -602,8 +642,11 @@ impl App {
             Msg::Input(Event::Paste(text)) => self.call_top(|top| top.paste(&text)),
             Msg::Input(_) => Vec::new(),
             Msg::Done(done) => {
-                let mut effects = self.landed(&done);
-                effects.extend(self.deliver(&done));
+                // The app's books first, but its word last, so what it
+                // says (a post's URL) isn't covered by a screen's.
+                let landed = self.landed(&done);
+                let mut effects = self.deliver(&done);
+                effects.extend(landed);
                 effects
             }
             Msg::Page { epoch, done } => {
@@ -620,6 +663,8 @@ impl App {
                 self.prefetch_next();
                 Vec::new()
             }
+            // The loop ends on it before it gets here.
+            Msg::Fatal(_) => Vec::new(),
             Msg::Control(Incoming { request, reply }) => {
                 let answer = match request {
                     Request::Open(args) => (self.env.open)(&args).map_err(|err| format!("{err:#}")),
@@ -696,11 +741,18 @@ impl App {
     fn start(&mut self, job: Job) -> Vec<Effect> {
         match job {
             Job::Diff(job) => {
-                if let crate::diff::Job::Post { key, id, .. } = &job
-                    && !self.posting.insert((key.clone(), *id))
-                {
-                    // On its way already; the screen said so.
-                    return Vec::new();
+                if let crate::diff::Job::Post { key, id, item, .. } = &job {
+                    let at = (key.clone(), *id);
+                    if let Some(url) = self.posted.get(&at) {
+                        return vec![Effect::Say(format!("Already posted: {url}"))];
+                    }
+                    if self.posting.contains_key(&at) {
+                        // On its way already; the screen said so.
+                        return Vec::new();
+                    }
+                    let since = Instant::now();
+                    let item = item.clone();
+                    self.posting.insert(at, Posting { item, since });
                 }
                 let tx = self.tx.clone();
                 let cache = self.env.dirs.cache.clone();
@@ -743,17 +795,23 @@ impl App {
                 None if *kind == Kind::Prs => {
                     let (forge, tx) = (self.env.forge.clone(), self.tx.clone());
                     let (scope, state, kind) = (scope.clone(), *state, *kind);
-                    std::thread::spawn(move || {
-                        if let Ok(listing) = forge.list(&scope, state, kind, Depth::Quick) {
-                            let _ = tx.send(Msg::Done(Box::new(Done::Listing {
-                                scope,
-                                state,
-                                kind,
-                                provisional: true,
-                                result: Ok(listing),
-                            })));
-                        }
-                    });
+                    // The full listing, fetched beside it, says what went
+                    // wrong.
+                    let nothing = |_| {};
+                    crate::panics::spawn(
+                        move || {
+                            if let Ok(listing) = forge.list(&scope, state, kind, Depth::Quick) {
+                                let _ = tx.send(Msg::Done(Box::new(Done::Listing {
+                                    scope,
+                                    state,
+                                    kind,
+                                    provisional: true,
+                                    result: Ok(listing),
+                                })));
+                            }
+                        },
+                        nothing,
+                    );
                 }
                 None => {}
             }
@@ -780,9 +838,16 @@ impl App {
         let cache_dir = self.env.dirs.cache.clone();
         let disk = self.pages.disk();
         let tx = self.tx.clone();
+        let (crashed, failed) = (self.tx.clone(), job.clone());
+        let msg = move |done: Done| match epoch {
+            Some(epoch) => Msg::Page {
+                epoch,
+                done: Box::new(done),
+            },
+            None => Msg::Done(Box::new(done)),
+        };
         let run = move || {
-            let done = crate::panics::catch(|| work(forge.as_ref(), job.clone()))
-                .unwrap_or_else(|crash| job.failed(ForgeError::Failed(crash)));
+            let done = work(forge.as_ref(), job);
             if let Done::Listing {
                 result: Ok(listing),
                 ..
@@ -790,21 +855,16 @@ impl App {
             {
                 let _ = cache::store(&cache_dir, listing);
             }
-            let msg = match epoch {
-                Some(epoch) => {
-                    if let Some((item, _, Some(data))) = done.page() {
-                        let _ = disk.save(item, epoch, jiff::Timestamp::now(), &data);
-                    }
-                    Msg::Page {
-                        epoch,
-                        done: Box::new(done),
-                    }
-                }
-                None => Msg::Done(Box::new(done)),
-            };
-            let _ = tx.send(msg);
+            if let Some(epoch) = epoch
+                && let Some((item, _, Some(data))) = done.page()
+            {
+                let _ = disk.save(item, epoch, jiff::Timestamp::now(), &data);
+            }
+            let _ = tx.send(msg(done));
         };
-        std::thread::spawn(run);
+        crate::panics::spawn(run, move |crash| {
+            let _ = crashed.send(msg(failed.failed(ForgeError::Failed(crash))));
+        });
     }
 
     fn deliver(&mut self, done: &Done) -> Vec<Effect> {
@@ -832,6 +892,9 @@ impl App {
             }
             Done::Diff(crate::diff::Done::Posted { key, id, result }) => {
                 self.posting.remove(&(key.clone(), *id));
+                if let Ok(url) = result {
+                    self.posted.insert((key.clone(), *id), url.clone());
+                }
                 crate::diff::post::record(&self.env.dirs.state, key, *id, result)
             }
             _ => Vec::new(),
@@ -908,20 +971,19 @@ impl App {
         self.patches.running = Some(started);
         let forge = self.env.forge.clone();
         let cache_dir = self.env.dirs.cache.clone();
-        let tx = self.tx.clone();
+        let (tx, crashed) = (self.tx.clone(), self.tx.clone());
         let run = move || {
-            let _ = crate::panics::catch(|| {
-                crate::diff::pr::prefetch_pr_patch(&item, head, forge.as_ref(), &cache_dir)
-            });
+            let _ = crate::diff::pr::prefetch_pr_patch(&item, head, forge.as_ref(), &cache_dir);
             let _ = tx.send(Msg::Prefetched(started));
         };
-        std::thread::spawn(run);
+        crate::panics::spawn(run, move |_| drop(crashed.send(Msg::Prefetched(started))));
     }
 
     /// Starts the read-ahead or patch prefetch waiting on one that has run
-    /// past its give-up time by `now`. gh has no timeout, so a hung one
-    /// never lands to start the next; the loop calls this every tick.
-    fn give_up_hung(&mut self, now: Instant) {
+    /// past its give-up time by `now`, and gives up on posts that have.
+    /// gh has no timeout, so a hung one never lands to start the next; the
+    /// loop calls this every tick.
+    fn give_up_hung(&mut self, now: Instant) -> Vec<Effect> {
         let past = |since: Instant, give_up| now.saturating_duration_since(since) >= give_up;
         let ahead_hung = self
             .ahead
@@ -940,6 +1002,23 @@ impl App {
             self.patches.running = None;
             self.prefetch_next();
         }
+        let mut hung = Vec::new();
+        self.posting.retain(|_, posting| {
+            let given_up = past(posting.since, POST_GIVE_UP);
+            if given_up {
+                hung.push(posting.item.clone());
+            }
+            !given_up
+        });
+        hung.into_iter()
+            .map(|item| {
+                Effect::Warn(format!(
+                    "No answer from GitHub after {} s posting a comment to {item}, so it may or may not \
+                     have posted; check the PR before posting it again",
+                    POST_GIVE_UP.as_secs()
+                ))
+            })
+            .collect()
     }
 
     /// Fetches `item`'s page parts into the cache, unless the copy in
@@ -1912,10 +1991,11 @@ mod tests {
         press(&mut app, '5');
         key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
         assert!(
-            !calls_reach(&fake, 2, Duration::from_millis(200)),
+            !calls_reach(&fake, 3, Duration::from_millis(200)),
             "the diff waits on the prefetch: {:?}",
             calls(&fake)
         );
+        assert_eq!(calls(&fake), ["diff", "head"], "its head check under way");
         drop(gh);
         settle(&mut app, &rx);
         let diff = shown(&app);
@@ -2083,8 +2163,8 @@ mod tests {
         let fake = Arc::new(github());
         let (mut app, rx) = app(home.path(), &fake);
         push_diff(&mut app, home.path());
-        // The patch, then its contents.
-        pump(&mut app, &rx, 2);
+        // The patch, its contents, then that it's current.
+        pump(&mut app, &rx, 3);
         for c in "jjcwhy?".chars() {
             press(&mut app, c);
         }
@@ -2133,5 +2213,136 @@ mod tests {
             "{:?}",
             app.message.as_ref().map(|m| &m.text)
         );
+    }
+
+    /// Overwrites every review file under `home`'s state with what can't
+    /// be read.
+    fn corrupt_reviews(home: &Path) {
+        let mut dirs = vec![home.join("state")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "json") {
+                    std::fs::write(&path, "{").unwrap();
+                }
+            }
+        }
+    }
+
+    fn message(app: &App) -> String {
+        app.message
+            .as_ref()
+            .map(|m| m.text.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether `fake` has been asked to post `count` times within 5 s.
+    fn posts_reach(fake: &Fake, count: usize) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if fake.posted.lock().unwrap().len() >= count {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn a_post_its_review_file_couldnt_record_says_its_url_and_isnt_posted_again() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(github());
+        let (mut app, rx) = app(home.path(), &fake);
+        push_diff(&mut app, home.path());
+        pump(&mut app, &rx, 3);
+        for c in "jjcwhy?".chars() {
+            press(&mut app, c);
+        }
+        ctrl(&mut app, 'g');
+        assert!(posts_reach(&fake, 1));
+        corrupt_reviews(home.path());
+        pump(&mut app, &rx, 1);
+        let url = "https://github.com/cli/cli/pull/7#c1";
+        assert!(
+            message(&app).starts_with(&format!(
+                "Posted the comment: {url}, but couldn't record it"
+            )),
+            "{}",
+            message(&app)
+        );
+        press(&mut app, 'm');
+        press(&mut app, 'p');
+        assert_eq!(message(&app), format!("Already posted: {url}"));
+        assert!(nothing_more(&mut app, &rx));
+        assert_eq!(fake.posted.lock().unwrap().len(), 1, "posted once");
+    }
+
+    #[test]
+    fn a_post_with_no_answer_is_given_up_on_and_only_posted_again_when_asked() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(github());
+        let (mut app, rx) = app(home.path(), &fake);
+        push_diff(&mut app, home.path());
+        pump(&mut app, &rx, 3);
+        let gh = fake.post_gate.lock().unwrap();
+        for c in "jjcwhy?".chars() {
+            press(&mut app, c);
+        }
+        ctrl(&mut app, 'g');
+        assert!(posts_reach(&fake, 1));
+        press(&mut app, 'm');
+        press(&mut app, 'p');
+        assert!(!posts_reach_soon(&fake, 2), "on its way already");
+        let given_up = app.give_up_hung(Instant::now() + POST_GIVE_UP / 2);
+        assert!(given_up.is_empty(), "not yet");
+        let given_up = app.give_up_hung(Instant::now() + POST_GIVE_UP);
+        assert!(app.run_effects(given_up).unwrap());
+        assert_eq!(
+            message(&app),
+            "No answer from GitHub after 60 s posting a comment to cli/cli#7, so it may or may not \
+             have posted; check the PR before posting it again"
+        );
+        assert!(!posts_reach_soon(&fake, 2), "never posted again by itself");
+        press(&mut app, 'p');
+        assert!(posts_reach(&fake, 2), "p posts it again");
+        drop(gh);
+        pump(&mut app, &rx, 2);
+    }
+
+    /// Whether `fake` is asked to post `count` times within 200 ms.
+    fn posts_reach_soon(fake: &Fake, count: usize) -> bool {
+        std::thread::sleep(Duration::from_millis(200));
+        fake.posted.lock().unwrap().len() >= count
+    }
+
+    #[test]
+    fn a_keyboard_that_fails_or_a_reader_that_panics_ends_the_viewer_with_why() {
+        let (tx, rx) = mpsc::channel();
+        let mut first = true;
+        read_keys(
+            move || {
+                if std::mem::take(&mut first) {
+                    Ok(Event::FocusGained)
+                } else {
+                    Err(std::io::Error::other("tty gone"))
+                }
+            },
+            tx,
+        );
+        let wait = Duration::from_secs(5);
+        assert!(matches!(
+            rx.recv_timeout(wait),
+            Ok(Msg::Input(Event::FocusGained))
+        ));
+        assert!(matches!(rx.recv_timeout(wait),
+            Ok(Msg::Fatal(why)) if why == "couldn't read the keyboard: tty gone"));
+        assert!(rx.recv_timeout(wait).is_err(), "the reader stops");
+
+        let (tx, rx) = mpsc::channel();
+        read_keys(|| panic!("bad key"), tx);
+        assert!(matches!(rx.recv_timeout(wait),
+            Ok(Msg::Fatal(why)) if why == "HemLock hit a bug (bad key); please report it"));
     }
 }

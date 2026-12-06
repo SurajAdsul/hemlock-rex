@@ -104,6 +104,20 @@ pub struct Loaded {
     pub contents: Option<Vec<blobs::Contents>>,
 }
 
+/// What a load hands the screen, in order. Nothing follows a `Failed`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stage {
+    /// The diff to show. A PR's patch comes first without contents, then
+    /// with them.
+    Shown(Box<Loaded>),
+    /// The PR patch shown with this hash is GitHub's current diff: a head
+    /// read after the diff agreed with its head, and GitHub's head still
+    /// matches. Until then, its comments aren't posted.
+    Current(u64),
+    /// The load stopped; what's shown stays.
+    Failed(String),
+}
+
 /// One load a Diff screen asked for, held by the screen until its next
 /// load or until it closes. The job and each of its answers carry a
 /// [`LoadRef`] to it.
@@ -185,6 +199,11 @@ pub enum Done {
         load: LoadRef,
         result: Result<Arc<Loaded>, String>,
     },
+    /// The load's PR patch with this hash is GitHub's current diff.
+    Current {
+        load: LoadRef,
+        hash: u64,
+    },
     Changed {
         cwd: PathBuf,
     },
@@ -222,6 +241,7 @@ pub fn start(
     cache: PathBuf,
     send: impl Fn(Done) -> bool + Send + Sync + 'static,
 ) {
+    let send = Arc::new(send);
     match job {
         Job::Load {
             spec,
@@ -229,28 +249,43 @@ pub fn start(
             load: to,
             reuse,
         } => {
-            std::thread::spawn(move || {
-                let mut answer = |result: Result<Loaded, String>| {
-                    let result = result.map(Arc::new);
-                    let load = to.clone();
-                    send(Done::Loaded { load, result });
-                };
-                // A panic is the load's error, so the diff never stays
-                // loading.
-                let crashed = panics::catch(|| match &spec.source {
-                    Source::Pr(item) => {
-                        let cache = cache::Cache::new(&cache);
-                        let wanted = || to.wanted();
-                        pr::load(item, forge.as_ref(), &cache, &reuse, &mut answer, &wanted);
+            let (crashed, failed) = (send.clone(), to.clone());
+            // A panic is the load's error, so the diff never stays loading.
+            panics::spawn(
+                move || {
+                    let mut answer = |stage: Stage| {
+                        let load = to.clone();
+                        send(match stage {
+                            Stage::Shown(loaded) => Done::Loaded {
+                                load,
+                                result: Ok(Arc::from(loaded)),
+                            },
+                            Stage::Current(hash) => Done::Current { load, hash },
+                            Stage::Failed(err) => Done::Loaded {
+                                load,
+                                result: Err(err),
+                            },
+                        });
+                    };
+                    match &spec.source {
+                        Source::Pr(item) => {
+                            let cache = cache::Cache::new(&cache);
+                            let wanted = || to.wanted();
+                            pr::load(item, forge.as_ref(), &cache, &reuse, &mut answer, &wanted);
+                        }
+                        _ => answer(match load(&spec, &cwd) {
+                            Ok(loaded) => Stage::Shown(Box::new(loaded)),
+                            Err(err) => Stage::Failed(format!("{err:#}")),
+                        }),
                     }
-                    _ => {
-                        answer(load(&spec, &cwd).map_err(|err| format!("{err:#}")));
-                    }
-                });
-                if let Err(crash) = crashed {
-                    answer(Err(crash));
-                }
-            });
+                },
+                move |crash| {
+                    crashed(Done::Loaded {
+                        load: failed,
+                        result: Err(crash),
+                    });
+                },
+            );
         }
         Job::Post {
             key,
@@ -259,21 +294,40 @@ pub fn start(
             anchor,
             body,
         } => {
-            std::thread::spawn(move || {
-                let result = panics::catch(|| forge.post_comment(&item, &anchor, &body))
-                    .and_then(|posted| posted.map_err(|err| err.to_string()));
-                send(Done::Posted { key, id, result });
-            });
+            let (crashed, failed) = (send.clone(), (key.clone(), id));
+            panics::spawn(
+                move || {
+                    let result = forge
+                        .post_comment(&item, &anchor, &body)
+                        .map_err(|err| err.to_string());
+                    send(Done::Posted { key, id, result });
+                },
+                move |crash| {
+                    let (key, id) = failed;
+                    crashed(Done::Posted {
+                        key,
+                        id,
+                        result: Err(crash),
+                    });
+                },
+            );
         }
         Job::Watch { cwd, owner } => {
-            let send = Arc::new(send);
             let notify = send.clone();
+            let crashed = send.clone();
             let changed = cwd.clone();
-            let watched = watch::watch(&cwd, &owner, move || {
-                notify(Done::Changed {
-                    cwd: changed.clone(),
-                })
-            });
+            let watched = watch::watch(
+                &cwd,
+                &owner,
+                move || {
+                    notify(Done::Changed {
+                        cwd: changed.clone(),
+                    })
+                },
+                move |reason| {
+                    let _ = crashed(Done::Unwatched { reason });
+                },
+            );
             if let Err(err) = watched {
                 send(Done::Unwatched {
                     reason: format!("{err:#}"),
@@ -296,6 +350,19 @@ pub fn answer(effects: &[Effect], result: Result<Loaded, String>) -> app::Done {
     app::Done::Diff(Done::Loaded {
         load,
         result: result.map(Arc::new),
+    })
+}
+
+/// That the load among `effects` found `loaded` to be GitHub's current
+/// diff, as the viewer delivers it.
+#[cfg(test)]
+pub fn current(effects: &[Effect], loaded: &Loaded) -> app::Done {
+    let app::Done::Diff(Done::Loaded { load, .. }) = answer(effects, Err(String::new())) else {
+        unreachable!("answer makes a load's answer")
+    };
+    app::Done::Diff(Done::Current {
+        load,
+        hash: loaded.patch.hash,
     })
 }
 

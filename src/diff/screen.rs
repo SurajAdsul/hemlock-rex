@@ -59,8 +59,12 @@ pub struct DiffScreen {
     outline: Outline,
     /// The last load asked for; answers to any other are dropped.
     load: Load,
-    /// That load has more to send: its first answer, or a PR's contents.
+    /// That load has more to send: its first answer, a PR's contents, or
+    /// whether a PR's patch is current.
     loading: bool,
+    /// The hash of the PR patch its load last said is GitHub's current
+    /// diff. A PR's comments post only while that patch is shown.
+    current: Option<u64>,
     /// What the next load may reuse: the first may paint a kept PR patch,
     /// every later one (r) fetches it again.
     reuse: Reuse,
@@ -96,6 +100,16 @@ struct Outline {
     focused: bool,
     width: u16,
     selected: usize,
+}
+
+/// Whether the diff shown is GitHub's current one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Current,
+    /// Its load is still checking.
+    Checking,
+    /// Its load ended without knowing: an error says why.
+    Unsure,
 }
 
 enum Purpose {
@@ -169,6 +183,7 @@ impl DiffScreen {
             },
             load: Load::default(),
             loading: false,
+            current: None,
             reuse: Reuse::Cached(head),
             held: None,
             reload_again: false,
@@ -468,6 +483,17 @@ impl DiffScreen {
     }
 
     /// A PR's patch is shown and its files' contents are on their way.
+    /// Whether the PR patch shown is GitHub's current diff, as far as its
+    /// load has said.
+    fn standing(&self) -> Standing {
+        match &self.loaded {
+            Some(loaded) if loaded.patch.pr.is_none() => Standing::Current,
+            Some(loaded) if Some(loaded.patch.hash) == self.current => Standing::Current,
+            _ if self.loading => Standing::Checking,
+            _ => Standing::Unsure,
+        }
+    }
+
     fn contents_loading(&self) -> bool {
         self.loading && self.loaded.as_ref().is_some_and(|l| l.contents.is_none())
     }
@@ -1221,7 +1247,8 @@ impl DiffScreen {
                     }
                     KeyCode::Char('p') => {
                         if let Some(id) = id {
-                            return super::post::start(self.loaded.as_deref(), &self.review, id);
+                            let (loaded, standing) = (self.loaded.as_deref(), self.standing());
+                            return super::post::start(loaded, standing, &self.review, id);
                         }
                     }
                     KeyCode::Char('y') => {
@@ -1327,7 +1354,8 @@ impl DiffScreen {
         let mut effects = self.save();
         effects.push(Effect::Say(said));
         if post {
-            effects.extend(super::post::start(self.loaded.as_deref(), &self.review, id));
+            let (loaded, standing) = (self.loaded.as_deref(), self.standing());
+            effects.extend(super::post::start(loaded, standing, &self.review, id));
         }
         effects
     }
@@ -1874,7 +1902,9 @@ impl Screen for DiffScreen {
         };
         match done {
             DiffDone::Loaded { load, result } if self.load.is(load) => {
-                self.loading = matches!(result, Ok(loaded) if loaded.contents.is_none());
+                // A PR's load ends once its patch is current, or fails.
+                self.loading = matches!(result,
+                    Ok(loaded) if loaded.contents.is_none() || loaded.patch.pr.is_some());
                 let mut effects = match result {
                     Ok(loaded) => {
                         self.error = None;
@@ -1891,6 +1921,15 @@ impl Screen for DiffScreen {
                 effects
             }
             DiffDone::Loaded { .. } => Vec::new(),
+            DiffDone::Current { load, hash } if self.load.is(load) => {
+                self.current = Some(*hash);
+                self.loading = false;
+                if self.reload_again {
+                    return self.reload();
+                }
+                Vec::new()
+            }
+            DiffDone::Current { .. } => Vec::new(),
             DiffDone::Changed { cwd } if *cwd == self.cwd => {
                 if self.loading {
                     self.reload_again = true;
@@ -1941,10 +1980,15 @@ impl Screen for DiffScreen {
             };
             left.push_str(&format!(" · {path}{}", line.unwrap_or_default()));
         }
-        if self.contents_loading() {
-            left.push_str(" · loading files…");
-        } else if self.loading && self.loaded.is_some() {
-            left.push_str(" · reloading…");
+        let checking = self.standing() == Standing::Checking;
+        let doing = match (checking, self.contents_loading()) {
+            (true, true) => Some("checking for new commits, loading files…"),
+            (true, false) => Some("checking for new commits…"),
+            (false, true) => Some("loading files…"),
+            (false, false) => self.loading.then_some("reloading…"),
+        };
+        if let Some(doing) = doing {
+            left.push_str(&format!(" · {doing}"));
         }
         if let Some(err) = &self.error {
             left.push_str(&format!(" · {err}"));
@@ -2445,6 +2489,17 @@ mod tests {
         }))
     }
 
+    /// Delivers `loaded`, then that it's GitHub's current diff, as a load
+    /// whose head read after the diff agreed sends them.
+    fn deliver_current(screen: &mut DiffScreen, loaded: &Arc<Loaded>) -> Vec<Effect> {
+        let mut effects = deliver(screen, loaded);
+        effects.extend(screen.done(&Done::Diff(DiffDone::Current {
+            load: screen.load.handle(),
+            hash: loaded.patch.hash,
+        })));
+        effects
+    }
+
     /// The review key and comment id of the post among `effects`.
     fn post_of(effects: &[Effect]) -> Option<(String, u64)> {
         effects.iter().find_map(|e| match e {
@@ -2625,7 +2680,7 @@ mod tests {
     fn a_post_that_lands_after_the_head_moved_is_kept_with_its_review() {
         let dir = tempfile::tempdir().unwrap();
         let (mut screen, stages) = pr_screen(dir.path(), "aaaaaaa111");
-        deliver(&mut screen, &stages[1]);
+        deliver_current(&mut screen, &stages[1]);
         key(&mut screen, 'c');
         key(&mut screen, 'x');
         let effects = screen.key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
@@ -2672,7 +2727,7 @@ mod tests {
         dir: &std::path::Path,
         item: &crate::forge::ItemRef,
         forge: &crate::forge::fake::Fake,
-    ) -> Vec<Result<Loaded, String>> {
+    ) -> Vec<super::super::Stage> {
         let mut sent = Vec::new();
         super::super::pr::load(
             item,
@@ -2683,6 +2738,23 @@ mod tests {
             &|| true,
         );
         sent
+    }
+
+    /// A load's stage, as the viewer hands it to the screen that asked.
+    fn deliver_stage(screen: &mut DiffScreen, stage: super::super::Stage) -> Vec<Effect> {
+        use super::super::Stage;
+        let load = screen.load.handle();
+        screen.done(&Done::Diff(match stage {
+            Stage::Shown(loaded) => DiffDone::Loaded {
+                load,
+                result: Ok(Arc::from(loaded)),
+            },
+            Stage::Current(hash) => DiffDone::Current { load, hash },
+            Stage::Failed(err) => DiffDone::Loaded {
+                load,
+                result: Err(err),
+            },
+        }))
     }
 
     fn deliver_result(screen: &mut DiffScreen, result: Result<Loaded, String>) -> Vec<Effect> {
@@ -2720,6 +2792,7 @@ mod tests {
         let (mut eight, asked_eight) = opened(dir.path(), pr_eight());
         let stages = super::super::pr::tests::staged(&pr_eight(), &pr_forge("8888888"), dir.path());
         eight.done(&answer(&asked_eight, Ok(stages[1].clone())));
+        eight.done(&super::super::current(&asked_eight, &stages[1]));
         key(&mut eight, 'c');
         key(&mut eight, 'x');
         // PR 7's late stage reaches it: the viewer hands every answer to
@@ -2814,7 +2887,7 @@ mod tests {
         offline.blobs_fail = true;
         // Caches of their own, so the blobs aren't on disk.
         for stage in all_stages(&dir.path().join("offline"), &pr_item(), &offline) {
-            deliver_result(&mut screen, stage);
+            deliver_stage(&mut screen, stage);
         }
         let status = status_of(&screen);
         assert!(status.contains("couldn't load the files"), "{status}");
@@ -2826,7 +2899,7 @@ mod tests {
 
         press(&mut screen, KeyCode::Char('r'));
         for stage in all_stages(&dir.path().join("online"), &pr_item(), &pr_forge("abc")) {
-            deliver_result(&mut screen, stage);
+            deliver_stage(&mut screen, stage);
         }
         let status = status_of(&screen);
         assert!(!status.contains("couldn't"), "{status}");
@@ -2858,7 +2931,7 @@ mod tests {
     fn a_posts_answer_shows_in_every_open_diff_of_its_review_and_no_other() {
         let dir = tempfile::tempdir().unwrap();
         let (mut first, stages) = pr_screen(dir.path(), "7777777");
-        deliver(&mut first, &stages[1]);
+        deliver_current(&mut first, &stages[1]);
         let (mut second, _) = pr_screen(dir.path(), "7777777");
         deliver(&mut second, &stages[1]);
         let (mut other, asked) = opened(dir.path(), pr_eight());
@@ -2894,5 +2967,69 @@ mod tests {
             );
         }
         assert!(other.review.comments.is_empty());
+    }
+
+    /// What `m` then `p` does with the first saved comment.
+    fn post_first(screen: &mut DiffScreen) -> Vec<Effect> {
+        let mut effects = press(screen, KeyCode::Char('m'));
+        effects.extend(press(screen, KeyCode::Char('p')));
+        press(screen, KeyCode::Esc);
+        effects
+    }
+
+    #[test]
+    fn a_pr_diff_says_it_is_being_checked_and_posts_once_it_is_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut screen, stages) = pr_screen(dir.path(), "abc");
+        deliver(&mut screen, &stages[0]);
+        let status = status_of(&screen);
+        assert!(
+            status.contains("checking for new commits, loading files…"),
+            "{status}"
+        );
+        deliver(&mut screen, &stages[1]);
+        let status = status_of(&screen);
+        assert!(status.contains(" · checking for new commits…"), "{status}");
+        key(&mut screen, 'c');
+        key(&mut screen, 'x');
+        press(&mut screen, KeyCode::Enter);
+        let early = post_first(&mut screen);
+        assert_eq!(post_of(&early), None, "not while it's checked");
+        assert_eq!(
+            said(&early),
+            [
+                "Not posted yet: still checking that this is o/r#7's current diff; \
+              p posts it once that's done"
+            ]
+        );
+        deliver_current(&mut screen, &stages[1]);
+        let status = status_of(&screen);
+        assert!(!status.contains("checking"), "{status}");
+        assert!(
+            post_of(&post_first(&mut screen)).is_some(),
+            "posted once current"
+        );
+    }
+
+    #[test]
+    fn a_pr_diff_whose_load_ended_before_it_was_checked_wont_post() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut screen, stages) = pr_screen(dir.path(), "abc");
+        deliver(&mut screen, &stages[1]);
+        let failed = "couldn't check o/r#7 for new commits: offline";
+        deliver_result(&mut screen, Err(failed.into()));
+        let status = status_of(&screen);
+        assert!(status.contains(failed), "{status}");
+        assert!(!status.contains("checking for"), "{status}");
+        key(&mut screen, 'c');
+        key(&mut screen, 'x');
+        press(&mut screen, KeyCode::Enter);
+        let effects = post_first(&mut screen);
+        assert_eq!(post_of(&effects), None);
+        assert!(
+            matches!(effects.as_slice(), [Effect::Warn(w)]
+                if w == "Not posted: this may not be o/r#7's current diff; r reloads it, then p posts"),
+            "{effects:?}"
+        );
     }
 }

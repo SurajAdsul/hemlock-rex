@@ -80,9 +80,7 @@ impl SendBox {
     /// Opens at once and finds the agent panes in the background.
     pub fn new(origin: Origin, text: String, title: Option<String>, mode: Mode) -> SendBox {
         let mut sendbox = SendBox::empty(text, title, mode);
-        let tx = sendbox.tx.clone();
-        std::thread::spawn(move || drop(tx.send(Msg::Prepared(Box::new(Router::prepare(origin))))));
-        sendbox.stage = Stage::Gathering;
+        sendbox.prepare(move || Router::prepare(origin));
         sendbox
     }
 
@@ -116,6 +114,31 @@ impl SendBox {
             tx,
             rx,
         }
+    }
+
+    /// Finds the agent panes with `prepare`, off the UI thread.
+    fn prepare(&mut self, prepare: impl FnOnce() -> Result<(Router, Plan)> + Send + 'static) {
+        let (tx, crashed) = (self.tx.clone(), self.tx.clone());
+        crate::panics::spawn(
+            move || drop(tx.send(Msg::Prepared(Box::new(prepare())))),
+            move |bug| drop(crashed.send(Msg::Prepared(Box::new(Err(anyhow::anyhow!(bug)))))),
+        );
+        self.stage = Stage::Gathering;
+    }
+
+    /// Runs `work`, which sends or copies the text, off the UI thread. A
+    /// panic fails the send, saying the text may have gone out.
+    fn off_thread(&self, work: impl FnOnce() -> Result<Outcome> + Send + 'static) {
+        let (tx, crashed) = (self.tx.clone(), self.tx.clone());
+        crate::panics::spawn(
+            move || drop(tx.send(Msg::Finished(work()))),
+            move |bug| {
+                let unsure = anyhow::anyhow!(
+                    "{bug}. The text may have gone out: look before sending it again"
+                );
+                drop(crashed.send(Msg::Finished(Err(unsure))));
+            },
+        );
     }
 
     fn prepared(&mut self, prepared: Result<(Router, Plan)>) {
@@ -211,21 +234,16 @@ impl SendBox {
             return;
         }
         let text = self.message();
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let outcome = match job {
-                Job::Send(target) => router.send(&target, &text),
-                Job::Start { cli, remember } => {
-                    if remember && let Err(err) = router.choose(cli) {
-                        drop(tx.send(Msg::Finished(Err(err))));
-                        return;
-                    }
-                    router.start(cli, &text)
+        self.off_thread(move || match job {
+            Job::Send(target) => router.send(&target, &text),
+            Job::Start { cli, remember } => {
+                if remember {
+                    router.choose(cli)?;
                 }
-                Job::Copy(why) => router.copy(why, &text),
-                Job::Jump(_) => return,
-            };
-            drop(tx.send(Msg::Finished(outcome)));
+                router.start(cli, &text)
+            }
+            Job::Copy(why) => router.copy(why, &text),
+            Job::Jump(_) => unreachable!("a jump runs at once"),
         });
     }
 
@@ -539,6 +557,43 @@ mod tests {
         b.stage = Stage::Done(Outcome::Copied(Why::NotInRex));
         assert!(
             matches!(press(&mut b, KeyCode::Enter), (e, None) if matches!(e[..], [Effect::Pop]))
+        );
+    }
+
+    /// The line naming where Enter sends, once the box has heard back from
+    /// its background work.
+    fn settled_line(b: &mut SendBox) -> String {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while matches!(b.stage, Stage::Gathering | Stage::Sending)
+            && std::time::Instant::now() < until
+        {
+            b.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        b.target_line().to_string()
+    }
+
+    #[test]
+    fn a_panic_finding_panes_or_sending_fails_the_box_and_says_so() {
+        let mut b = SendBox::empty("the text".into(), None, Mode::Send);
+        b.prepare(|| panic!("no panes"));
+        assert_eq!(b.target_line().to_string(), " finding agent panes…");
+        assert_eq!(
+            settled_line(&mut b),
+            " HemLock hit a bug (no panes); please report it"
+        );
+        assert_eq!(b.keys().to_string(), hint("esc close").to_string());
+
+        let mut b = sendbox(
+            ranked(vec![cand("best", RepoMatch::SameRepo, ProgramState::Idle)]),
+            Mode::Send,
+        );
+        press(&mut b, KeyCode::Enter);
+        b.off_thread(|| panic!("paste"));
+        assert_eq!(
+            settled_line(&mut b),
+            " HemLock hit a bug (paste); please report it. \
+             The text may have gone out: look before sending it again"
         );
     }
 }

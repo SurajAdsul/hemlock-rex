@@ -349,11 +349,15 @@ pub fn warm(diff: &Diff) {
     wanted.sort_unstable();
     wanted.dedup();
     if !wanted.is_empty() {
-        std::thread::spawn(move || {
-            for index in wanted {
-                compiled(index);
-            }
-        });
+        // A compile that panics settles its language to plain text.
+        crate::panics::spawn(
+            move || {
+                for index in wanted {
+                    compiled(index);
+                }
+            },
+            |_| {},
+        );
     }
 }
 
@@ -444,7 +448,12 @@ fn poll(index: usize) -> Poll<Option<&'static Compiled>> {
         return Poll::Ready(compiled.as_ref());
     }
     if STARTED.fetch_or(1 << index, Ordering::Relaxed) & (1 << index) == 0 {
-        std::thread::spawn(move || compiled(index));
+        crate::panics::spawn(
+            move || {
+                compiled(index);
+            },
+            |_| {},
+        );
     }
     Poll::Pending
 }

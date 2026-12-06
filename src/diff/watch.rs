@@ -47,11 +47,13 @@ impl std::fmt::Debug for WatcherRef {
 
 /// Watches the worktree holding `cwd` on a thread of its own and calls
 /// `changed` after each burst of relevant changes, until it returns false
-/// or `owner`'s `Watcher` is dropped.
+/// or `owner`'s `Watcher` is dropped. A panic there stops the watching and
+/// is handed to `crashed`.
 pub fn watch(
     cwd: &Path,
     owner: &WatcherRef,
     changed: impl Fn() -> bool + Send + 'static,
+    crashed: impl FnOnce(String) + Send + 'static,
 ) -> Result<()> {
     let dirs = String::from_utf8(
         Command::new("git")
@@ -93,14 +95,17 @@ pub fn watch(
         return Ok(());
     };
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(debouncer);
-    std::thread::spawn(move || {
-        for events in rx.iter().flatten() {
-            let paths: Vec<PathBuf> = events.into_iter().map(|e| e.path).collect();
-            if relevant(&root, &git_dir, &paths) && !changed() {
-                return;
+    crate::panics::spawn(
+        move || {
+            for events in rx.iter().flatten() {
+                let paths: Vec<PathBuf> = events.into_iter().map(|e| e.path).collect();
+                if relevant(&root, &git_dir, &paths) && !changed() {
+                    return;
+                }
             }
-        }
-    });
+        },
+        crashed,
+    );
     Ok(())
 }
 
@@ -209,10 +214,15 @@ mod tests {
         let count = Arc::new(AtomicUsize::new(0));
         let seen = count.clone();
         let watcher = Watcher::default();
-        watch(&repo.path(), &watcher.handle(), move || {
-            seen.fetch_add(1, Ordering::SeqCst);
-            true
-        })
+        watch(
+            &repo.path(),
+            &watcher.handle(),
+            move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+            |_| {},
+        )
         .unwrap();
         std::thread::sleep(Duration::from_millis(300));
         repo.write("a.txt", "two\n");
@@ -221,5 +231,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(count.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    #[ignore = "waits on real file events: cargo test watch_ -- --ignored"]
+    fn watch_says_when_its_thread_panics() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "one\n");
+        repo.commit("init");
+        let watcher = Watcher::default();
+        let (tx, rx) = mpsc::channel();
+        watch(
+            &repo.path(),
+            &watcher.handle(),
+            || panic!("bad event"),
+            move |bug| tx.send(bug).unwrap(),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        repo.write("a.txt", "two\n");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok("HemLock hit a bug (bad event); please report it".into())
+        );
     }
 }

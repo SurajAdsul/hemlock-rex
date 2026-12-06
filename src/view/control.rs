@@ -102,12 +102,26 @@ pub fn serve(path: PathBuf, deliver: impl Fn(Incoming) + Send + Sync + 'static) 
     };
     let inode = std::fs::metadata(&path)?.ino();
     let deliver = std::sync::Arc::new(deliver);
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let deliver = deliver.clone();
-            std::thread::spawn(move || answer(stream, &*deliver));
-        }
-    });
+    // A panic here leaves the socket refusing connections, which each
+    // client reports.
+    let refusing = |_| {};
+    crate::panics::spawn(
+        move || {
+            for stream in listener.incoming().flatten() {
+                let deliver = deliver.clone();
+                let Ok(mut writer) = stream.try_clone() else {
+                    continue;
+                };
+                crate::panics::spawn(
+                    move || answer(stream, &*deliver),
+                    move |bug| {
+                        reply(&mut writer, Err(bug));
+                    },
+                );
+            }
+        },
+        refusing,
+    );
     Ok(Server { path, inode })
 }
 
@@ -130,17 +144,19 @@ fn answer(stream: UnixStream, deliver: &dyn Fn(Incoming)) {
             }
             Err(e) => Err(format!("unreadable request: {e}")),
         };
-        let reply = match outcome {
-            Ok(()) => Reply::Ok { ok: true },
-            Err(error) => Reply::Error { error },
-        };
-        let Ok(text) = serde_json::to_string(&reply) else {
-            return;
-        };
-        if writeln!(writer, "{text}").is_err() {
+        if !reply(&mut writer, outcome) {
             return;
         }
     }
+}
+
+/// Writes a request's answer; false once the client can't be written to.
+fn reply(writer: &mut UnixStream, outcome: Result<(), String>) -> bool {
+    let reply = match outcome {
+        Ok(()) => Reply::Ok { ok: true },
+        Err(error) => Reply::Error { error },
+    };
+    serde_json::to_string(&reply).is_ok_and(|text| writeln!(writer, "{text}").is_ok())
 }
 
 /// Sends one request to the viewer at `path` and waits for its answer.

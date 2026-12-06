@@ -5,14 +5,16 @@
 //! file, so it's kept whether or not the screen that posted it is open.
 
 use super::comments::{Review, Side, Target};
+use super::screen::Standing;
 use super::{Job as DiffJob, Loaded};
 use crate::forge::{Anchor, DiffSide};
 use crate::view::app::{Effect, Job};
 use std::path::Path;
 
 /// The effects that post comment `id` of `review`, the review of the diff
-/// `loaded`.
-pub fn start(loaded: Option<&Loaded>, review: &Review, id: u64) -> Vec<Effect> {
+/// `loaded`, once that diff is known to be GitHub's current one: a diff
+/// newer than the head it names would put the comment on the wrong lines.
+pub fn start(loaded: Option<&Loaded>, standing: Standing, review: &Review, id: u64) -> Vec<Effect> {
     let Some(loaded) = loaded else {
         return vec![Effect::Say("Still loading".into())];
     };
@@ -26,6 +28,21 @@ pub fn start(loaded: Option<&Loaded>, review: &Review, id: u64) -> Vec<Effect> {
     };
     if let Some(url) = &comment.posted {
         return vec![Effect::Say(format!("Already posted: {url}"))];
+    }
+    match standing {
+        Standing::Current => {}
+        Standing::Checking => {
+            return vec![Effect::Say(format!(
+                "Not posted yet: still checking that this is {}'s current diff; p posts it once that's done",
+                pr.item
+            ))];
+        }
+        Standing::Unsure => {
+            return vec![Effect::Warn(format!(
+                "Not posted: this may not be {}'s current diff; r reloads it, then p posts",
+                pr.item
+            ))];
+        }
     }
     vec![
         Effect::Fetch(Job::Diff(DiffJob::Post {
@@ -41,14 +58,15 @@ pub fn start(loaded: Option<&Loaded>, review: &Review, id: u64) -> Vec<Effect> {
 
 /// Records the answer to posting comment `id` of the review `key` in that
 /// review's file under `state`, and says how it went. A screen showing the
-/// review takes the link in when it next saves.
+/// review takes the link in when it next saves. A posted comment's URL is
+/// always said, even when the file can't record it: the viewer keeps it
+/// for the run, so the comment isn't posted twice.
 pub fn record(state: &Path, key: &str, id: u64, result: &Result<String, String>) -> Vec<Effect> {
-    let mut review = match Review::load(state, key) {
-        Ok(review) => review,
-        Err(err) => return vec![Effect::Warn(format!("{err:#}"))],
-    };
+    let review = Review::load(state, key);
     let on = review
-        .get(id)
+        .as_ref()
+        .ok()
+        .and_then(|review| review.get(id))
         .map(|c| format!(" on {}", c.place()))
         .unwrap_or_default();
     let url = match result {
@@ -59,14 +77,23 @@ pub fn record(state: &Path, key: &str, id: u64, result: &Result<String, String>)
             ))];
         }
     };
-    let mut said = vec![Effect::Say(format!("Posted the comment{on}: {url}"))];
+    let unrecorded = |err: anyhow::Error| {
+        vec![Effect::Warn(format!(
+            "Posted the comment{on}: {url}, but couldn't record it ({err:#}); \
+             it won't be posted again while HemLock runs"
+        ))]
+    };
+    let mut review = match review {
+        Ok(review) => review,
+        Err(err) => return unrecorded(err),
+    };
     if let Some(comment) = review.comments.iter_mut().find(|c| c.id == id) {
         comment.posted = Some(url.clone());
         if let Err(err) = review.save(state) {
-            said.push(Effect::Warn(format!("Couldn't save comments: {err:#}")));
+            return unrecorded(err);
         }
     }
-    said
+    vec![Effect::Say(format!("Posted the comment{on}: {url}"))]
 }
 
 fn anchor(target: &Target, head: &str) -> Anchor {
@@ -131,7 +158,9 @@ mod tests {
             Mode::Split,
             Theme::default(),
         );
+        let current = super::super::current(&effects, &loaded);
         screen.done(&answer(&effects, Ok(loaded)));
+        screen.done(&current);
         screen
     }
 
@@ -320,6 +349,43 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Effect::Say(s) if s.starts_with("Only a PR's comments"))),
             "{effects:?}"
+        );
+    }
+
+    /// Overwrites every review file under `state` with what can't be read.
+    fn corrupt_reviews(state: &std::path::Path) {
+        let mut dirs = vec![state.to_owned()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "json") {
+                    std::fs::write(&path, "{").unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_post_whose_review_file_cant_be_read_still_says_where_it_went() {
+        let state = tempfile::tempdir().unwrap();
+        let mut screen = pr_screen(state.path());
+        let effects = press(&mut screen, "jjcwhy?\x07");
+        let (_, _, (key, id)) = post_of(&effects).expect("a post");
+        corrupt_reviews(state.path());
+        let url = "https://github.com/o/r/pull/7#discussion_r1";
+        let effects = record(state.path(), &key, id, &Ok(url.to_owned()));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Warn(w)]
+                if w.starts_with(&format!("Posted the comment: {url}, but couldn't record it"))
+                    && w.ends_with("it won't be posted again while HemLock runs")),
+            "{effects:?}"
+        );
+        let failed = record(state.path(), &key, id, &Err("GitHub said: no".into()));
+        assert!(
+            matches!(failed.as_slice(), [Effect::Warn(w)] if w == "Couldn't post the comment: GitHub said: no"),
+            "{failed:?}"
         );
     }
 }

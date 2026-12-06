@@ -12,19 +12,24 @@
 //! the diff fetched again, since an unconfirmed pair can name a head its
 //! diff isn't at (the branch force-pushed back to it, say).
 //!
+//! The load ends by saying the patch shown is current; until then the
+//! screen says it's being checked and posts nothing.
+//!
 //! A diff opening while a prefetch of the same PR runs waits for that
-//! prefetch's patch, and for it to be confirmed, rather than fetching it
-//! too, for at most [`JOIN_WAIT`].
+//! prefetch rather than fetching the patch too, for at most [`JOIN_WAIT`]
+//! in all: for the patch at the head it knows, or at GitHub's head once a
+//! head read says GitHub has moved past it, and for that patch to be
+//! confirmed.
 
-use super::Loaded;
 use super::blobs;
 use super::cache::{Cache, Pairing};
 use super::source::{self, Patch};
+use super::{Loaded, Stage};
 use crate::forge::{Forge, ItemRef, PrHead, PrPatch};
 use crate::panics;
 use anyhow::{Result, anyhow, bail};
 use std::path::Path;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::{Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
@@ -67,11 +72,11 @@ impl Fetched {
         })
     }
 
-    fn stage(&self, contents: Option<Vec<blobs::Contents>>) -> Loaded {
-        Loaded {
+    fn stage(&self, contents: Option<Vec<blobs::Contents>>) -> Stage {
+        Stage::Shown(Box::new(Loaded {
             patch: self.patch.clone(),
             contents,
-        }
+        }))
     }
 }
 
@@ -92,26 +97,46 @@ fn fetch(item: &ItemRef, forge: &dyn Forge, head: PrHead) -> Result<Fetched, Str
     Fetched::parse(item, PrPatch { diff, head }, Pairing::Unconfirmed)
 }
 
-/// GitHub's head for `item`, read on a thread of `s`; a panic is its error.
-fn read_head<'s>(
-    s: &'s Scope<'s, '_>,
-    item: &'s ItemRef,
-    forge: &'s dyn Forge,
-) -> ScopedJoinHandle<'s, Result<PrHead, String>> {
-    s.spawn(move || {
-        panics::catch(|| forge.head(item)).and_then(|head| head.map_err(|err| err.to_string()))
-    })
+/// A head read under way on a thread of a load's scope.
+struct HeadRead<'s> {
+    answer: Arc<OnceLock<Result<PrHead, String>>>,
+    thread: ScopedJoinHandle<'s, ()>,
 }
 
-fn joined(read: ScopedJoinHandle<'_, Result<PrHead, String>>) -> Result<PrHead, String> {
-    read.join()
-        .unwrap_or_else(|panic| Err(panics::message(panic.as_ref())))
+/// GitHub's head for `item`, read on a thread of `s`; a panic is its error.
+/// Its answer wakes a load waiting on a prefetch, which may be waiting for
+/// a head GitHub has moved past.
+fn read_head<'s>(s: &'s Scope<'s, '_>, item: &'s ItemRef, forge: &'s dyn Forge) -> HeadRead<'s> {
+    let answer = Arc::new(OnceLock::new());
+    let set = answer.clone();
+    let thread = s.spawn(move || {
+        let head =
+            panics::catch(|| forge.head(item)).and_then(|head| head.map_err(|err| err.to_string()));
+        let _ = set.set(head);
+        changed();
+    });
+    HeadRead { answer, thread }
+}
+
+impl HeadRead<'_> {
+    /// The answer, once it's back.
+    fn peek(&self) -> Option<&Result<PrHead, String>> {
+        self.answer.get()
+    }
+
+    fn join(self) -> Result<PrHead, String> {
+        let _ = self.thread.join();
+        self.answer
+            .get()
+            .cloned()
+            .unwrap_or_else(|| Err("the head read stopped".to_owned()))
+    }
 }
 
 /// What a load shows before the patch it fetches lands.
 enum Shown {
     Nothing,
-    /// A kept patch at a head GitHub has moved past.
+    /// A patch at a head GitHub has moved past.
     Behind,
     /// A kept patch at GitHub's head, never confirmed there.
     Unconfirmed,
@@ -132,19 +157,29 @@ impl Shown {
     }
 }
 
+/// How sending a patch's contents went.
+enum Sent {
+    Listening,
+    /// The viewer stopped listening.
+    Gone,
+    /// The forge couldn't send them; the error says so.
+    Failed(String),
+}
+
 /// Loads `item`'s diff, handing each stage to `send` while `wanted` says
-/// the viewer still listens: the patch without contents, then with them.
-/// A kept patch that isn't confirmed current gives way to GitHub's patch,
-/// in the same two stages. An error ends it.
+/// the viewer still listens: the patch without contents, then with them,
+/// then that it's current. A kept patch that isn't confirmed current gives
+/// way to GitHub's patch, in the same stages; a patch at GitHub's head
+/// that a prefetch keeps is as good as one fetched. An error ends it.
 pub fn load(
     item: &ItemRef,
     forge: &dyn Forge,
     cache: &Cache,
     reuse: &Reuse,
-    send: &mut dyn FnMut(Result<Loaded, String>),
+    send: &mut dyn FnMut(Stage),
     wanted: &dyn Fn() -> bool,
 ) {
-    let mut emit = |stage: Result<Loaded, String>| {
+    let mut emit = |stage: Stage| {
         if wanted() {
             send(stage);
         }
@@ -156,75 +191,106 @@ pub fn load(
         wanted,
         until: Instant::now() + JOIN_WAIT,
     };
-    let kept = match reuse {
-        Reuse::Cached(head) => {
-            let head = head.as_deref();
-            kept(item, cache, head).or_else(|| {
-                // A prefetch under way keeps it soon.
-                join.wait(|| {
-                    cache
-                        .patch(item)
-                        .is_some_and(|k| head.is_none_or(|head| head == k.patch.head.oid))
-                });
-                kept(item, cache, head)
-            })
-        }
-        Reuse::Fresh => None,
-    };
     std::thread::scope(|s| {
+        // GitHub's head, asked for at once: it decides whether a kept
+        // patch is current, and pairs the diff fetched when it isn't.
+        let cached = matches!(reuse, Reuse::Cached(_));
+        let check = (cached && wanted()).then(|| read_head(s, item, forge));
+        let kept = match reuse {
+            Reuse::Cached(head) => {
+                let head = head.as_deref();
+                kept(item, cache, head).or_else(|| {
+                    // A prefetch under way keeps it soon, unless GitHub
+                    // has moved past it.
+                    let moved = || {
+                        let github = check.as_ref().and_then(HeadRead::peek);
+                        let github = github.and_then(|read| read.as_ref().ok());
+                        github
+                            .zip(head)
+                            .is_some_and(|(github, head)| github.oid != head)
+                    };
+                    join.wait(|| {
+                        moved()
+                            || cache
+                                .patch(item)
+                                .is_some_and(|k| head.is_none_or(|head| head == k.patch.head.oid))
+                    });
+                    kept(item, cache, head)
+                })
+            }
+            Reuse::Fresh => None,
+        };
         // A head read before the next diff is asked for.
         let mut before = None;
         let mut shown = Shown::Nothing;
         // The patch on screen, which needn't be sent again.
         let mut painted = None;
-        if let Some(kept) = kept {
-            let check = read_head(s, item, forge);
-            if !emit(Ok(kept.stage(None))) {
-                return;
-            }
-            // Blobs all on disk cost no call, so they show before the check
-            // is back; any GitHub would have to send wait for it.
-            let on_disk = blobs::kept_pr(&kept.patch, &cache.blobs(&item.repo));
-            let blobs_shown = on_disk.is_some();
-            if let Some(contents) = on_disk
-                && !emit(Ok(kept.stage(Some(contents))))
-            {
-                return;
-            }
-            let show_blobs = |emit: &mut dyn FnMut(Result<Loaded, String>) -> bool| {
-                blobs_shown || contents(item, &kept, forge, cache, emit, &join)
-            };
-            // A prefetch under way may confirm it meanwhile.
-            let confirmed = kept.pairing == Pairing::Confirmed || {
-                let confirms = || {
-                    cache
-                        .patch(item)
-                        .is_some_and(|k| k.pairing == Pairing::Confirmed && k.patch == kept.raw)
-                };
-                join.wait(confirms);
-                confirms()
-            };
-            match joined(check) {
-                Ok(head) if head == kept.raw.head && confirmed => {
-                    show_blobs(&mut emit);
+        match (kept, check) {
+            (Some(kept), Some(check)) => {
+                if !emit(kept.stage(None)) {
                     return;
                 }
-                Ok(head) => {
-                    shown = if head == kept.raw.head {
-                        Shown::Unconfirmed
+                // Blobs all on disk cost no call, so they show before the
+                // check is back; any GitHub would have to send wait for it.
+                let on_disk = blobs::kept_pr(&kept.patch, &cache.blobs(&item.repo));
+                let blobs_shown = on_disk.is_some();
+                if let Some(contents) = on_disk
+                    && !emit(kept.stage(Some(contents)))
+                {
+                    return;
+                }
+                let show_blobs = |emit: &mut dyn FnMut(Stage) -> bool| {
+                    if blobs_shown {
+                        Sent::Listening
                     } else {
-                        Shown::Behind
-                    };
-                    before = Some(head);
-                    painted = Some(kept.raw.clone());
-                }
-                Err(err) => {
-                    if show_blobs(&mut emit) {
-                        emit(Err(unchecked(err)));
+                        contents(item, &kept, forge, cache, emit, &join)
                     }
+                };
+                let head = match check.join() {
+                    Ok(head) => head,
+                    Err(err) => {
+                        let failed = match show_blobs(&mut emit) {
+                            Sent::Gone => return,
+                            Sent::Listening => unchecked(err),
+                            Sent::Failed(files) => both_failed(item, &err, &files),
+                        };
+                        emit(Stage::Failed(failed));
+                        return;
+                    }
+                };
+                if head == kept.raw.head {
+                    // A prefetch under way may confirm it meanwhile.
+                    let confirmed = kept.pairing == Pairing::Confirmed || {
+                        let confirms = || {
+                            cache.patch(item).is_some_and(|k| {
+                                k.pairing == Pairing::Confirmed && k.patch == kept.raw
+                            })
+                        };
+                        join.wait(confirms);
+                        confirms()
+                    };
+                    if confirmed {
+                        let sent = show_blobs(&mut emit);
+                        finish(&mut emit, &kept, sent);
+                        return;
+                    }
+                    shown = Shown::Unconfirmed;
+                } else {
+                    // No wait for a confirmation that can't come: the
+                    // diff at GitHub's head is what's wanted now.
+                    shown = Shown::Behind;
+                }
+                before = Some(head);
+                painted = Some(kept.raw);
+            }
+            (None, Some(check)) => match check.join() {
+                Ok(head) => before = Some(head),
+                Err(err) => {
+                    emit(Stage::Failed(err));
                     return;
                 }
-            }
+            },
+            _ => {}
         }
         for _ in 0..ATTEMPTS {
             if !wanted() {
@@ -232,87 +298,156 @@ pub fn load(
             }
             let head = match before
                 .take()
-                .map_or_else(|| joined(read_head(s, item, forge)), Ok)
+                .map_or_else(|| read_head(s, item, forge).join(), Ok)
             {
                 Ok(head) => head,
                 Err(err) => {
-                    emit(Err(err));
+                    emit(Stage::Failed(err));
                     return;
                 }
             };
-            let fetched = match fetch(item, forge, head) {
+            // `r` asks for GitHub's patch; otherwise one kept at this head
+            // will do, a prefetch's above all.
+            let reused = match reuse {
+                Reuse::Cached(_) => at_head(item, cache, &head, painted.as_ref(), &join),
+                Reuse::Fresh => None,
+            };
+            let from_github = reused.is_none();
+            let fetched = match reused.map_or_else(|| fetch(item, forge, head), Ok) {
                 Ok(fetched) => fetched,
                 Err(err) => {
-                    emit(Err(shown.fetch_failed(item, err)));
+                    emit(Stage::Failed(shown.fetch_failed(item, err)));
                     return;
                 }
             };
-            let after = read_head(s, item, forge);
-            // Kept now, so a diff closed at once still paints warm, but
-            // unconfirmed: if a commit landed between the head read and the
-            // diff, they don't match, and nothing trusts the pair until a
-            // head read after the diff agrees.
+            // Confirmed, and at GitHub's head: current, with no read after.
+            let after =
+                (fetched.pairing == Pairing::Unconfirmed).then(|| read_head(s, item, forge));
             let listening = if painted.as_ref() == Some(&fetched.raw) {
                 wanted()
             } else {
-                emit(Ok(fetched.stage(None)))
+                emit(fetched.stage(None))
             };
             painted = None;
-            let _ = cache.store_patch(item, &fetched.raw, Pairing::Unconfirmed);
-            let going_on = listening && contents(item, &fetched, forge, cache, &mut emit, &join);
+            if from_github {
+                // Kept now, so a diff closed at once still paints warm, but
+                // unconfirmed: if a commit landed between the head read and
+                // the diff, they don't match, and nothing trusts the pair
+                // until a head read after the diff agrees.
+                let _ = cache.store_patch(item, &fetched.raw, Pairing::Unconfirmed);
+            }
+            let sent = if listening {
+                contents(item, &fetched, forge, cache, &mut emit, &join)
+            } else {
+                Sent::Gone
+            };
+            let Some(after) = after else {
+                finish(&mut emit, &fetched, sent);
+                return;
+            };
             // The read after was asked for already, so its answer confirms
             // the patch even once the viewer has gone.
-            let after = joined(after);
+            let after = after.join();
             if after.as_ref().is_ok_and(|head| *head == fetched.raw.head) {
                 let _ = cache.store_patch(item, &fetched.raw, Pairing::Confirmed);
+                finish(&mut emit, &fetched, sent);
                 return;
             }
-            if !going_on {
-                return;
-            }
-            match after {
-                Ok(head) => before = Some(head),
-                Err(err) => {
-                    emit(Err(unchecked(err)));
+            match (sent, after) {
+                (Sent::Gone, _) => return,
+                (Sent::Listening, Err(err)) => {
+                    emit(Stage::Failed(unchecked(err)));
                     return;
+                }
+                (Sent::Failed(files), Err(err)) => {
+                    emit(Stage::Failed(both_failed(item, &err, &files)));
+                    return;
+                }
+                // GitHub has moved past the diff shown, whose files no
+                // longer matter: the next diff's are loaded.
+                (_, Ok(head)) => {
+                    before = Some(head);
+                    shown = Shown::Behind;
                 }
             }
         }
-        emit(Err(format!(
+        emit(Stage::Failed(format!(
             "{item} kept moving while its diff loaded, so this may not be its current diff; r tries again"
         )));
     });
 }
 
+/// The error for files that couldn't be loaded, `err` being why.
+fn files_failed(err: &str) -> String {
+    format!("couldn't load the files, so folds don't open ({err}); r tries again")
+}
+
+/// The error for a head read after the diff that failed with `err`, when
+/// the files couldn't be loaded either.
+fn both_failed(item: &ItemRef, err: &str, files: &str) -> String {
+    format!(
+        "couldn't check {item} for new commits ({err}) or load the files ({files}); r tries again"
+    )
+}
+
+/// Ends a load whose patch `fetched` is GitHub's current one: says so,
+/// then any error its files had.
+fn finish(emit: &mut dyn FnMut(Stage) -> bool, fetched: &Fetched, sent: Sent) {
+    match sent {
+        Sent::Gone => {}
+        Sent::Listening => {
+            emit(Stage::Current(fetched.patch.hash));
+        }
+        Sent::Failed(err) => {
+            emit(Stage::Current(fetched.patch.hash));
+            emit(Stage::Failed(files_failed(&err)));
+        }
+    }
+}
+
+/// The patch kept at `head`, GitHub's head just read, once a prefetch
+/// under way keeps it and confirms it, if it does in time; one it hasn't
+/// confirmed yet is checked by the load. Never `shown`, the patch on screen
+/// being checked: only the diff read again settles that.
+fn at_head(
+    item: &ItemRef,
+    cache: &Cache,
+    head: &PrHead,
+    shown: Option<&PrPatch>,
+    join: &Join,
+) -> Option<Fetched> {
+    let usable = |patch: &PrPatch| patch.head == *head && Some(patch) != shown;
+    join.wait(|| {
+        cache
+            .patch(item)
+            .is_some_and(|k| usable(&k.patch) && k.pairing == Pairing::Confirmed)
+    });
+    kept(item, cache, Some(&head.oid)).filter(|kept| usable(&kept.raw))
+}
+
 /// Sends `fetched` with its files' contents, unless the viewer has gone,
 /// and keeps the blobs it had to fetch. A prefetch of the PR under way
-/// keeps them sooner, so it's waited on first. When the forge couldn't
-/// send them, says so after, and returns false, as when the viewer stopped
-/// listening.
+/// keeps them sooner, so it's waited on first.
 fn contents(
     item: &ItemRef,
     fetched: &Fetched,
     forge: &dyn Forge,
     cache: &Cache,
-    emit: &mut dyn FnMut(Result<Loaded, String>) -> bool,
+    emit: &mut dyn FnMut(Stage) -> bool,
     join: &Join,
-) -> bool {
+) -> Sent {
     join.wait(|| false);
     if !(join.wanted)() {
-        return false;
+        return Sent::Gone;
     }
     let kept = cache.blobs(&item.repo);
     let found = blobs::load_pr(&fetched.patch, &item.repo, forge, &kept);
-    let listening = emit(Ok(fetched.stage(Some(found.contents))));
+    let listening = emit(fetched.stage(Some(found.contents)));
     let _ = cache.store_blobs(&item.repo, &found.fetched.iter().collect::<Vec<_>>());
     match found.failed {
-        Some(err) => {
-            emit(Err(format!(
-                "couldn't load the files, so folds don't open ({err}); r tries again"
-            )));
-            false
-        }
-        None => listening,
+        Some(err) => Sent::Failed(err),
+        None if listening => Sent::Listening,
+        None => Sent::Gone,
     }
 }
 
@@ -334,6 +469,13 @@ fn prefetching() -> MutexGuard<'static, Vec<String>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Wakes every load waiting on a prefetch, to look again. Taking the lock
+/// first means none is between looking and waiting, so none misses it.
+fn changed() {
+    drop(prefetching());
+    PREFETCH_CHANGED.notify_all();
+}
+
 /// A prefetch of an item, listed while it lives, even through a panic.
 struct Prefetch(String);
 
@@ -341,13 +483,13 @@ impl Prefetch {
     fn start(item: &ItemRef) -> Prefetch {
         let key = prefetch_key(item);
         prefetching().push(key.clone());
-        PREFETCH_CHANGED.notify_all();
+        changed();
         Prefetch(key)
     }
 
     /// Wakes the diffs waiting on it, as when it has kept a patch.
     fn kept(&self) {
-        PREFETCH_CHANGED.notify_all();
+        changed();
     }
 }
 
@@ -488,7 +630,7 @@ pub mod tests {
         staged(item, forge, cache_dir).pop().expect("a stage")
     }
 
-    /// Every stage of `item`'s diff, fetched fresh.
+    /// Every stage of `item`'s diff that shows it, fetched fresh.
     pub fn staged(item: &ItemRef, forge: &dyn Forge, cache_dir: &Path) -> Vec<Loaded> {
         let mut all = Vec::new();
         load(
@@ -496,7 +638,11 @@ pub mod tests {
             forge,
             &Cache::new(cache_dir),
             &Reuse::Fresh,
-            &mut |stage| all.extend(stage.ok()),
+            &mut |stage| {
+                if let Stage::Shown(loaded) = stage {
+                    all.push(*loaded);
+                }
+            },
             &|| true,
         );
         all
@@ -529,7 +675,7 @@ pub mod tests {
     }
 
     /// Each stage `load` sends.
-    fn stages(forge: &dyn Forge, cache: &Path, reuse: Reuse) -> Vec<Result<Loaded, String>> {
+    fn stages(forge: &dyn Forge, cache: &Path, reuse: Reuse) -> Vec<Stage> {
         let mut sent = Vec::new();
         load(
             &item(),
@@ -542,13 +688,23 @@ pub mod tests {
         sent
     }
 
-    /// Each stage's review key and whether contents came, or its error.
-    fn summary(sent: &[Result<Loaded, String>]) -> Vec<String> {
+    /// The diff a stage shows.
+    fn loaded_at(sent: &[Stage], at: usize) -> &Loaded {
+        match &sent[at] {
+            Stage::Shown(loaded) => loaded,
+            other => panic!("stage {at} shows nothing: {other:?}"),
+        }
+    }
+
+    /// Each stage's review key and whether contents came, that the patch
+    /// before it is current, or its error.
+    fn summary(sent: &[Stage]) -> Vec<String> {
         sent.iter()
             .map(|stage| match stage {
-                Ok(l) if l.contents.is_some() => format!("{} with contents", l.patch.key),
-                Ok(l) => l.patch.key.clone(),
-                Err(err) => format!("error: {err}"),
+                Stage::Shown(l) if l.contents.is_some() => format!("{} with contents", l.patch.key),
+                Stage::Shown(l) => l.patch.key.clone(),
+                Stage::Current(_) => "current".to_owned(),
+                Stage::Failed(err) => format!("error: {err}"),
             })
             .collect()
     }
@@ -568,9 +724,13 @@ pub mod tests {
         let sent = stages(&forge, home.path(), Reuse::Cached(None));
         assert_eq!(
             summary(&sent),
-            ["pr o/r#7 abc123", "pr o/r#7 abc123 with contents"]
+            [
+                "pr o/r#7 abc123",
+                "pr o/r#7 abc123 with contents",
+                "current"
+            ]
         );
-        let loaded = sent[1].as_ref().unwrap();
+        let loaded = loaded_at(&sent, 1);
         assert_eq!(loaded.patch.label, "PR o/r#7");
         assert_eq!(
             loaded.patch.pr,
@@ -626,7 +786,12 @@ pub mod tests {
         let sent = stages(&moved, home.path(), Reuse::Cached(None));
         assert_eq!(
             summary(&sent),
-            ["pr o/r#7 old", "pr o/r#7 new", "pr o/r#7 new with contents"]
+            [
+                "pr o/r#7 old",
+                "pr o/r#7 new",
+                "pr o/r#7 new with contents",
+                "current"
+            ]
         );
         let mut calls = calls(&moved);
         calls[2..].sort_unstable();
@@ -652,6 +817,7 @@ pub mod tests {
                 "pr o/r#7 old with contents",
                 "pr o/r#7 new",
                 "pr o/r#7 new with contents",
+                "current",
             ]
         );
         assert_eq!(calls(&moved), ["head", "diff", "head"], "no blob asked for");
@@ -673,6 +839,7 @@ pub mod tests {
                 "pr o/r#7 old with contents",
                 "pr o/r#7 new",
                 "pr o/r#7 new with contents",
+                "current",
             ],
             "the diff, read again, pairs with the head after it"
         );
@@ -709,7 +876,7 @@ pub mod tests {
         let sent = stages(&github("abc"), home.path(), Reuse::Cached(None));
         assert_eq!(
             summary(&sent),
-            ["pr o/r#7 abc", "pr o/r#7 abc with contents"]
+            ["pr o/r#7 abc", "pr o/r#7 abc with contents", "current"]
         );
         assert_eq!(
             cache.patch(&item()).map(|k| k.patch),
@@ -727,7 +894,7 @@ pub mod tests {
         };
         let sent = stages(&forge, home.path(), Reuse::Fresh);
         assert_eq!(sent.len(), 1);
-        assert!(sent[0].is_err());
+        assert!(matches!(sent[0], Stage::Failed(_)));
         assert_eq!(
             Cache::new(home.path()).patch(&item()).map(|k| k.patch),
             None
@@ -751,7 +918,7 @@ pub mod tests {
         cache.store_blobs(&item().repo, &[&other]).unwrap();
         let forge = github("abc");
         let sent = stages(&forge, home.path(), Reuse::Fresh);
-        let contents = sent[1].as_ref().unwrap().contents.as_ref().unwrap();
+        let contents = loaded_at(&sent, 1).contents.as_ref().unwrap();
         assert_eq!(contents[0].old, lines(&["a", "b", "c"]));
         assert_eq!(
             *forge.blob_asks.lock().unwrap(),
@@ -771,10 +938,12 @@ pub mod tests {
             [
                 "pr o/r#7 abc",
                 "pr o/r#7 abc with contents",
+                "current",
                 "error: couldn't load the files, so folds don't open (network error: offline); r tries again",
-            ]
+            ],
+            "the diff is current; only its files are missing"
         );
-        let contents = sent[1].as_ref().unwrap().contents.as_ref().unwrap();
+        let contents = loaded_at(&sent, 1).contents.as_ref().unwrap();
         assert_eq!(contents[0], blobs::Contents::default());
     }
 
@@ -786,8 +955,8 @@ pub mod tests {
         fixed.patch = Some(pr_patch(&PATCH.replace("+fresh", "+fixed"), "abc"));
         fixed.blobs.insert("3333333".into(), "fixed\n".into());
         let sent = stages(&fixed, home.path(), Reuse::Fresh);
-        assert_eq!(summary(&sent).len(), 2);
-        let diff = &sent[0].as_ref().unwrap().patch.diff;
+        assert_eq!(summary(&sent).len(), 3);
+        let diff = &loaded_at(&sent, 0).patch.diff;
         let super::super::patch::Body::Text(hunks) = &diff.files[1].body else {
             panic!("text")
         };
@@ -833,7 +1002,7 @@ pub mod tests {
         prefetch_pr_patch(&item(), head_at("abc123"), &offline, home.path())
             .expect("nothing to fetch when it's kept");
         let sent = stages(&offline, home.path(), Reuse::Cached(Some("abc123".into())));
-        let contents = sent[1].as_ref().unwrap().contents.as_ref().unwrap();
+        let contents = loaded_at(&sent, 1).contents.as_ref().unwrap();
         assert_eq!(contents[1].new, lines(&["fresh"]));
         assert!(offline.blob_asks.lock().unwrap().is_empty());
     }
@@ -929,11 +1098,12 @@ pub mod tests {
         assert_eq!(summary(&sent)[0], "pr o/r#7 abc", "painted with no call");
     }
 
-    /// Each stage's head and the line new.rs adds, or its error.
-    fn shown(sent: &[Result<Loaded, String>]) -> Vec<String> {
+    /// Each stage's head and the line new.rs adds, that it's current, or
+    /// its error.
+    fn shown(sent: &[Stage]) -> Vec<String> {
         sent.iter()
             .map(|stage| match stage {
-                Ok(l) => {
+                Stage::Shown(l) => {
                     let super::super::patch::Body::Text(hunks) = &l.patch.diff.files[1].body else {
                         panic!("text")
                     };
@@ -945,7 +1115,8 @@ pub mod tests {
                     };
                     format!("{head} {}{contents}", hunks[0].lines[0].text)
                 }
-                Err(err) => format!("error: {err}"),
+                Stage::Current(_) => "current".to_owned(),
+                Stage::Failed(err) => format!("error: {err}"),
             })
             .collect()
     }
@@ -979,7 +1150,12 @@ pub mod tests {
         let sent = stages(&back, home.path(), Reuse::Cached(Some("old".into())));
         assert_eq!(
             shown(&sent),
-            ["old newer", "old fresh", "old fresh with contents"]
+            [
+                "old newer",
+                "old fresh",
+                "old fresh with contents",
+                "current"
+            ]
         );
         let mut calls = calls(&back);
         calls[2..].sort_unstable();
@@ -1010,7 +1186,8 @@ pub mod tests {
             [
                 "abc fresh",
                 "abc fresh with contents",
-                "abc fresh with contents"
+                "abc fresh with contents",
+                "current"
             ],
             "its kept blobs, then the same again once the diff matched"
         );
@@ -1193,12 +1370,16 @@ pub mod tests {
             assert!(reaches(&forge, 1), "the prefetch asked for the diff");
             let opened = s.spawn(|| staged_at(&item, &forge, home.path(), "abc"));
             std::thread::sleep(Duration::from_millis(100));
-            assert_eq!(calls(&forge), ["diff"], "the diff waits on the prefetch");
+            assert_eq!(
+                calls(&forge),
+                ["diff", "head"],
+                "the diff waits on the prefetch, its head check under way"
+            );
             drop(gh);
             prefetch.join().unwrap().unwrap();
             assert_eq!(
                 opened.join().unwrap(),
-                ["pr o/r#901 abc", "pr o/r#901 abc with contents"]
+                ["pr o/r#901 abc", "pr o/r#901 abc with contents", "current"]
             );
         });
         let mut calls = calls(&forge);
@@ -1227,7 +1408,7 @@ pub mod tests {
             let forge = github("abc");
             assert_eq!(
                 staged_at(&item, &forge, home.path(), "abc"),
-                ["pr o/r#902 abc", "pr o/r#902 abc with contents"]
+                ["pr o/r#902 abc", "pr o/r#902 abc with contents", "current"]
             );
             let waited = started.elapsed();
             assert!(
@@ -1238,5 +1419,228 @@ pub mod tests {
             drop(gh);
             let _ = prefetch.join().unwrap();
         });
+    }
+
+    /// `item`'s every stage, read with `forge` and the caches under `home`.
+    fn staged_from(item: &ItemRef, forge: &Fake, home: &Path, reuse: Reuse) -> Vec<String> {
+        let mut sent = Vec::new();
+        load(
+            item,
+            forge,
+            &Cache::new(home),
+            &reuse,
+            &mut |stage| sent.push(stage),
+            &|| true,
+        );
+        summary(&sent)
+    }
+
+    /// Opens `item`'s diff with the patch at `old` kept as `pairing`, while
+    /// a prefetch of GitHub's head, `new`, waits on its diff for `stall`.
+    /// Its stages, how long it took, and every call made.
+    fn opened_behind_a_prefetch(
+        number: u64,
+        pairing: Pairing,
+        stall: Duration,
+    ) -> (Vec<String>, Duration, Vec<&'static str>) {
+        let item = ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number,
+        };
+        let home = tempfile::tempdir().unwrap();
+        let old = pr_patch(&PATCH.replace("+fresh", "+older"), "old");
+        Cache::new(home.path())
+            .store_patch(&item, &old, pairing)
+            .unwrap();
+        let forge = github("new");
+        let gh = forge.diff_gate.lock().unwrap();
+        let (sent, took) = std::thread::scope(|s| {
+            let prefetch =
+                s.spawn(|| prefetch_pr_patch(&item, head_at("new"), &forge, home.path()));
+            assert!(reaches(&forge, 1), "the prefetch asked for the diff");
+            let started = Instant::now();
+            let opened = s.spawn(|| staged_from(&item, &forge, home.path(), Reuse::Cached(None)));
+            std::thread::sleep(stall);
+            drop(gh);
+            let sent = opened.join().unwrap();
+            let took = started.elapsed();
+            let _ = prefetch.join().unwrap();
+            (sent, took)
+        });
+        let mut calls = calls(&forge);
+        calls.sort_unstable();
+        (sent, took, calls)
+    }
+
+    #[test]
+    fn a_kept_patch_behind_github_gives_way_to_the_prefetch_of_the_new_head() {
+        for (number, pairing) in [(903, Pairing::Unconfirmed), (904, Pairing::Confirmed)] {
+            let (sent, took, calls) =
+                opened_behind_a_prefetch(number, pairing, Duration::from_millis(300));
+            let at = |head: &str| format!("pr o/r#{number} {head}");
+            assert_eq!(
+                sent,
+                [
+                    at("old"),
+                    at("new"),
+                    format!("{} with contents", at("new")),
+                    "current".into()
+                ],
+                "{pairing:?}"
+            );
+            assert_eq!(
+                calls,
+                ["blobs", "diff", "head", "head"],
+                "{pairing:?}: one diff and one blob call, the prefetch's; the diff's own head check"
+            );
+            assert!(
+                took < Duration::from_secs(1),
+                "{pairing:?}: as soon as the prefetch has it, not after {JOIN_WAIT:?}: {took:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kept_patch_behind_github_waits_on_a_stalled_prefetch_only_so_long() {
+        let (sent, took, calls) = opened_behind_a_prefetch(
+            905,
+            Pairing::Unconfirmed,
+            JOIN_WAIT + Duration::from_secs(1),
+        );
+        assert_eq!(
+            sent,
+            [
+                "pr o/r#905 old",
+                "pr o/r#905 new",
+                "pr o/r#905 new with contents",
+                "current"
+            ]
+        );
+        assert!(
+            took >= JOIN_WAIT && took < JOIN_WAIT + Duration::from_secs(2),
+            "{took:?}"
+        );
+        assert_eq!(
+            calls.iter().filter(|call| **call == "diff").count(),
+            2,
+            "its own diff, once the wait was up: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_diff_opened_at_a_head_github_moved_past_paints_the_patch_kept_at_the_new_one() {
+        let home = tempfile::tempdir().unwrap();
+        prefetch_pr_patch(&item(), head_at("new"), &github("new"), home.path()).unwrap();
+        // The page that opens it was fetched before the push.
+        let forge = github("new");
+        let sent = stages(&forge, home.path(), Reuse::Cached(Some("old".into())));
+        assert_eq!(
+            summary(&sent),
+            ["pr o/r#7 new", "pr o/r#7 new with contents", "current"]
+        );
+        assert_eq!(calls(&forge), ["head"], "the head check alone");
+    }
+
+    #[test]
+    fn files_that_dont_load_from_a_diff_github_moved_past_give_way_to_the_new_diff() {
+        let home = tempfile::tempdir().unwrap();
+        let mut forge = github("new");
+        forge.blobs_fail = true;
+        // The head is read, then a commit lands before the diff is served.
+        forge.heads.lock().unwrap().extend([head_at("old")]);
+        let sent = stages(&forge, home.path(), Reuse::Fresh);
+        assert_eq!(
+            summary(&sent),
+            [
+                "pr o/r#7 old",
+                "pr o/r#7 old with contents",
+                "pr o/r#7 new",
+                "pr o/r#7 new with contents",
+                "current",
+                "error: couldn't load the files, so folds don't open (network error: offline); r tries again",
+            ]
+        );
+    }
+
+    #[test]
+    fn files_that_dont_load_and_a_head_that_cant_be_checked_both_say_so() {
+        let home = tempfile::tempdir().unwrap();
+        let mut forge = github("abc");
+        forge.blobs_fail = true;
+        forge.heads_then_fail = true;
+        forge.heads.lock().unwrap().extend([head_at("abc")]);
+        let sent = stages(&forge, home.path(), Reuse::Fresh);
+        assert_eq!(
+            summary(&sent),
+            [
+                "pr o/r#7 abc",
+                "pr o/r#7 abc with contents",
+                "error: couldn't check o/r#7 for new commits (network error: offline) \
+                 or load the files (network error: offline); r tries again",
+            ],
+            "never current"
+        );
+    }
+
+    #[test]
+    fn the_new_head_paints_once_a_prefetch_confirms_it_before_its_blobs_come() {
+        let cases = [
+            (906, Some(Pairing::Unconfirmed), Reuse::Cached(None)),
+            (907, Some(Pairing::Confirmed), Reuse::Cached(None)),
+            // The page that opens it was fetched before the push.
+            (908, None, Reuse::Cached(Some("old".into()))),
+        ];
+        for (number, kept, reuse) in cases {
+            let item = ItemRef {
+                repo: "o/r".parse().unwrap(),
+                number,
+            };
+            let home = tempfile::tempdir().unwrap();
+            if let Some(pairing) = kept {
+                let old = pr_patch(&PATCH.replace("+fresh", "+older"), "old");
+                Cache::new(home.path())
+                    .store_patch(&item, &old, pairing)
+                    .unwrap();
+            }
+            let forge = github("new");
+            let diff = forge.diff_gate.lock().unwrap();
+            let files = forge.blobs_gate.lock().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::scope(|s| {
+                let prefetch =
+                    s.spawn(|| prefetch_pr_patch(&item, head_at("new"), &forge, home.path()));
+                assert!(reaches(&forge, 1), "the prefetch asked for the diff");
+                let opened = s.spawn(|| {
+                    load(
+                        &item,
+                        &forge,
+                        &Cache::new(home.path()),
+                        &reuse,
+                        &mut |stage| tx.send(summary(&[stage]).remove(0)).unwrap(),
+                        &|| true,
+                    );
+                });
+                let wait = Duration::from_secs(1);
+                if kept.is_some() {
+                    assert_eq!(rx.recv_timeout(wait), Ok(format!("pr o/r#{number} old")));
+                }
+                drop(diff);
+                assert_eq!(
+                    rx.recv_timeout(wait),
+                    Ok(format!("pr o/r#{number} new")),
+                    "{kept:?}: painted while the prefetch's blobs are out"
+                );
+                drop(files);
+                opened.join().unwrap();
+                prefetch.join().unwrap().unwrap();
+            });
+            assert_eq!(
+                rx.try_iter().collect::<Vec<_>>(),
+                [
+                    format!("pr o/r#{number} new with contents"),
+                    "current".into()
+                ]
+            );
+        }
     }
 }
