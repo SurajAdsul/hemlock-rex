@@ -115,7 +115,9 @@ class Pane:
         self.write("clear\r")
         time.sleep(0.2)
         self.write(f"hl pr {target}\r")
-        return self.wait(lambda s: ready in s and "Loading" not in s, timeout=30)
+        # A saved copy paints at once and says "Refreshing…"; actions wait
+        # for the fresh one.
+        return self.wait(lambda s: ready in s and not re.search("Loading|Refreshing", s), timeout=30)
 
     def quit(self):
         self.write("\x03")
@@ -440,8 +442,9 @@ def stale_merge(pane, git, clone, branch, number, key):
           after["state"] == "OPEN" and "changedsinceyouloadedit;pressRtoreload" in "".join(said.split()),
           (after, said))
     pane.keys("R")
-    # The warning hides the status bar's "Loading…" while it shows.
-    pane.wait(lambda s: "Loading" not in s and "Couldn't" not in s, timeout=30)
+    # The warning hides the status bar's "Loading…" or "Refreshing…" while
+    # it shows.
+    pane.wait(lambda s: not re.search("Loading|Refreshing|Couldn't", s), timeout=30)
 
 
 if __name__ == "__main__":
