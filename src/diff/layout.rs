@@ -6,7 +6,7 @@
 //! marks, is worked out the first time a pair is drawn and kept.
 
 use super::blobs::Contents;
-use super::comments::{Review, Side, Target};
+use super::comments::{CommentId, Review, Side, Target};
 use super::patch::{Body, Diff, FileDiff, Hunk, Kind, Status};
 use super::words::{self, Marks};
 use std::cell::OnceCell;
@@ -64,7 +64,7 @@ pub enum Row {
     },
     Code(Code),
     Comment {
-        id: u64,
+        id: CommentId,
         /// The lines it's on aren't in the diff now.
         stale: bool,
     },
@@ -218,7 +218,7 @@ struct Builder {
     layout: Layout,
     mode: Mode,
     /// The current file's line comments not yet shown, by the line they end on.
-    pending: HashMap<(Side, u32), Vec<u64>>,
+    pending: HashMap<(Side, u32), Vec<CommentId>>,
 }
 
 /// Where a hunk starts and ends on one side: its first line, and the line
@@ -298,8 +298,8 @@ impl Builder {
             }
             Body::Text(hunks) => self.hunks(index, file, hunks, contents, folds),
         }
-        let mut stale: Vec<u64> = self.pending.drain().flat_map(|(_, ids)| ids).collect();
-        stale.sort_unstable();
+        let mut stale: Vec<CommentId> = self.pending.drain().flat_map(|(_, ids)| ids).collect();
+        stale.sort_unstable_by_key(|id| (review.get(*id).map(|c| c.created), *id));
         for id in stale {
             self.push(Row::Comment { id, stale: true });
         }

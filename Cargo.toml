@@ -32,6 +32,8 @@ unicode-width = "0.2"
 similar = { version = "3.2", features = ["unicode"] }
 notify-debouncer-mini = "0.7"
 libc = "0.2"
+# Comment ids, unique across viewers of a diff without them coordinating.
+getrandom = "0.4"
 tempfile = "3"
 tree-sitter = "0.26"
 tree-sitter-highlight = "0.26"

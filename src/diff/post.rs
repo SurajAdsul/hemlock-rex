@@ -4,7 +4,7 @@
 //! comment at most once at a time and records the answer in its review's
 //! file, so it's kept whether or not the screen that posted it is open.
 
-use super::comments::{Review, Side, Target};
+use super::comments::{CommentId, Review, Side, Target};
 use super::screen::Standing;
 use super::{Job as DiffJob, Loaded};
 use crate::forge::{Anchor, DiffSide};
@@ -14,7 +14,12 @@ use std::path::Path;
 /// The effects that post comment `id` of `review`, the review of the diff
 /// `loaded`, once that diff is known to be GitHub's current one: a diff
 /// newer than the head it names would put the comment on the wrong lines.
-pub fn start(loaded: Option<&Loaded>, standing: Standing, review: &Review, id: u64) -> Vec<Effect> {
+pub fn start(
+    loaded: Option<&Loaded>,
+    standing: Standing,
+    review: &Review,
+    id: CommentId,
+) -> Vec<Effect> {
     let Some(loaded) = loaded else {
         return vec![Effect::Say("Still loading".into())];
     };
@@ -61,7 +66,12 @@ pub fn start(loaded: Option<&Loaded>, standing: Standing, review: &Review, id: u
 /// review takes the link in when it next saves. A posted comment's URL is
 /// always said, even when the file can't record it: the viewer keeps it
 /// for the run, so the comment isn't posted twice.
-pub fn record(state: &Path, key: &str, id: u64, result: &Result<String, String>) -> Vec<Effect> {
+pub fn record(
+    state: &Path,
+    key: &str,
+    id: CommentId,
+    result: &Result<String, String>,
+) -> Vec<Effect> {
     let review = Review::load(state, key);
     let on = review
         .as_ref()
@@ -180,7 +190,7 @@ mod tests {
 
     /// The post among `effects`: where, what, and its review key and
     /// comment id.
-    fn post_of(effects: &[Effect]) -> Option<(&Anchor, &str, (String, u64))> {
+    fn post_of(effects: &[Effect]) -> Option<(&Anchor, &str, (String, CommentId))> {
         effects.iter().find_map(|e| match e {
             Effect::Fetch(Job::Diff(DiffJob::Post {
                 anchor,
@@ -198,7 +208,7 @@ mod tests {
     fn answer_post(
         screen: &mut DiffScreen,
         state: &std::path::Path,
-        (key, id): (String, u64),
+        (key, id): (String, CommentId),
         result: Result<String, String>,
     ) -> Vec<Effect> {
         let mut effects = record(state, &key, id, &result);

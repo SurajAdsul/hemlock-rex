@@ -436,15 +436,15 @@ struct App {
     /// Diff comments on their way to the forge, by review key and comment
     /// id, so one isn't posted twice at once from any screen, and since
     /// when.
-    posting: HashMap<(String, u64), Posting>,
+    posting: HashMap<(String, crate::diff::comments::CommentId), Posting>,
     /// Diff comments posted this run and their URLs, by review key and
     /// comment id, so one isn't posted again even when its review's file
     /// couldn't record it.
-    posted: HashMap<(String, u64), String>,
+    posted: HashMap<(String, crate::diff::comments::CommentId), String>,
     /// Posts given up on that may still answer, by review key and comment
     /// id. Answers carry no attempt, so while one is out a failure is
     /// taken as its answer and leaves a later attempt's guard standing.
-    abandoned: HashMap<(String, u64), usize>,
+    abandoned: HashMap<(String, crate::diff::comments::CommentId), usize>,
     preview: Option<Preview>,
 }
 

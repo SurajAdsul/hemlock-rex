@@ -2,7 +2,7 @@
 //! and sideways scrolling. Only rows on screen are drawn, so the cost
 //! follows the pane's height, not the diff's length.
 
-use super::comments::{Review, Side, Target};
+use super::comments::{CommentId, Review, Side, Target};
 use super::layout::{Cell, Code, Layout, Mode, Row};
 use super::patch::{Diff, FileDiff, Kind, Status};
 use super::syntax::{Scope, Span as Token, Syntax};
@@ -277,7 +277,7 @@ impl Look<'_> {
         self.marked(Line::from(spans), mark)
     }
 
-    fn comment(&self, id: u64, stale: bool) -> Vec<Line<'static>> {
+    fn comment(&self, id: CommentId, stale: bool) -> Vec<Line<'static>> {
         let Some(comment) = self.review.get(id) else {
             return vec![Line::default()];
         };

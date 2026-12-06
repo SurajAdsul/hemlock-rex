@@ -113,9 +113,58 @@ pub fn place(file: &str, start: LineNo, end: LineNo) -> String {
     }
 }
 
+/// A comment's id: 128 random bits, so viewers of one diff, in any
+/// process, never give two comments the same id without asking each other.
+/// Saved as 32 hex digits. Ids saved as numbers, from before ids were
+/// random, load as themselves, so those reviews still merge and post.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CommentId(u128);
+
+impl CommentId {
+    fn random() -> CommentId {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).expect("the system's random source");
+        CommentId(u128::from_le_bytes(bytes))
+    }
+}
+
+impl std::fmt::Display for CommentId {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{:032x}", self.0)
+    }
+}
+
+impl Serialize for CommentId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for CommentId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<CommentId, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Hex(String),
+            Millis(u64),
+        }
+        match Saved::deserialize(deserializer)? {
+            Saved::Millis(ms) => Ok(CommentId(ms.into())),
+            Saved::Hex(hex) if hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                u128::from_str_radix(&hex, 16)
+                    .map(CommentId)
+                    .map_err(serde::de::Error::custom)
+            }
+            Saved::Hex(hex) => Err(serde::de::Error::custom(format!(
+                "comment id {hex:?} isn't 32 hex digits"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
-    pub id: u64,
+    pub id: CommentId,
     #[serde(flatten)]
     pub target: Target,
     pub body: String,
@@ -145,7 +194,7 @@ pub struct Review {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Synced {
-    comments: BTreeMap<u64, Comment>,
+    comments: BTreeMap<CommentId, Comment>,
     viewed: BTreeMap<String, u64>,
 }
 
@@ -158,7 +207,7 @@ impl Synced {
     }
 }
 
-fn by_id(comments: Vec<Comment>) -> BTreeMap<u64, Comment> {
+fn by_id(comments: Vec<Comment>) -> BTreeMap<CommentId, Comment> {
     comments.into_iter().map(|c| (c.id, c)).collect()
 }
 
@@ -192,7 +241,14 @@ impl Comment {
 
     /// `app.rs:12-14`, `app.rs` or `whole change`.
     pub fn place(&self) -> String {
-        match &self.target {
+        self.target.place()
+    }
+}
+
+impl Target {
+    /// `app.rs:12-14`, `app.rs` or `whole change`.
+    pub fn place(&self) -> String {
+        match self {
             Target::Line { file, start, end } => place(file, *start, *end),
             Target::File { file } => file.clone(),
             Target::Change => "whole change".to_owned(),
@@ -237,6 +293,7 @@ impl Review {
         self.comments = merge(&base.comments, by_id(comments), by_id(saved.comments))
             .into_values()
             .collect();
+        self.comments.sort_by_key(|c| (c.created, c.id));
         self.viewed = merge(&base.viewed, std::mem::take(&mut self.viewed), saved.viewed);
         let file = path(state, &self.key);
         if self.comments.is_empty() && self.viewed.is_empty() {
@@ -255,12 +312,9 @@ impl Review {
         Ok(())
     }
 
-    /// Adds a comment and returns its id: the time in milliseconds, so
-    /// other viewers' comments don't take it, and small enough that a
-    /// double holds it exactly for `hl comments --json` readers.
-    pub fn add(&mut self, target: Target, body: String, now: jiff::Timestamp) -> u64 {
-        let next = self.comments.iter().map(|c| c.id).max().unwrap_or(0) + 1;
-        let id = u64::try_from(now.as_millisecond()).unwrap_or(0).max(next);
+    /// Adds a comment and returns its id.
+    pub fn add(&mut self, target: Target, body: String, now: jiff::Timestamp) -> CommentId {
+        let id = CommentId::random();
         self.comments.push(Comment {
             id,
             target,
@@ -271,17 +325,17 @@ impl Review {
         id
     }
 
-    pub fn get(&self, id: u64) -> Option<&Comment> {
+    pub fn get(&self, id: CommentId) -> Option<&Comment> {
         self.comments.iter().find(|c| c.id == id)
     }
 
-    pub fn edit(&mut self, id: u64, body: String) {
+    pub fn edit(&mut self, id: CommentId, body: String) {
         if let Some(comment) = self.comments.iter_mut().find(|c| c.id == id) {
             comment.body = body;
         }
     }
 
-    pub fn delete(&mut self, id: u64) {
+    pub fn delete(&mut self, id: CommentId) {
         self.comments.retain(|c| c.id != id);
     }
 
@@ -388,6 +442,12 @@ mod tests {
             (json["start"].as_u64(), json["end"].as_u64()),
             (Some(12), Some(14))
         );
+        // A string, which a reader parsing numbers as doubles can't round.
+        let listed_id = json["id"].as_str().unwrap();
+        assert!(
+            listed_id.len() == 32 && listed_id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{listed_id}"
+        );
     }
 
     #[test]
@@ -460,6 +520,32 @@ mod tests {
             .collect();
         bodies.sort();
         assert_eq!(bodies, ["from a", "from b"]);
+    }
+
+    #[test]
+    fn a_review_saved_with_millisecond_ids_still_merges_by_them() {
+        let state = tempfile::tempdir().unwrap();
+        let file = path(state.path(), "k");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let old = serde_json::json!({"key": "k", "comments": [
+            {"id": 1796549474387u64, "on": "change", "body": "first",
+             "created": "2026-12-01T10:00:00Z"},
+            {"id": 1796549474388u64, "on": "change", "body": "second",
+             "created": "2026-12-01T10:00:01Z"},
+        ]});
+        std::fs::write(&file, old.to_string()).unwrap();
+
+        let mut a = Review::load(state.path(), "k").unwrap();
+        let mut b = Review::load(state.path(), "k").unwrap();
+        a.delete(a.comments[0].id);
+        a.save(state.path()).unwrap();
+        b.edit(b.comments[1].id, "second, edited".into());
+        b.save(state.path()).unwrap();
+
+        let saved = Review::load(state.path(), "k").unwrap();
+        let bodies: Vec<&str> = saved.comments.iter().map(|c| c.body.as_str()).collect();
+        assert_eq!(bodies, ["second, edited"]);
+        assert_eq!(saved.comments[0].id, b.comments[0].id);
     }
 
     #[test]

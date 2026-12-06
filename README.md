@@ -285,7 +285,7 @@ To print the comments of every diff, run:
 
 ```sh
 hl comments            # each diff's key, then its comments
-hl comments --json     # one object per comment, with its diff's key
+hl comments --json     # one object per comment, with its id and its diff's key
 ```
 
 ### Post comments to GitHub
