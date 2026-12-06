@@ -665,7 +665,11 @@ impl Screen for List {
         if !other.is_empty() {
             keys.push(format!("^t {other}"));
         }
-        keys.extend(["^o browser", "^y copy link", "^n copy number", "? keys"].map(String::from));
+        keys.extend(["^o browser", "^y copy link", "^n copy number"].map(String::from));
+        // While filtering, `?` types into the filter.
+        if self.filter.is_empty() {
+            keys.push("? keys".to_owned());
+        }
         Line::from(format!("{GUTTER}{}", keys.join(" · "))).fg(Color::DarkGray)
     }
 
@@ -1649,13 +1653,14 @@ mod tests {
         list.key(key(KeyCode::Char('x')));
         list.key(key(KeyCode::Char('?')));
         assert_eq!(list.filter, "x?");
-        assert!(
-            drawn(&list, None, 100, 24)
-                .lines()
-                .last()
-                .unwrap()
-                .contains("esc clear")
-        );
+        let shown = drawn(&list, None, 100, 24);
+        let keys = shown.lines().last().unwrap();
+        assert!(keys.contains("esc clear"), "{shown}");
+        // `?` types into the filter now, so the line doesn't offer it.
+        assert!(!keys.contains("? keys"), "{shown}");
+        list.key(key(KeyCode::Esc));
+        let shown = drawn(&list, None, 100, 24);
+        assert!(shown.lines().last().unwrap().contains("? keys"), "{shown}");
     }
 
     #[test]
