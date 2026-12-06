@@ -405,10 +405,10 @@ fn finish(emit: &mut dyn FnMut(Stage) -> bool, fetched: &Fetched, sent: Sent) {
     }
 }
 
-/// The patch kept at `head`, GitHub's head just read, once a prefetch
-/// under way keeps it and confirms it, if it does in time; one it hasn't
-/// confirmed yet is checked by the load. Never `shown`, the patch on screen
-/// being checked: only the diff read again settles that.
+/// The patch kept and confirmed at `head`, GitHub's head just read,
+/// waiting for a prefetch under way to confirm it, if it does in time.
+/// Never `shown`, the patch on screen being checked: only the diff read
+/// again settles that.
 fn at_head(
     item: &ItemRef,
     cache: &Cache,
@@ -422,13 +422,13 @@ fn at_head(
             .patch(item)
             .is_some_and(|k| usable(&k.patch) && k.pairing == Pairing::Confirmed)
     });
-    // An unconfirmed patch is checked by a head read after it only while
-    // its prefetch runs: that prefetch read the head before its diff, so
-    // the two reads bracket it. One left by a viewer that closed first has
-    // no such read before it, so only a confirmed one is used then.
-    let running = prefetching().contains(&prefetch_key(item));
+    // Only a confirmed pair: an unconfirmed one may be a viewer's whose
+    // read after its diff disagreed, its head matching again only because
+    // the branch was pushed back, and a head check can't tell. A running
+    // prefetch doesn't vouch for it either, since until that prefetch
+    // keeps its own pair the slot holds the one from before.
     kept(item, cache, Some(&head.oid))
-        .filter(|kept| usable(&kept.raw) && (running || kept.pairing == Pairing::Confirmed))
+        .filter(|kept| usable(&kept.raw) && kept.pairing == Pairing::Confirmed)
 }
 
 /// Sends `fetched` with its files' contents, unless the viewer has gone,
@@ -1147,6 +1147,48 @@ pub mod tests {
         // taken as current on the head check alone.
         let back = github("old");
         let sent = stages(&back, home.path(), Reuse::Cached(Some("other".into())));
+        let shown = shown(&sent);
+        assert!(calls(&back).contains(&"diff"), "{shown:?}");
+        let at = shown
+            .iter()
+            .position(|s| s == "current")
+            .expect("ends current");
+        assert!(shown[at - 1].starts_with("old fresh"), "{shown:?}");
+    }
+
+    #[test]
+    fn a_patch_closed_before_its_head_was_confirmed_is_fetched_again_even_under_a_hung_prefetch() {
+        // Its own number, since a prefetch held here would hold up other
+        // tests' loads of the same PR.
+        let item = ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number: 951,
+        };
+        let home = tempfile::tempdir().unwrap();
+        let mut pushed = github("new");
+        pushed.patch = Some(pr_patch(&PATCH.replace("+fresh", "+newer"), "new"));
+        pushed.heads.lock().unwrap().extend([head_at("old")]);
+        let open = Cell::new(true);
+        load(
+            &item,
+            &pushed,
+            &Cache::new(home.path()),
+            &Reuse::Fresh,
+            &mut |_| open.set(false),
+            &|| open.get(),
+        );
+        // A prefetch of the PR hangs in gh: it vouches for no pair.
+        let _hung = Prefetch::start(&item);
+        let back = github("old");
+        let mut sent = Vec::new();
+        load(
+            &item,
+            &back,
+            &Cache::new(home.path()),
+            &Reuse::Cached(Some("other".into())),
+            &mut |stage| sent.push(stage),
+            &|| true,
+        );
         let shown = shown(&sent);
         assert!(calls(&back).contains(&"diff"), "{shown:?}");
         let at = shown
