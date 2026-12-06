@@ -162,12 +162,15 @@ impl Gh {
         let started = crate::clock::now();
         self.held(started)?;
         let mut asked = args.to_vec();
-        if args.first() == Some(&"api") && !args.contains(&"-i") {
+        let with_head = args.first() == Some(&"api");
+        if with_head && !args.contains(&"-i") {
             asked.insert(1, "-i");
         }
         let timer = std::time::Instant::now();
         let mut reply = self.spawn(&asked, stdin)?;
-        let (head, body) = if reply.stdout.starts_with(b"HTTP/") {
+        // gh prints the head first whenever GitHub answered; with no
+        // answer (a network failure) there is none.
+        let (head, body) = if with_head && reply.stdout.starts_with(b"HTTP/") {
             split_head(&reply.stdout)
         } else {
             (String::new(), &reply.stdout[..])
@@ -324,26 +327,28 @@ fn limited(why: &str, until: Timestamp) -> ForgeError {
     ForgeError::RateLimited(format!("{why}; waiting until {}", at.strftime("%H:%M")))
 }
 
-/// `gh api -i`'s output: the status line and headers, then the body after
-/// the first blank line.
+/// `gh api -i`'s output: the status line, which gh ends with `\n`, each
+/// header, which it ends with `\r\n`, then an empty line, and the body
+/// after it, which may hold empty lines and `HTTP/` of its own. Read line
+/// by line from the top, so the first empty line after the status line
+/// ends the head even with no headers between them; output with no empty
+/// line is all head.
 fn split_head(out: &[u8]) -> (String, &[u8]) {
-    let end = out
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|at| (at, at + 4))
-        .or_else(|| {
-            out.windows(2)
-                .position(|w| w == b"\n\n")
-                .map(|at| (at, at + 2))
-        });
-    match end {
-        Some((head, body)) => (
-            String::from_utf8_lossy(&out[..head]).into_owned(),
-            &out[body..],
-        ),
-        None if out.starts_with(b"HTTP/") => (String::from_utf8_lossy(out).into_owned(), &[]),
-        None => (String::new(), out),
+    let mut at = 0;
+    let mut lines = 0;
+    while let Some(len) = out[at..].iter().position(|&b| b == b'\n') {
+        let line = &out[at..at + len];
+        let next = at + len + 1;
+        if lines > 0 && (line.is_empty() || line == b"\r") {
+            return (
+                String::from_utf8_lossy(&out[..at]).into_owned(),
+                &out[next..],
+            );
+        }
+        lines += 1;
+        at = next;
     }
+    (String::from_utf8_lossy(out).into_owned(), &[])
 }
 
 const MISSING: ForgeError = ForgeError::Missing {
@@ -643,6 +648,45 @@ mod tests {
         assert_eq!(line["budget"], "graphql");
         assert_eq!(line["used"], 7);
         assert_eq!(line["status"], 200);
+    }
+
+    /// gh prints the head as `resp.Proto resp.Status` and `\n`, each
+    /// header and `\r\n`, then `\r\n` (cli/cli `pkg/cmd/api`), so a reply
+    /// with no headers starts `HTTP/2.0 200 OK\n\r\n`.
+    #[test]
+    fn only_the_head_is_taken_off_whatever_the_body_holds() {
+        let text = |out: String, args: &[&str]| gh(Replay::ok(out)).text(args).unwrap();
+        let diff = "diff --git a/x.http b/x.http\r\n--- a/x.http\r\n+++ b/x.http\r\n\
+                    @@ -1 +1,3 @@\r\n+HTTP/1.1 200 OK\r\n+\r\n\r\n+body\r\n";
+        let pulls = ["api", "repos/o/r/pulls/7", "-H", "Accept: x.diff"];
+        let head =
+            "HTTP/2.0 200 OK\nContent-Type: text/plain\r\nX-Ratelimit-Resource: core\r\n\r\n";
+        assert_eq!(text(format!("{head}{diff}"), &pulls), diff);
+        assert_eq!(
+            text(format!("HTTP/2.0 200 OK\n\r\n{diff}"), &pulls),
+            diff,
+            "no headers"
+        );
+        let log = "HTTP/1.1 502 Bad Gateway, as a step printed it\r\n\r\n\
+                   2026-12-06T00:00:01.0000000Z done\r\n";
+        let logs = [
+            "api",
+            "--allow-escape-sequences",
+            "repos/o/r/actions/jobs/1/logs",
+        ];
+        assert_eq!(text(format!("HTTP/2.0 200 OK\n\r\n{log}"), &logs), log);
+        assert_eq!(text(format!("{head}{log}"), &logs), log);
+        assert_eq!(
+            text("HTTP/2.0 200 OK\n".to_owned(), &logs),
+            "",
+            "a head alone"
+        );
+        let said = "HTTP/ is in this PR's title\n\nand its body";
+        assert_eq!(
+            text(said.to_owned(), &["pr", "view", "7"]),
+            said,
+            "no head was asked for"
+        );
     }
 
     fn at(secs: i64) -> Timestamp {
