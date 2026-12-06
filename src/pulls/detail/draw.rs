@@ -8,6 +8,7 @@ use crate::forge::{
     PrState, ReviewState, Size, Thread,
 };
 use crate::pulls::list::ago;
+use crate::view::line::{spread, truncate};
 use crate::view::markdown;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -21,29 +22,6 @@ const INDENT: &str = "   ";
 
 fn dim(text: impl Into<String>) -> Span<'static> {
     Span::raw(text.into()).fg(Color::DarkGray)
-}
-
-/// `left` and `right` on one line, `right` against the edge; `left` is cut
-/// to make room.
-fn spread(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
-    let right_width: usize = right.iter().map(|s| s.content.width()).sum();
-    let mut room = width.saturating_sub(right_width + 1);
-    let mut spans = Vec::new();
-    for span in left {
-        let w = span.content.width();
-        if w <= room {
-            room -= w;
-            spans.push(span);
-            continue;
-        }
-        let cut = truncate(&span.content, room);
-        room = room.saturating_sub(cut.width());
-        spans.push(Span::styled(cut, span.style));
-        break;
-    }
-    spans.push(Span::raw(" ".repeat(room + 1)));
-    spans.extend(right);
-    Line::from(spans)
 }
 
 /// Markdown under a bar, as comments and timeline bodies are shown.
@@ -61,15 +39,16 @@ fn body(md: &markdown::Cache, text: &str, bar: Span<'static>, width: usize) -> V
 
 pub fn draw(d: &Detail, frame: &mut Frame, area: Rect, now: jiff::Timestamp) {
     let prompt = prompt_height(d, area.width);
+    let width = usize::from(area.width);
+    let header = header(d, width, now);
     let [head, tabs, content, bottom] = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(header.len() as u16),
         Constraint::Length(2),
         Constraint::Fill(1),
         Constraint::Length(prompt),
     ])
     .areas(area);
-    let width = usize::from(area.width);
-    frame.render_widget(Paragraph::new(header(d, width, now)), head);
+    frame.render_widget(Paragraph::new(header), head);
     frame.render_widget(tab_bar(d, width), tabs);
     d.page.set(usize::from(content.height).max(1));
     match (d.tab, &d.log) {
@@ -186,11 +165,14 @@ fn head(d: &Detail) -> Option<Head> {
     }
 }
 
+/// A blank line, the title in bold on up to two lines, then its state and
+/// who opened it, with the size at the right.
 fn header(d: &Detail, width: usize, now: jiff::Timestamp) -> Vec<Line<'static>> {
     let Some(head) = head(d) else {
         return vec![
             Line::default(),
             Line::from(vec![Span::raw(INDENT), dim(format!("Loading {}…", d.item))]),
+            Line::default(),
         ];
     };
     let (icon, word, color) = head.state;
@@ -210,11 +192,34 @@ fn header(d: &Detail, width: usize, now: jiff::Timestamp) -> Vec<Line<'static>> 
             Span::raw(format!("−{} ", size.removed)).fg(Color::Red),
         ]
     });
-    vec![
-        Line::default(),
-        Line::from(vec![Span::raw(INDENT), Span::raw(head.title).bold()]),
-        spread(meta, right, width),
-    ]
+    let mut lines = vec![Line::default()];
+    let room = width.saturating_sub(INDENT.width() + 1).max(1);
+    lines.extend(
+        title_rows(&head.title, room)
+            .into_iter()
+            .map(|row| Line::from(vec![Span::raw(INDENT), Span::raw(row).bold()])),
+    );
+    lines.push(spread(meta, right, width));
+    lines
+}
+
+/// `title` word-wrapped to `room` columns on at most two rows, the second
+/// cut with `…` when it doesn't all fit.
+fn title_rows(title: &str, room: usize) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    for word in title.split_whitespace() {
+        let last = rows.len() == 2;
+        let row = rows.last_mut().expect("starts with a row");
+        if row.is_empty() {
+            row.push_str(word);
+        } else if last || row.width() + 1 + word.width() <= room {
+            row.push(' ');
+            row.push_str(word);
+        } else {
+            rows.push(word.to_owned());
+        }
+    }
+    rows.iter().map(|row| truncate(row, room)).collect()
 }
 
 fn tab_bar(d: &Detail, width: usize) -> Paragraph<'static> {
@@ -718,24 +723,6 @@ fn thread_lines(
     }
 }
 
-fn truncate(text: &str, room: usize) -> String {
-    if text.width() <= room {
-        return text.to_owned();
-    }
-    if room == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    for c in text.chars() {
-        if out.width() + c.to_string().width() + 1 > room {
-            break;
-        }
-        out.push(c);
-    }
-    out.push('…');
-    out
-}
-
 fn outcome_mark(outcome: Outcome) -> Span<'static> {
     match outcome {
         Outcome::Passed => Span::raw("✓").fg(Color::Green),
@@ -1171,7 +1158,7 @@ fn draw_help(_d: &Detail, frame: &mut Frame, area: Rect) {
 pub fn status(d: &Detail) -> Line<'static> {
     let n = d.number();
     if let Some(action) = &d.busy {
-        return Line::from(format!(" {} {n}…", action.words().0)).fg(Color::Cyan);
+        return Line::from(format!("{INDENT}{} {n}…", action.words().0)).fg(Color::Cyan);
     }
     if let Some(err) = &d.detail.error {
         let shown = if d.detail.value.is_some() {
@@ -1180,7 +1167,7 @@ pub fn status(d: &Detail) -> Line<'static> {
             ""
         };
         return Line::from(vec![
-            Span::raw(format!(" Couldn't load {n}: {err}")).fg(Color::Red),
+            Span::raw(format!("{INDENT}Couldn't load {n}: {err}")).fg(Color::Red),
             dim(shown),
         ]);
     }
@@ -1193,13 +1180,14 @@ pub fn status(d: &Detail) -> Line<'static> {
         problems.push(format!("checks: {err}"));
     }
     if !problems.is_empty() {
-        return Line::from(format!(" Couldn't load the {}", problems.join("; "))).fg(Color::Red);
+        return Line::from(format!("{INDENT}Couldn't load the {}", problems.join("; ")))
+            .fg(Color::Red);
     }
     if loading {
-        return Line::from(" Loading…").fg(Color::DarkGray);
+        return Line::from(format!("{INDENT}Loading…")).fg(Color::DarkGray);
     }
     match d.detail.value.as_ref().and_then(|v| v.warning.as_ref()) {
-        Some(warning) => Line::from(format!(" {warning}")).fg(Color::Yellow),
+        Some(warning) => Line::from(format!("{INDENT}{warning}")).fg(Color::Yellow),
         None => Line::default(),
     }
 }
@@ -1272,5 +1260,5 @@ pub fn keys(d: &Detail) -> Line<'static> {
             "q back",
         ],
     };
-    Line::from(format!(" {}", keys.join(" · "))).fg(Color::DarkGray)
+    Line::from(format!("{INDENT}{}", keys.join(" · "))).fg(Color::DarkGray)
 }

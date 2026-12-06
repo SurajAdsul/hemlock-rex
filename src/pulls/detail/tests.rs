@@ -667,7 +667,7 @@ fn a_partial_detail_shows_githubs_warning() {
     }
     assert_eq!(
         draw::status(&d).to_string(),
-        " GitHub said: You do not have permission"
+        "   GitHub said: You do not have permission"
     );
 }
 
@@ -682,5 +682,64 @@ fn a_merge_refused_because_the_head_moved_says_to_reload() {
     assert!(
         matches!(effects.as_slice(), [Effect::Warn(w)] if w == "Couldn't merge cli/cli#15111: the PR changed since you loaded it; press R to reload"),
         "{effects:?}"
+    );
+}
+
+#[test]
+fn a_long_title_wraps_to_two_lines_above_its_state_and_the_tabs() {
+    let mut d = pr();
+    d.detail.value.as_mut().unwrap().title = "word ".repeat(40);
+    let shown = screen(&d, 60, 20);
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines[0], "", "{shown}");
+    assert!(
+        lines[1].starts_with("   word word") && !lines[1].contains('…'),
+        "{shown}"
+    );
+    assert!(
+        lines[2].starts_with("   word") && lines[2].ends_with('…'),
+        "{shown}"
+    );
+    assert!(lines[3].contains("cli/cli#15111"), "{shown}");
+    assert!(lines[4].trim_start().starts_with("Summary"), "{shown}");
+    d.detail.value.as_mut().unwrap().title = "Short".into();
+    let shown = screen(&d, 60, 20);
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines[1], "   Short", "{shown}");
+    assert!(lines[2].contains("cli/cli#15111"), "{shown}");
+}
+
+#[test]
+fn the_summary_drops_template_comments_and_rules_off_code() {
+    let mut d = pr();
+    d.detail.value.as_mut().unwrap().body =
+        "<!--\nDescribe the change.\n-->\n\n## Change\n\n```rust\nfn main() {}\n```\n".into();
+    let shown = screen(&d, 80, 40);
+    assert!(!shown.contains("Describe the change"), "{shown}");
+    let lines: Vec<&str> = shown.lines().collect();
+    let heading = lines.iter().position(|l| *l == "   Change").expect(&shown);
+    assert!(lines[heading + 1].starts_with("   ────"), "{shown}");
+    assert!(lines.contains(&"   ┃ fn main() {}"), "{shown}");
+}
+
+#[test]
+fn a_wide_pane_centres_the_page_and_its_key_line() {
+    let d = pr();
+    let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
+    terminal
+        .draw(|f| crate::view::app::draw_screen(f, &d, None, now()))
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let row = |y: u16| -> String { (0..160).map(|x| buffer[(x, y)].symbol()).collect() };
+    let title = d.detail.value.as_ref().unwrap().title.clone();
+    assert_eq!(row(1).trim_end(), format!("{}{title}", " ".repeat(33)));
+    let keys = row(29);
+    assert!(
+        keys.starts_with(&format!("{}←→ tabs", " ".repeat(33))),
+        "{keys}"
+    );
+    assert!(
+        (130..160).all(|x| buffer[(x, 2)].symbol() == " "),
+        "nothing right of the column"
     );
 }

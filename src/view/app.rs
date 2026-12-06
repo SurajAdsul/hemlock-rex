@@ -51,6 +51,25 @@ pub trait Screen {
     fn ask(&mut self) -> Option<Vec<Effect>> {
         None
     }
+    /// Reads like a page, so it and its status and key lines draw in the
+    /// centred [`PAGE_WIDTH`] column rather than across a wide pane.
+    fn page(&self) -> bool {
+        false
+    }
+}
+
+/// The page column: 96 columns of text plus the 3-column gutter and the
+/// 1-column margin page screens draw inside it.
+const PAGE_WIDTH: u16 = 100;
+
+/// `area` narrowed to [`PAGE_WIDTH`] and centred; all of it when narrower.
+fn page_column(area: Rect) -> Rect {
+    let width = area.width.min(PAGE_WIDTH);
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        width,
+        ..area
+    }
 }
 
 pub type Opener = Box<dyn FnOnce(&Dirs) -> Result<Vec<Effect>> + Send>;
@@ -490,28 +509,54 @@ impl App {
         let Some(top) = self.stack.last() else {
             return;
         };
-        let status_line = match &self.message {
-            Some(Message {
-                text, warn: true, ..
-            }) => Line::from(format!(" {text}")).fg(Color::Red),
-            Some(Message { text, .. }) => Line::from(format!(" {text}")).fg(Color::Cyan),
-            None => top.status(now),
-        };
-        let width = usize::from(frame.area().width.max(1));
-        let rows = status_line.width().div_ceil(width).clamp(1, 3) as u16;
-        let [body, status, footer] = Layout::vertical([
-            Constraint::Fill(1),
-            Constraint::Length(rows),
-            Constraint::Length(1),
-        ])
-        .areas(frame.area());
-        top.draw(frame, body, now);
-        frame.render_widget(
-            Paragraph::new(status_line).wrap(Wrap { trim: false }),
-            status,
-        );
-        frame.render_widget(top.keys(), footer);
+        let message = self.message.as_ref().map(|m| (m.text.as_str(), m.warn));
+        draw_screen(frame, top.as_ref(), message, now);
     }
+}
+
+/// `top` above its status line (a message, `(text, warn)`, when there is
+/// one) and its key line. A page screen draws in the centred page column,
+/// and its status and key lines start at the column's left edge but may
+/// run on to the pane's, so no key hint is cut.
+pub fn draw_screen(
+    frame: &mut Frame,
+    top: &dyn Screen,
+    message: Option<(&str, bool)>,
+    now: jiff::Timestamp,
+) {
+    let pane = frame.area();
+    let column = if top.page() { page_column(pane) } else { pane };
+    // A message starts where the screen's own status line does.
+    let pad = if top.page() { "   " } else { " " };
+    let status_line = match message {
+        Some((text, true)) => Line::from(format!("{pad}{text}")).fg(Color::Red),
+        Some((text, false)) => Line::from(format!("{pad}{text}")).fg(Color::Cyan),
+        None => top.status(now),
+    };
+    let lines = Rect {
+        width: pane.right() - column.x,
+        ..column
+    };
+    let rows = status_line
+        .width()
+        .div_ceil(usize::from(lines.width.max(1)))
+        .clamp(1, 3) as u16;
+    let [body, status, footer] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(rows),
+        Constraint::Length(1),
+    ])
+    .areas(lines);
+    let body = Rect {
+        width: column.width,
+        ..body
+    };
+    top.draw(frame, body, now);
+    frame.render_widget(
+        Paragraph::new(status_line).wrap(Wrap { trim: false }),
+        status,
+    );
+    frame.render_widget(top.keys(), footer);
 }
 
 pub fn open_browser(url: &str) -> Result<()> {
