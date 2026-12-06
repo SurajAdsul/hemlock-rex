@@ -131,7 +131,7 @@ fn pages_dir(cache: &Path) -> PathBuf {
 /// The one key an item has here. GitHub matches owners and names in any
 /// case and so does the Mac's disk, so `CLI/cli#7` and `cli/cli#7` must be
 /// one page, not two copies that forgetting one leaves the other of.
-fn key(item: &ItemRef) -> ItemRef {
+pub fn key(item: &ItemRef) -> ItemRef {
     ItemRef {
         repo: item.repo.lowercase(),
         number: item.number,

@@ -943,11 +943,13 @@ impl Screen for Detail {
 
     fn done(&mut self, done: &Done) -> Vec<Effect> {
         match done {
-            Done::Detail { item, result } if *item == self.item => {
+            // A page part's fetch is joined by any page of the item,
+            // whatever the case of its name.
+            Done::Detail { item, result } if item.same(&self.item) => {
                 self.detail.finish(result);
                 self.drop_pr_parts_of_an_issue();
             }
-            Done::Saved { item, saved } if *item == self.item => match &saved.data {
+            Done::Saved { item, saved } if item.same(&self.item) => match &saved.data {
                 PartData::Detail(detail) => {
                     self.detail.show_saved(detail, saved.fetched);
                     self.drop_pr_parts_of_an_issue();
@@ -961,12 +963,12 @@ impl Screen for Detail {
                 }
                 _ => {}
             },
-            Done::Threads { item, result } if *item == self.item => {
+            Done::Threads { item, result } if item.same(&self.item) => {
                 if self.is_pr() != Some(false) {
                     self.threads.finish(result);
                 }
             }
-            Done::Checks { item, result } if *item == self.item => {
+            Done::Checks { item, result } if item.same(&self.item) => {
                 if self.is_pr() != Some(false) {
                     self.checks.finish(result);
                     self.job = self.job.min(self.jobs().len().saturating_sub(1));

@@ -1,84 +1,72 @@
 //! Posting a PR diff's saved comments to the forge: a line or selection
 //! as a review comment at the head commit, a file note as a file comment,
-//! and a whole-change note on the conversation.
+//! and a whole-change note on the conversation. The viewer posts each
+//! comment at most once at a time and records the answer in its review's
+//! file, so it's kept whether or not the screen that posted it is open.
 
 use super::comments::{Review, Side, Target};
 use super::{Job as DiffJob, Loaded};
 use crate::forge::{Anchor, DiffSide};
 use crate::view::app::{Effect, Job};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 
-/// The comments on their way to the forge, by the ticket their answer
-/// carries: a second key press doesn't post one twice, and only the screen
-/// that posted a comment records its answer.
-#[derive(Debug, Default)]
-pub struct Posts {
-    /// The review key and comment id of each.
-    in_flight: HashMap<u64, (String, u64)>,
+/// The effects that post comment `id` of `review`, the review of the diff
+/// `loaded`.
+pub fn start(loaded: Option<&Loaded>, review: &Review, id: u64) -> Vec<Effect> {
+    let Some(loaded) = loaded else {
+        return vec![Effect::Say("Still loading".into())];
+    };
+    let Some(pr) = &loaded.patch.pr else {
+        return vec![Effect::Say(
+            "Only a PR's comments can be posted; open one with hl diff owner/repo#n".into(),
+        )];
+    };
+    let Some(comment) = review.get(id) else {
+        return Vec::new();
+    };
+    if let Some(url) = &comment.posted {
+        return vec![Effect::Say(format!("Already posted: {url}"))];
+    }
+    vec![
+        Effect::Fetch(Job::Diff(DiffJob::Post {
+            key: review.key.clone(),
+            id,
+            item: pr.item.clone(),
+            anchor: anchor(&comment.target, &pr.head),
+            body: comment.body.clone(),
+        })),
+        Effect::Say(format!("Posting the comment on {}…", comment.place())),
+    ]
 }
 
-/// A ticket no other post in this process has.
-fn ticket() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-impl Posts {
-    pub fn start(&mut self, loaded: Option<&Loaded>, review: &Review, id: u64) -> Vec<Effect> {
-        let Some(loaded) = loaded else {
-            return vec![Effect::Say("Still loading".into())];
-        };
-        let Some(pr) = &loaded.patch.pr else {
-            return vec![Effect::Say(
-                "Only a PR's comments can be posted; open one with hl diff owner/repo#n".into(),
-            )];
-        };
-        let Some(comment) = review.get(id) else {
-            return Vec::new();
-        };
-        if let Some(url) = &comment.posted {
-            return vec![Effect::Say(format!("Already posted: {url}"))];
-        }
-        let posting = (review.key.clone(), id);
-        if self.in_flight.values().any(|post| *post == posting) {
-            return vec![Effect::Say(format!(
-                "Posting the comment on {}…",
-                comment.place()
+/// Records the answer to posting comment `id` of the review `key` in that
+/// review's file under `state`, and says how it went. A screen showing the
+/// review takes the link in when it next saves.
+pub fn record(state: &Path, key: &str, id: u64, result: &Result<String, String>) -> Vec<Effect> {
+    let mut review = match Review::load(state, key) {
+        Ok(review) => review,
+        Err(err) => return vec![Effect::Warn(format!("{err:#}"))],
+    };
+    let on = review
+        .get(id)
+        .map(|c| format!(" on {}", c.place()))
+        .unwrap_or_default();
+    let url = match result {
+        Ok(url) => url,
+        Err(err) => {
+            return vec![Effect::Warn(format!(
+                "Couldn't post the comment{on}: {err}"
             ))];
         }
-        let ticket = ticket();
-        self.in_flight.insert(ticket, posting);
-        vec![
-            Effect::Fetch(Job::Diff(DiffJob::Post {
-                ticket,
-                item: pr.item.clone(),
-                anchor: anchor(&comment.target, &pr.head),
-                body: comment.body.clone(),
-            })),
-            Effect::Say(format!("Posting the comment on {}…", comment.place())),
-        ]
+    };
+    let mut said = vec![Effect::Say(format!("Posted the comment{on}: {url}"))];
+    if let Some(comment) = review.comments.iter_mut().find(|c| c.id == id) {
+        comment.posted = Some(url.clone());
+        if let Err(err) = review.save(state) {
+            said.push(Effect::Warn(format!("Couldn't save comments: {err:#}")));
+        }
     }
-
-    /// The review key and comment id of the post `ticket`, which this
-    /// screen started; `None` for another screen's post.
-    pub fn take(&mut self, ticket: u64) -> Option<(String, u64)> {
-        self.in_flight.remove(&ticket)
-    }
-
-    /// Records the answer to posting comment `id` in `review`.
-    pub fn finish(review: &mut Review, id: u64, result: &Result<String, String>) -> Option<Effect> {
-        let place = review.get(id)?.place();
-        Some(match result {
-            Ok(url) => {
-                if let Some(comment) = review.comments.iter_mut().find(|c| c.id == id) {
-                    comment.posted = Some(url.clone());
-                }
-                Effect::Say(format!("Posted the comment on {place}: {url}"))
-            }
-            Err(err) => Effect::Warn(format!("Couldn't post the comment on {place}: {err}")),
-        })
-    }
+    said
 }
 
 fn anchor(target: &Target, head: &str) -> Anchor {
@@ -161,17 +149,32 @@ mod tests {
             .collect()
     }
 
-    /// The post among `effects`: where, what, and its ticket.
-    fn post_of(effects: &[Effect]) -> Option<(&Anchor, &str, u64)> {
+    /// The post among `effects`: where, what, and its review key and
+    /// comment id.
+    fn post_of(effects: &[Effect]) -> Option<(&Anchor, &str, (String, u64))> {
         effects.iter().find_map(|e| match e {
             Effect::Fetch(Job::Diff(DiffJob::Post {
                 anchor,
                 body,
-                ticket,
+                key,
+                id,
                 ..
-            })) => Some((anchor, body.as_str(), *ticket)),
+            })) => Some((anchor, body.as_str(), (key.clone(), *id))),
             _ => None,
         })
+    }
+
+    /// The answer to the post `posted` as the viewer hands it on: recorded
+    /// in its review's file, then given to `screen`.
+    fn answer_post(
+        screen: &mut DiffScreen,
+        state: &std::path::Path,
+        (key, id): (String, u64),
+        result: Result<String, String>,
+    ) -> Vec<Effect> {
+        let mut effects = record(state, &key, id, &result);
+        effects.extend(screen.done(&Done::Diff(DiffDone::Posted { key, id, result })));
+        effects
     }
 
     #[test]
@@ -179,7 +182,7 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let mut screen = pr_screen(state.path());
         let effects = press(&mut screen, "jjcwhy?\x07");
-        let (anchor, body, ticket) = post_of(&effects).expect("a post");
+        let (anchor, body, posted) = post_of(&effects).expect("a post");
         assert_eq!(
             anchor,
             &Anchor::Line {
@@ -194,18 +197,11 @@ mod tests {
         assert_eq!(body, "why?");
         let key = "pr o/r#7 abc123";
         let id = Review::load(state.path(), key).unwrap().comments[0].id;
-
-        assert!(
-            post_of(&press(&mut screen, "mp")).is_none(),
-            "already on its way"
-        );
+        assert_eq!(posted, (key.to_owned(), id));
         press(&mut screen, "\x1b");
 
         let url = "https://github.com/o/r/pull/7#discussion_r1".to_owned();
-        let effects = screen.done(&Done::Diff(DiffDone::Posted {
-            ticket,
-            result: Ok(url.clone()),
-        }));
+        let effects = answer_post(&mut screen, state.path(), posted.clone(), Ok(url.clone()));
         assert!(
             matches!(effects.last(), Some(Effect::Say(s)) if s.ends_with(&url)),
             "{effects:?}"
@@ -232,12 +228,15 @@ mod tests {
             }
         );
         let effects = press(&mut screen, "Mall good\x07");
-        let (anchor, _, ticket) = post_of(&effects).unwrap();
+        let (anchor, _, posted) = post_of(&effects).unwrap();
         assert_eq!(anchor, &Anchor::Pr);
-        let effects = screen.done(&Done::Diff(DiffDone::Posted {
-            ticket,
-            result: Err("GitHub said: no".into()),
-        }));
+        let posted = posted.clone();
+        let effects = answer_post(
+            &mut screen,
+            state.path(),
+            posted,
+            Err("GitHub said: no".into()),
+        );
         assert!(
             matches!(effects.last(), Some(Effect::Warn(w)) if w.contains("GitHub said: no")),
             "{effects:?}"

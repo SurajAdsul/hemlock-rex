@@ -305,7 +305,15 @@ fn slot(index: usize) -> Option<&'static OnceLock<Option<Compiled>>> {
 }
 
 fn compiled(index: usize) -> Option<&'static Compiled> {
-    slot(index)?.get_or_init(|| compile(&SPECS[index])).as_ref()
+    settle(slot(index)?, || compile(&SPECS[index]))
+}
+
+/// What `slot` holds, made by `make` the first time. A `make` that panics
+/// settles it to nothing, so its language shows plain, instead of leaving
+/// it empty for every later caller to wait on or panic in again.
+fn settle<T>(slot: &OnceLock<Option<T>>, make: impl FnOnce() -> Option<T>) -> Option<&T> {
+    slot.get_or_init(|| crate::panics::catch(make).ok().flatten())
+        .as_ref()
 }
 
 fn compile(spec: &Spec) -> Option<Compiled> {
@@ -740,6 +748,15 @@ mod tests {
 
     fn lines(text: &str) -> Vec<String> {
         text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_compile_that_panics_settles_to_plain_on_its_thread() {
+        let slot: &'static OnceLock<Option<u8>> = Box::leak(Box::default());
+        let compiling = std::thread::spawn(|| settle(slot, || panic!("bad query")));
+        assert_eq!(compiling.join().ok(), Some(None), "no panic escapes");
+        assert_eq!(slot.get(), Some(&None), "settled: plain, not compiling");
+        assert_eq!(settle(slot, || Some(1)), None, "and not tried again");
     }
 
     fn parsed(path: &str, text: &str) -> Parsed {

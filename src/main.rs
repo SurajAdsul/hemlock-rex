@@ -6,6 +6,7 @@ mod features;
 mod forge;
 mod git;
 mod menu;
+mod panics;
 mod paths;
 mod prompts;
 mod pulls;

@@ -94,6 +94,16 @@ pub struct ItemRef {
     pub number: u64,
 }
 
+impl ItemRef {
+    /// Whether `other` is this item, spelled in any case, as GitHub
+    /// matches owners and names.
+    pub fn same(&self, other: &ItemRef) -> bool {
+        self.number == other.number
+            && self.repo.owner.eq_ignore_ascii_case(&other.repo.owner)
+            && self.repo.name.eq_ignore_ascii_case(&other.repo.name)
+    }
+}
+
 impl fmt::Display for ItemRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}#{}", self.repo, self.number)
@@ -309,8 +319,8 @@ pub trait Forge: Send + Sync {
     /// A job's log as plain text, its tail kept when it's long.
     fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String, ForgeError>;
     /// The PR's changes as a unified diff, as GitHub has them when it
-    /// answers. It names no commit: a head read before it and another after
-    /// it that agree are what pin it to one.
+    /// answers. It names no commit: a head read before it pairs it with
+    /// one, and only a head read after it that agrees confirms the pair.
     fn diff(&self, pr: &ItemRef) -> Result<String, ForgeError>;
     /// The PR's head commit and branches, one quick call.
     fn head(&self, pr: &ItemRef) -> Result<PrHead, ForgeError>;

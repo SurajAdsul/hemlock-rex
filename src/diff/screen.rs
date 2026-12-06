@@ -72,7 +72,6 @@ pub struct DiffScreen {
     reload_again: bool,
     /// The body's size at the last draw.
     size: Cell<(u16, u16)>,
-    posts: super::post::Posts,
     /// Pushed over another screen, so q and esc go back to it.
     back: bool,
     /// The file to show first, once the diff loads.
@@ -174,7 +173,6 @@ impl DiffScreen {
             held: None,
             reload_again: false,
             size: Cell::new((80, 24)),
-            posts: Default::default(),
             back: false,
             start_file: None,
             watcher: Default::default(),
@@ -1223,7 +1221,7 @@ impl DiffScreen {
                     }
                     KeyCode::Char('p') => {
                         if let Some(id) = id {
-                            return self.posts.start(self.loaded.as_deref(), &self.review, id);
+                            return super::post::start(self.loaded.as_deref(), &self.review, id);
                         }
                     }
                     KeyCode::Char('y') => {
@@ -1329,7 +1327,7 @@ impl DiffScreen {
         let mut effects = self.save();
         effects.push(Effect::Say(said));
         if post {
-            effects.extend(self.posts.start(self.loaded.as_deref(), &self.review, id));
+            effects.extend(super::post::start(self.loaded.as_deref(), &self.review, id));
         }
         effects
     }
@@ -1902,32 +1900,10 @@ impl Screen for DiffScreen {
                 }
             }
             DiffDone::Changed { .. } => Vec::new(),
-            DiffDone::Posted { ticket, result } => {
-                let Some((key, id)) = self.posts.take(*ticket) else {
-                    return Vec::new();
-                };
-                if key == self.review.key {
-                    let Some(said) = super::post::Posts::finish(&mut self.review, id, result)
-                    else {
-                        return Vec::new();
-                    };
-                    let mut effects = self.save();
-                    effects.push(said);
-                    return effects;
-                }
-                // Posted from the review of the PR's last head: record the
-                // link in that review's file.
-                let Ok(mut review) = Review::load(&self.state, &key) else {
-                    return Vec::new();
-                };
-                let Some(said) = super::post::Posts::finish(&mut review, id, result) else {
-                    return Vec::new();
-                };
-                match review.save(&self.state) {
-                    Ok(()) => vec![said],
-                    Err(err) => vec![said, Effect::Warn(format!("{err:#}"))],
-                }
-            }
+            // The viewer has recorded the answer in the review's file; a
+            // save takes it in.
+            DiffDone::Posted { key, .. } if *key == self.review.key => self.save(),
+            DiffDone::Posted { .. } => Vec::new(),
             DiffDone::Unwatched { reason } => {
                 vec![Effect::Say(format!(
                     "Not watching for changes ({reason}); r reloads"
@@ -2469,12 +2445,30 @@ mod tests {
         }))
     }
 
-    /// The ticket of the post among `effects`.
-    fn ticket_of(effects: &[Effect]) -> Option<u64> {
+    /// The review key and comment id of the post among `effects`.
+    fn post_of(effects: &[Effect]) -> Option<(String, u64)> {
         effects.iter().find_map(|e| match e {
-            Effect::Fetch(Job::Diff(DiffJob::Post { ticket, .. })) => Some(*ticket),
+            Effect::Fetch(Job::Diff(DiffJob::Post { key, id, .. })) => Some((key.clone(), *id)),
             _ => None,
         })
+    }
+
+    /// The answer to the post `(key, id)` as the viewer hands it on:
+    /// recorded in the review's file under `dir`, then given to each of
+    /// `screens`.
+    fn answer_post(
+        dir: &std::path::Path,
+        (key, id): (String, u64),
+        url: &str,
+        screens: &mut [&mut DiffScreen],
+    ) -> Vec<Effect> {
+        let result = Ok(url.to_owned());
+        let mut effects = super::super::post::record(&dir.join("state"), &key, id, &result);
+        let posted = Done::Diff(DiffDone::Posted { key, id, result });
+        for screen in screens {
+            effects.extend(screen.done(&posted));
+        }
+        effects
     }
 
     fn row_of(lines: &[String], text: &str) -> Option<usize> {
@@ -2635,16 +2629,13 @@ mod tests {
         key(&mut screen, 'c');
         key(&mut screen, 'x');
         let effects = screen.key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
-        let ticket = ticket_of(&effects).expect("a post");
+        let posted = post_of(&effects).expect("a post");
         let newer =
             super::super::pr::tests::staged(&pr_item(), &pr_forge("bbbbbbb222"), dir.path());
         deliver(&mut screen, &Arc::new(newer[1].clone()));
         assert_eq!(screen.review.key, "pr o/r#7 bbbbbbb222");
         let url = "https://github.com/o/r/pull/7#discussion_r1".to_owned();
-        let effects = screen.done(&Done::Diff(DiffDone::Posted {
-            ticket,
-            result: Ok(url.clone()),
-        }));
+        let effects = answer_post(dir.path(), posted, &url, &mut [&mut screen]);
         assert!(
             said(&effects)[0].starts_with("Posted the comment"),
             "{effects:?}"
@@ -2864,29 +2855,44 @@ mod tests {
     }
 
     #[test]
-    fn a_post_is_recorded_once_with_two_pr_diffs_open() {
-        use super::super::answer;
+    fn a_posts_answer_shows_in_every_open_diff_of_its_review_and_no_other() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut under, stages) = pr_screen(dir.path(), "7777777");
-        deliver(&mut under, &stages[1]);
-        let (mut over, asked) = opened(dir.path(), pr_eight());
+        let (mut first, stages) = pr_screen(dir.path(), "7777777");
+        deliver(&mut first, &stages[1]);
+        let (mut second, _) = pr_screen(dir.path(), "7777777");
+        deliver(&mut second, &stages[1]);
+        let (mut other, asked) = opened(dir.path(), pr_eight());
         let eight = super::super::pr::tests::staged(&pr_eight(), &pr_forge("8888888"), dir.path());
-        over.done(&answer(&asked, Ok(eight[1].clone())));
-        key(&mut over, 'c');
-        key(&mut over, 'x');
-        let effects = over.key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
-        let ticket = ticket_of(&effects).expect("a post");
-        let posted = Done::Diff(DiffDone::Posted {
-            ticket,
-            result: Ok("https://github.com/o/r/pull/8#discussion_r1".into()),
-        });
-        // The viewer hands the answer to every screen, bottom first.
-        let mut effects = under.done(&posted);
-        effects.extend(over.done(&posted));
-        let posts: Vec<String> = said(&effects)
-            .into_iter()
-            .filter(|s| s.starts_with("Posted the comment"))
-            .collect();
-        assert_eq!(posts.len(), 1, "{posts:?}");
+        other.done(&super::super::answer(&asked, Ok(eight[1].clone())));
+        key(&mut first, 'c');
+        key(&mut first, 'x');
+        let effects = first.key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        let posted = post_of(&effects).expect("a post");
+        // The second screen opened before the comment was saved.
+        assert_eq!(second.review.comments.len(), 0);
+        let url = "https://github.com/o/r/pull/7#discussion_r1";
+        let effects = answer_post(
+            dir.path(),
+            posted,
+            url,
+            &mut [&mut other, &mut first, &mut second],
+        );
+        assert_eq!(said(&effects).len(), 1, "said once: {effects:?}");
+        for screen in [&mut first, &mut second] {
+            key(screen, 'm');
+            let effects = screen.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+            assert!(
+                matches!(effects.as_slice(), [Effect::Say(s)] if s.starts_with("Already posted")),
+                "{effects:?}"
+            );
+            assert!(
+                shown(screen, 100, 30)
+                    .iter()
+                    .any(|l| l.contains("✓ posted")),
+                "{:?}",
+                shown(screen, 100, 30)
+            );
+        }
+        assert!(other.review.comments.is_empty());
     }
 }

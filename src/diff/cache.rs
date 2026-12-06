@@ -1,7 +1,8 @@
 //! Disk caches for PR diffs, under `<cache>/diff/`: each PR's patch at the
 //! head it was fetched at, painted before GitHub is asked whether the head
-//! moved, and blob texts by id, which never change, so a hit is never
-//! checked again. A missing, unreadable, truncated or old-version file is
+//! moved, and marked confirmed once a head read after the diff agreed;
+//! and blob texts by id, which never change, so a hit is never checked
+//! again. A missing, unreadable, truncated or old-version file is
 //! a miss. Each cache is bounded in bytes of disk; a hit marks its file
 //! used, and pruning removes the least recently used files. Both hold
 //! private repos' code, so only this user can read them.
@@ -28,7 +29,27 @@ pub struct Cache {
     dir: PathBuf,
 }
 
-/// A patch file: the PR it's of, its head, and GitHub's patch text.
+/// Whether a kept patch's head was read again after its diff, and agreed.
+/// Only then is the pair known to match: the head is read before the diff,
+/// so a commit landing in between pairs a newer diff with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Pairing {
+    Confirmed,
+    #[default]
+    Unconfirmed,
+}
+
+/// A PR's patch as kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptPatch {
+    pub patch: PrPatch,
+    pub pairing: Pairing,
+}
+
+/// A patch file: the PR it's of, its head, GitHub's patch text, and
+/// whether the two are known to match. A file from before `pairing` was
+/// kept reads as unconfirmed.
 #[derive(Serialize, Deserialize)]
 struct PatchFile {
     version: u32,
@@ -38,6 +59,8 @@ struct PatchFile {
     branch: String,
     base: String,
     diff: String,
+    #[serde(default)]
+    pairing: Pairing,
 }
 
 impl Cache {
@@ -48,36 +71,41 @@ impl Cache {
         }
     }
 
-    /// `pr/<owner>--<name>--<number>.json`: one patch per PR, the last
-    /// fetched, since an older head's diff is rarely opened again. GitHub
-    /// owners can't contain `--`, so the name is unambiguous.
+    /// `pr/<owner>--<name>--<number>.json`, in lower case, as GitHub
+    /// matches names in any case: one patch per PR, the last fetched, since
+    /// an older head's diff is rarely opened again. GitHub owners can't
+    /// contain `--`, so the name is unambiguous.
     fn patch_file(&self, item: &ItemRef) -> PathBuf {
+        let repo = item.repo.lowercase();
         self.dir.join("pr").join(format!(
             "{}--{}--{}.json",
-            item.repo.owner(),
-            item.repo.name(),
+            repo.owner(),
+            repo.name(),
             item.number
         ))
     }
 
     /// `item`'s patch as last kept, whatever head it ends at.
-    pub fn patch(&self, item: &ItemRef) -> Option<PrPatch> {
+    pub fn patch(&self, item: &ItemRef) -> Option<KeptPatch> {
         let path = self.patch_file(item);
         let bytes = std::fs::read(&path).ok()?;
         let file: PatchFile = serde_json::from_slice(&bytes).ok()?;
         let ours = file.version == VERSION
-            && file.repo == item.repo.to_string()
+            && file.repo.eq_ignore_ascii_case(&item.repo.to_string())
             && file.number == item.number;
         if ours {
             touch(&path);
         }
-        ours.then_some(PrPatch {
-            diff: file.diff,
-            head: PrHead {
-                oid: file.head,
-                branch: file.branch,
-                base: file.base,
+        ours.then_some(KeptPatch {
+            patch: PrPatch {
+                diff: file.diff,
+                head: PrHead {
+                    oid: file.head,
+                    branch: file.branch,
+                    base: file.base,
+                },
             },
+            pairing: file.pairing,
         })
     }
 
@@ -88,7 +116,7 @@ impl Cache {
 
     /// Keeps `patch` as `item`'s, unless it alone would take more than a
     /// quarter of the cache.
-    pub fn store_patch(&self, item: &ItemRef, patch: &PrPatch) -> Result<()> {
+    pub fn store_patch(&self, item: &ItemRef, patch: &PrPatch, pairing: Pairing) -> Result<()> {
         let file = PatchFile {
             version: VERSION,
             repo: item.repo.to_string(),
@@ -97,6 +125,7 @@ impl Cache {
             branch: patch.head.branch.clone(),
             base: patch.head.base.clone(),
             diff: patch.diff.clone(),
+            pairing,
         };
         let bytes = serde_json::to_vec(&file)?;
         if on_disk(bytes.len()) > PATCH_BYTES / 4 {
@@ -109,10 +138,11 @@ impl Cache {
         Ok(())
     }
 
-    /// `blobs/<owner>--<name>/`: a fork's blobs are kept apart from its
-    /// parent's, so an id abbreviated in one repo can't match a blob of
-    /// another.
+    /// `blobs/<owner>--<name>/`, in lower case: a fork's blobs are kept
+    /// apart from its parent's, so an id abbreviated in one repo can't
+    /// match a blob of another.
     fn blob_dir(&self, repo: &RepoId) -> PathBuf {
+        let repo = repo.lowercase();
         self.dir
             .join("blobs")
             .join(format!("{}--{}", repo.owner(), repo.name()))
@@ -255,8 +285,13 @@ fn on_disk(len: usize) -> u64 {
 /// Adds `bytes` to the estimate of what the cache under `dir` holds. Only
 /// when it passes `max`, or there's no estimate yet, is the folder listed
 /// and pruned, down to three quarters of `max`, so the next prune is many
-/// writes away; the estimate is then what's left.
+/// writes away; the estimate is then what's left. Diff loads and patch
+/// prefetches write at once, so one update runs at a time in a process.
 fn grew(dir: &Path, max: u64, bytes: u64) {
+    static UPDATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = UPDATING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let usage = dir.join(USAGE);
     let estimate = std::fs::read_to_string(&usage)
         .ok()
@@ -327,6 +362,13 @@ mod tests {
         }
     }
 
+    fn confirmed(head: &str) -> KeptPatch {
+        KeptPatch {
+            patch: pr_patch(head),
+            pairing: Pairing::Confirmed,
+        }
+    }
+
     fn blob(oid: &str, text: Option<&str>) -> Blob {
         Blob {
             oid: oid.into(),
@@ -340,12 +382,18 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let cache = Cache::new(home.path());
         assert_eq!(cache.patch(&item(7)), None);
-        cache.store_patch(&item(7), &pr_patch("aaa")).unwrap();
-        cache.store_patch(&item(8), &pr_patch("bbb")).unwrap();
-        assert_eq!(cache.patch(&item(7)), Some(pr_patch("aaa")));
-        cache.store_patch(&item(7), &pr_patch("ccc")).unwrap();
-        assert_eq!(cache.patch(&item(7)), Some(pr_patch("ccc")));
-        assert_eq!(cache.patch(&item(8)), Some(pr_patch("bbb")));
+        cache
+            .store_patch(&item(7), &pr_patch("aaa"), Pairing::Confirmed)
+            .unwrap();
+        cache
+            .store_patch(&item(8), &pr_patch("bbb"), Pairing::Confirmed)
+            .unwrap();
+        assert_eq!(cache.patch(&item(7)), Some(confirmed("aaa")));
+        cache
+            .store_patch(&item(7), &pr_patch("ccc"), Pairing::Confirmed)
+            .unwrap();
+        assert_eq!(cache.patch(&item(7)), Some(confirmed("ccc")));
+        assert_eq!(cache.patch(&item(8)), Some(confirmed("bbb")));
         let other = ItemRef {
             repo: "o/elsewhere".parse().unwrap(),
             number: 7,
@@ -356,10 +404,69 @@ mod tests {
     }
 
     #[test]
+    fn a_patch_is_kept_unconfirmed_until_confirmed_and_older_files_read_so() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = Cache::new(home.path());
+        cache
+            .store_patch(&item(7), &pr_patch("aaa"), Pairing::Unconfirmed)
+            .unwrap();
+        assert_eq!(
+            cache.patch(&item(7)).map(|k| k.pairing),
+            Some(Pairing::Unconfirmed)
+        );
+        cache
+            .store_patch(&item(7), &pr_patch("aaa"), Pairing::Confirmed)
+            .unwrap();
+        assert_eq!(cache.patch(&item(7)), Some(confirmed("aaa")));
+        let file = cache.patch_file(&item(7));
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace(",\"pairing\":\"confirmed\"", "")).unwrap();
+        assert_eq!(
+            cache.patch(&item(7)).map(|k| k.pairing),
+            Some(Pairing::Unconfirmed),
+            "a file from before pairings were kept"
+        );
+    }
+
+    #[test]
+    fn a_pr_and_its_blobs_are_one_whatever_the_case_of_its_name() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = Cache::new(home.path());
+        let shouted = ItemRef {
+            repo: "O/R".parse().unwrap(),
+            number: 7,
+        };
+        cache
+            .store_patch(&shouted, &pr_patch("aaa"), Pairing::Confirmed)
+            .unwrap();
+        assert_eq!(cache.patch(&item(7)), Some(confirmed("aaa")));
+        cache
+            .store_blobs(&shouted.repo, &[&blob("abcd1234", Some("x\n"))])
+            .unwrap();
+        assert!(cache.blobs(&item(7).repo).get("abcd").is_some());
+    }
+
+    #[test]
+    fn the_estimate_counts_every_write_from_threads_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        // An estimate to add to, far under the bound.
+        grew(dir.path(), u64::MAX, 0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| (0..25).for_each(|_| grew(dir.path(), u64::MAX, BLOCK)));
+            }
+        });
+        let usage = std::fs::read_to_string(dir.path().join(USAGE)).unwrap();
+        assert_eq!(usage, (200 * BLOCK).to_string());
+    }
+
+    #[test]
     fn a_corrupt_or_old_patch_file_is_a_miss() {
         let home = tempfile::tempdir().unwrap();
         let cache = Cache::new(home.path());
-        cache.store_patch(&item(7), &pr_patch("aaa")).unwrap();
+        cache
+            .store_patch(&item(7), &pr_patch("aaa"), Pairing::Confirmed)
+            .unwrap();
         let file = cache.patch_file(&item(7));
         let text = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, &text[..text.len() / 2]).unwrap();
@@ -493,11 +600,15 @@ mod tests {
     fn a_patch_too_big_for_the_cache_isnt_kept_and_evicts_nothing() {
         let home = tempfile::tempdir().unwrap();
         let cache = Cache::new(home.path());
-        cache.store_patch(&item(7), &pr_patch("aaa")).unwrap();
+        cache
+            .store_patch(&item(7), &pr_patch("aaa"), Pairing::Confirmed)
+            .unwrap();
         let mut huge = pr_patch("bbb");
         huge.diff = "x".repeat(PATCH_BYTES as usize / 4 + 1);
-        cache.store_patch(&item(8), &huge).unwrap();
+        cache
+            .store_patch(&item(8), &huge, Pairing::Confirmed)
+            .unwrap();
         assert_eq!(cache.patch(&item(8)), None);
-        assert_eq!(cache.patch(&item(7)), Some(pr_patch("aaa")));
+        assert_eq!(cache.patch(&item(7)), Some(confirmed("aaa")));
     }
 }

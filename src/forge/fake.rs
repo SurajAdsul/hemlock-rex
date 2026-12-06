@@ -35,6 +35,10 @@ pub struct Fake {
     pub crash: bool,
     /// `diff` panics.
     pub diff_crash: bool,
+    /// A `diff` call waits while a test holds this; it's counted first.
+    pub diff_gate: Mutex<()>,
+    /// `head` panics.
+    pub head_crash: bool,
     /// How many ids each `blobs` call asked for.
     pub blob_asks: Mutex<Vec<usize>>,
 }
@@ -89,6 +93,7 @@ impl Forge for Fake {
 
     fn diff(&self, _: &ItemRef) -> Result<String, ForgeError> {
         self.calls.lock().unwrap().push("diff");
+        drop(self.diff_gate.lock());
         assert!(!self.diff_crash, "the fake forge crashed");
         self.patch
             .as_ref()
@@ -98,6 +103,7 @@ impl Forge for Fake {
     fn head(&self, _: &ItemRef) -> Result<PrHead, ForgeError> {
         self.calls.lock().unwrap().push("head");
         drop(self.gate.lock());
+        assert!(!self.head_crash, "the fake forge crashed");
         if let Some(head) = self.heads.lock().unwrap().pop_front() {
             return Ok(head);
         }

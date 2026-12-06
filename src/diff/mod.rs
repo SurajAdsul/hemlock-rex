@@ -21,6 +21,7 @@ use crate::config::{Config, DiffLayout};
 use crate::features::{ActionSpec, Feature, MenuEntry};
 use crate::forge::github::GitHub;
 use crate::forge::{Anchor, Forge, ItemRef};
+use crate::panics;
 use crate::paths::Dirs;
 use crate::view::app::{self, Effect, Env};
 use anyhow::{Context, Result, bail};
@@ -164,10 +165,12 @@ pub enum Job {
         cwd: PathBuf,
         owner: watch::WatcherRef,
     },
-    /// Post a comment to the PR; `ticket`, unique in the process, comes
-    /// back with the answer.
+    /// Post comment `id` of the review `key` to the PR. The viewer posts
+    /// each at most once at a time, and records the answer by `key`,
+    /// whichever screens are open.
     Post {
-        ticket: u64,
+        key: String,
+        id: u64,
         item: ItemRef,
         anchor: Anchor,
         body: String,
@@ -189,9 +192,11 @@ pub enum Done {
     Unwatched {
         reason: String,
     },
-    /// The posted comment's URL.
+    /// The posted comment's URL, which the viewer has recorded in the
+    /// review `key`'s file by the time a screen sees it.
     Posted {
-        ticket: u64,
+        key: String,
+        id: u64,
         result: Result<String, String>,
     },
 }
@@ -230,7 +235,9 @@ pub fn start(
                     let load = to.clone();
                     send(Done::Loaded { load, result });
                 };
-                match &spec.source {
+                // A panic is the load's error, so the diff never stays
+                // loading.
+                let crashed = panics::catch(|| match &spec.source {
                     Source::Pr(item) => {
                         let cache = cache::Cache::new(&cache);
                         let wanted = || to.wanted();
@@ -239,20 +246,23 @@ pub fn start(
                     _ => {
                         answer(load(&spec, &cwd).map_err(|err| format!("{err:#}")));
                     }
+                });
+                if let Err(crash) = crashed {
+                    answer(Err(crash));
                 }
             });
         }
         Job::Post {
-            ticket,
+            key,
+            id,
             item,
             anchor,
             body,
         } => {
             std::thread::spawn(move || {
-                let result = forge
-                    .post_comment(&item, &anchor, &body)
-                    .map_err(|err| err.to_string());
-                send(Done::Posted { ticket, result });
+                let result = panics::catch(|| forge.post_comment(&item, &anchor, &body))
+                    .and_then(|posted| posted.map_err(|err| err.to_string()));
+                send(Done::Posted { key, id, result });
             });
         }
         Job::Watch { cwd, owner } => {

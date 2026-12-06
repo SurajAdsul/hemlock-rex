@@ -376,11 +376,15 @@ struct App {
     env: Env,
     /// Pages' parts as last fetched, this run's and earlier runs'.
     pages: cache::Pages,
-    /// Page parts being fetched, and the epoch each fetch started in.
-    /// Asking for one again in the same epoch joins the fetch.
+    /// Page parts being fetched, by the item's one key (`cache::key`),
+    /// and the epoch each fetch started in. Asking for one again in the
+    /// same epoch joins the fetch, however the item's name is spelled.
     fetching: HashMap<(ItemRef, Part), Epoch>,
     ahead: ReadAhead,
     patches: PatchPrefetch,
+    /// Diff comments on their way to the forge, by review key and comment
+    /// id, so one isn't posted twice at once from any screen.
+    posting: HashSet<(String, u64)>,
 }
 
 /// Read-ahead runs one item at a time, so resting on row after row costs
@@ -416,9 +420,6 @@ const PREFETCH_GIVE_UP: Duration = Duration::from_secs(30);
 /// page's fetch takes a second or two, so one this slow isn't coming soon.
 /// The hung thread is left to finish or not; what it brings is still kept.
 const READ_AHEAD_GIVE_UP: Duration = Duration::from_secs(15);
-
-/// Fetch threads' name, so their panics are theirs to report.
-const JOB_THREAD: &str = "hl-job";
 
 /// A copy in memory younger than this isn't read ahead again. Opening a
 /// page refreshes it anyway, so this only bounds how old the instant paint
@@ -462,7 +463,7 @@ pub fn run(screen: Box<dyn Screen>, effects: Vec<Effect>, env: Env) -> Result<()
         app.say(format!("no control socket: {err:#}"));
     }
     let mut terminal = ratatui::try_init()?;
-    leave_job_panics_to_their_job();
+    crate::panics::install();
     // The kitty keyboard protocol, where the terminal has it, tells
     // ctrl+enter (ask) and shift+enter from enter.
     let enhanced = ratatui::crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false)
@@ -511,6 +512,7 @@ impl App {
             fetching: HashMap::new(),
             ahead: ReadAhead::default(),
             patches: PatchPrefetch::default(),
+            posting: HashSet::new(),
         }
     }
 
@@ -541,6 +543,7 @@ impl App {
             if !self.run_effects(woken)? {
                 return Ok(());
             }
+            self.give_up_hung(Instant::now());
             let polled = (0..self.stack.len())
                 .flat_map(|depth| self.call(depth, |screen| screen.poll()))
                 .collect();
@@ -599,8 +602,9 @@ impl App {
             Msg::Input(Event::Paste(text)) => self.call_top(|top| top.paste(&text)),
             Msg::Input(_) => Vec::new(),
             Msg::Done(done) => {
-                self.landed(&done);
-                self.deliver(&done)
+                let mut effects = self.landed(&done);
+                effects.extend(self.deliver(&done));
+                effects
             }
             Msg::Page { epoch, done } => {
                 if self.page_landed(epoch, &done) {
@@ -692,6 +696,12 @@ impl App {
     fn start(&mut self, job: Job) -> Vec<Effect> {
         match job {
             Job::Diff(job) => {
+                if let crate::diff::Job::Post { key, id, .. } = &job
+                    && !self.posting.insert((key.clone(), *id))
+                {
+                    // On its way already; the screen said so.
+                    return Vec::new();
+                }
                 let tx = self.tx.clone();
                 let cache = self.env.dirs.cache.clone();
                 crate::diff::start(job, self.env.forge.clone(), cache, move |done| {
@@ -756,7 +766,7 @@ impl App {
     /// runs, which this one joins.
     fn fetch_page(&mut self, job: Job, item: ItemRef, part: Part) {
         let epoch = self.pages.epoch(&item);
-        if self.fetching.insert((item, part), epoch) != Some(epoch) {
+        if self.fetching.insert((cache::key(&item), part), epoch) != Some(epoch) {
             self.spawn(job, Some(epoch));
         }
     }
@@ -771,10 +781,8 @@ impl App {
         let disk = self.pages.disk();
         let tx = self.tx.clone();
         let run = move || {
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                work(forge.as_ref(), job.clone())
-            }))
-            .unwrap_or_else(|panic| job.failed(ForgeError::Failed(crashed(panic.as_ref()))));
+            let done = crate::panics::catch(|| work(forge.as_ref(), job.clone()))
+                .unwrap_or_else(|crash| job.failed(ForgeError::Failed(crash)));
             if let Done::Listing {
                 result: Ok(listing),
                 ..
@@ -796,10 +804,7 @@ impl App {
             };
             let _ = tx.send(msg);
         };
-        std::thread::Builder::new()
-            .name(JOB_THREAD.to_owned())
-            .spawn(run)
-            .expect("starting a job's thread");
+        std::thread::spawn(run);
     }
 
     fn deliver(&mut self, done: &Done) -> Vec<Effect> {
@@ -809,18 +814,27 @@ impl App {
     }
 
     /// Keeps the app's own books on a finished job, before any screen sees
-    /// it.
-    fn landed(&mut self, done: &Done) {
-        if let Done::Acted {
-            item,
-            result: Ok(()),
-            ..
-        } = done
-        {
-            // The item changed: no copy of it is current, and what a fetch
-            // already running brings is stale.
-            self.pages.forget(item);
-            self.read_ahead_next();
+    /// it. A diff comment's post is recorded here, in its review's file,
+    /// so the answer is kept whether or not the screen that posted it, or
+    /// any screen of that review, is open.
+    fn landed(&mut self, done: &Done) -> Vec<Effect> {
+        match done {
+            Done::Acted {
+                item,
+                result: Ok(()),
+                ..
+            } => {
+                // The item changed: no copy of it is current, and what a
+                // fetch already running brings is stale.
+                self.pages.forget(item);
+                self.read_ahead_next();
+                Vec::new()
+            }
+            Done::Diff(crate::diff::Done::Posted { key, id, result }) => {
+                self.posting.remove(&(key.clone(), *id));
+                crate::diff::post::record(&self.env.dirs.state, key, *id, result)
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -831,7 +845,7 @@ impl App {
         let Some((item, part, data)) = done.page() else {
             return true;
         };
-        let key = (item.clone(), part);
+        let key = (cache::key(item), part);
         if self.fetching.get(&key) == Some(&epoch) {
             self.fetching.remove(&key);
         }
@@ -896,15 +910,36 @@ impl App {
         let cache_dir = self.env.dirs.cache.clone();
         let tx = self.tx.clone();
         let run = move || {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = crate::panics::catch(|| {
                 crate::diff::pr::prefetch_pr_patch(&item, head, forge.as_ref(), &cache_dir)
-            }));
+            });
             let _ = tx.send(Msg::Prefetched(started));
         };
-        std::thread::Builder::new()
-            .name(JOB_THREAD.to_owned())
-            .spawn(run)
-            .expect("starting a job's thread");
+        std::thread::spawn(run);
+    }
+
+    /// Starts the read-ahead or patch prefetch waiting on one that has run
+    /// past its give-up time by `now`. gh has no timeout, so a hung one
+    /// never lands to start the next; the loop calls this every tick.
+    fn give_up_hung(&mut self, now: Instant) {
+        let past = |since: Instant, give_up| now.saturating_duration_since(since) >= give_up;
+        let ahead_hung = self
+            .ahead
+            .running
+            .as_ref()
+            .is_some_and(|(_, since)| past(*since, READ_AHEAD_GIVE_UP));
+        if ahead_hung && let Some((item, kind)) = self.ahead.next.take() {
+            self.ahead.running = None;
+            self.read_ahead(item, kind);
+        }
+        let prefetch_hung = self
+            .patches
+            .running
+            .is_some_and(|since| past(since, PREFETCH_GIVE_UP));
+        if prefetch_hung && self.patches.next.is_some() {
+            self.patches.running = None;
+            self.prefetch_next();
+        }
     }
 
     /// Fetches `item`'s page parts into the cache, unless the copy in
@@ -943,10 +978,11 @@ impl App {
     fn read_ahead_next(&mut self) {
         if let Some((item, _)) = &self.ahead.running {
             let epoch = self.pages.epoch(item);
+            let item = cache::key(item);
             let fetching = self
                 .fetching
                 .iter()
-                .any(|((have, _), at)| have == item && *at == epoch);
+                .any(|((have, _), at)| *have == item && *at == epoch);
             if fetching {
                 return;
             }
@@ -980,28 +1016,6 @@ impl App {
         let message = self.message.as_ref().map(|m| (m.text.as_str(), m.warn));
         draw_screen(frame, top.as_ref(), message, now);
     }
-}
-
-/// ratatui's panic hook gives the terminal back for a panic on any thread.
-/// A job thread's panic is reported as that job's error instead (see
-/// `App::spawn`), and the viewer goes on, so the hook skips those.
-fn leave_job_panics_to_their_job() {
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if std::thread::current().name() != Some(JOB_THREAD) {
-            hook(info);
-        }
-    }));
-}
-
-/// A job's panic, as its error.
-fn crashed(panic: &(dyn std::any::Any + Send)) -> String {
-    let what = panic
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("no message");
-    format!("HemLock hit a bug ({what}); please report it")
 }
 
 /// `top` above its status line (a message, `(text, warn)`, when there is
@@ -1609,6 +1623,83 @@ mod tests {
         );
     }
 
+    #[test]
+    fn opening_a_page_joins_its_read_ahead_whatever_the_case_of_its_name() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake {
+            detail: Some(detail()),
+            ..Fake::default()
+        });
+        let (mut app, rx) = app(home.path(), &fake);
+        let gh = fake.gate.lock().unwrap();
+        let shouted = ItemRef {
+            repo: "CLI/cli".parse().unwrap(),
+            number: 7,
+        };
+        app.run_effects(vec![Effect::Fetch(Job::ReadAhead {
+            item: shouted,
+            kind: Kind::Prs,
+        })])
+        .unwrap();
+        assert!(asked_reaches(&fake, 3));
+        open(&mut app, 7);
+        assert!(!asked_reaches_soon(&fake, 4), "cli/cli#7 joins CLI/cli#7");
+        drop(gh);
+        pump(&mut app, &rx, 3);
+        assert!(nothing_more(&mut app, &rx));
+        let page = shown(&app);
+        assert!(page.contains("Mention existing branch"), "{page}");
+    }
+
+    #[test]
+    fn a_rest_waiting_on_a_hung_read_ahead_starts_once_its_time_is_up() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake {
+            detail: Some(detail()),
+            ..Fake::default()
+        });
+        let (mut app, rx) = app(home.path(), &fake);
+        let gh = fake.gate.lock().unwrap();
+        for number in [1, 2] {
+            app.run_effects(vec![Effect::Fetch(Job::ReadAhead {
+                item: item(number),
+                kind: Kind::Prs,
+            })])
+            .unwrap();
+        }
+        assert!(asked_reaches(&fake, 3));
+        app.give_up_hung(Instant::now() + READ_AHEAD_GIVE_UP / 2);
+        assert!(!asked_reaches_soon(&fake, 4), "2 waits for 1");
+        // No other rest, no page landing: the time running out starts 2.
+        app.give_up_hung(Instant::now() + READ_AHEAD_GIVE_UP);
+        assert!(asked_reaches(&fake, 6));
+        assert!(asked(&fake).contains(&"detail #2".to_owned()));
+        drop(gh);
+        pump(&mut app, &rx, 6);
+    }
+
+    #[test]
+    fn a_patch_prefetch_waiting_on_a_hung_one_starts_once_its_time_is_up() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(github());
+        let (mut app, rx) = app(home.path(), &fake);
+        let gh = fake.gate.lock().unwrap();
+        land(&mut app, 1, detail());
+        land(&mut app, 2, detail());
+        // 1's diff, then its head check, which gh holds.
+        assert!(calls_reach(&fake, 2, Duration::from_secs(5)));
+        app.give_up_hung(Instant::now() + PREFETCH_GIVE_UP / 2);
+        assert!(
+            !calls_reach(&fake, 3, Duration::from_millis(100)),
+            "2 waits"
+        );
+        app.give_up_hung(Instant::now() + PREFETCH_GIVE_UP);
+        assert!(calls_reach(&fake, 3, Duration::from_secs(5)), "2's diff");
+        drop(gh);
+        settle(&mut app, &rx);
+        assert_eq!(kept(home.path(), 2), Some(head_of(&detail()).oid));
+    }
+
     fn asked_reaches_soon(fake: &Fake, count: usize) -> bool {
         std::thread::sleep(Duration::from_millis(100));
         fake.asked.lock().unwrap().len() >= count
@@ -1726,7 +1817,7 @@ mod tests {
     fn kept(home: &Path, number: u64) -> Option<String> {
         crate::diff::cache::Cache::new(&home.join("cache"))
             .patch(&item(number))
-            .map(|patch| patch.head.oid)
+            .map(|kept| kept.patch.head.oid)
     }
 
     /// `detail` landing as a page fetch of `number` brings it.
@@ -1804,6 +1895,38 @@ mod tests {
         let diff = code_tab_while_gh_waits(&mut app, &rx, &fake);
         assert!(diff.contains("a freshly added line"), "{diff}");
         assert!(!diff.contains("loading"), "its files are kept too: {diff}");
+    }
+
+    #[test]
+    fn a_code_tab_opened_while_the_patch_is_prefetched_paints_from_the_prefetch() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(github());
+        let (mut app, rx) = app(home.path(), &fake);
+        let gh = fake.diff_gate.lock().unwrap();
+        open(&mut app, 7);
+        pump(&mut app, &rx, 3);
+        assert!(
+            calls_reach(&fake, 1, Duration::from_secs(5)),
+            "the prefetch's diff"
+        );
+        press(&mut app, '5');
+        key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        assert!(
+            !calls_reach(&fake, 2, Duration::from_millis(200)),
+            "the diff waits on the prefetch: {:?}",
+            calls(&fake)
+        );
+        drop(gh);
+        settle(&mut app, &rx);
+        let diff = shown(&app);
+        assert!(diff.contains("a freshly added line"), "{diff}");
+        let mut calls = calls(&fake);
+        calls.sort_unstable();
+        assert_eq!(
+            calls,
+            ["blobs", "diff", "head", "head"],
+            "one diff, one blob call"
+        );
     }
 
     #[test]
@@ -1925,5 +2048,90 @@ mod tests {
             settle(&mut app, &rx);
             assert_eq!(calls(&fake), ["diff", "diff"], "8's ran");
         }
+    }
+
+    /// PR 7's diff pushed over what's shown, its load asked for.
+    fn push_diff(app: &mut App, home: &Path) {
+        let spec = crate::diff::source::Spec {
+            source: crate::diff::source::Source::Pr(item(7)),
+            paths: Vec::new(),
+        };
+        let (screen, effects) = crate::diff::screen::DiffScreen::new(
+            spec,
+            home.to_owned(),
+            home.join("state"),
+            crate::diff::layout::Mode::Inline,
+            crate::diff::theme::Theme::default(),
+        );
+        let mut all = vec![Effect::Push(Box::new(screen.pushed(None)))];
+        all.extend(effects);
+        assert!(app.run_effects(all).unwrap());
+    }
+
+    fn ctrl(app: &mut App, c: char) {
+        let key = KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Char(c),
+            ratatui::crossterm::event::KeyModifiers::CONTROL,
+        );
+        let effects = app.handle(Msg::Input(Event::Key(key)));
+        assert!(app.run_effects(effects).unwrap());
+    }
+
+    #[test]
+    fn a_post_answered_after_its_diff_reopened_is_recorded_once_and_shown() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Arc::new(github());
+        let (mut app, rx) = app(home.path(), &fake);
+        push_diff(&mut app, home.path());
+        // The patch, then its contents.
+        pump(&mut app, &rx, 2);
+        for c in "jjcwhy?".chars() {
+            press(&mut app, c);
+        }
+        ctrl(&mut app, 'g');
+        // q, and the same diff again, before GitHub's answer is handed in.
+        press(&mut app, 'q');
+        push_diff(&mut app, home.path());
+        // Its load, however many stages, held apart from the answer.
+        let mut answer = None;
+        while let Ok(msg) = rx.recv_timeout(Duration::from_millis(300)) {
+            if matches!(&msg, Msg::Done(done) if matches!(**done, Done::Diff(crate::diff::Done::Posted { .. })))
+            {
+                answer = Some(msg);
+                continue;
+            }
+            let effects = app.handle(msg);
+            assert!(app.run_effects(effects).unwrap());
+        }
+        // Posting it again from the reopened diff while the first post is
+        // out posts nothing.
+        press(&mut app, 'm');
+        press(&mut app, 'p');
+        let effects = app.handle(answer.expect("GitHub answered"));
+        assert!(app.run_effects(effects).unwrap());
+        assert!(nothing_more(&mut app, &rx));
+        assert_eq!(fake.posted.lock().unwrap().len(), 1, "posted once");
+        let shown = shown(&app);
+        assert!(shown.contains("✓ posted"), "{shown}");
+        assert!(
+            app.message
+                .as_ref()
+                .is_some_and(|m| m.text.starts_with("Posted the comment")),
+            "{shown}"
+        );
+        let key = format!("pr cli/cli#7 {}", head_of(&detail()).oid);
+        let review = crate::diff::comments::Review::load(&home.path().join("state"), &key).unwrap();
+        assert!(
+            review.comments[0].posted.is_some(),
+            "kept in the review's file"
+        );
+        press(&mut app, 'p');
+        assert!(
+            app.message
+                .as_ref()
+                .is_some_and(|m| m.text.starts_with("Already posted")),
+            "{:?}",
+            app.message.as_ref().map(|m| &m.text)
+        );
     }
 }
