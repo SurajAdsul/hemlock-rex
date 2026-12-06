@@ -154,14 +154,16 @@ pub enum ToAgent {
         text: String,
         title: String,
     },
-    /// Diff comment `id` of the review `key`, as `text`, straight to the
-    /// agent HemLock picks for `origin`, with no box: the viewer records
-    /// where it went in the review's file, so the comment's dot shows it.
+    /// Diff comments `ids` of the review `key`, as `text` (one comment,
+    /// or `what`, such as a review), straight to the agent HemLock picks
+    /// for `origin`, with no box: the viewer records where they went in
+    /// the review's file, so their dots show it.
     Comment {
-        origin: Origin,
+        origin: Box<Origin>,
         text: String,
         key: String,
-        id: crate::diff::comments::CommentId,
+        ids: Vec<crate::diff::comments::CommentId>,
+        what: String,
     },
 }
 
@@ -972,19 +974,22 @@ impl App {
                 origin,
                 text,
                 key,
-                id,
+                ids,
+                what,
             } => {
                 let (tx, crashed) = (self.tx.clone(), self.tx.clone());
                 let (crash_key, crash_text) = (key.clone(), text.clone());
+                let (crash_ids, crash_what) = (ids.clone(), what.clone());
                 let dirs = dirs.clone();
                 crate::panics::spawn(
                     move || {
-                        let result = crate::agent::deliver::Router::prepare(origin, dirs)
+                        let result = crate::agent::deliver::Router::prepare(*origin, dirs)
                             .and_then(|(router, plan)| router.unasked(&plan, &text))
                             .map_err(|err| format!("{err:#}"));
                         let done = crate::diff::Done::Delivered {
                             key,
-                            id,
+                            ids,
+                            what,
                             text,
                             result,
                         };
@@ -993,7 +998,8 @@ impl App {
                     move |bug| {
                         let done = crate::diff::Done::Delivered {
                             key: crash_key,
-                            id,
+                            ids: crash_ids,
+                            what: crash_what,
                             text: crash_text,
                             result: Err(format!(
                                 "{bug}. The text may have gone out: look before sending it again"
@@ -1245,10 +1251,11 @@ impl App {
             }
             Done::Diff(crate::diff::Done::Delivered {
                 key,
-                id,
+                ids,
+                what,
                 text,
                 result,
-            }) => crate::diff::ask::record(&self.env.dirs.state, key, *id, text, result),
+            }) => crate::diff::ask::record(&self.env.dirs.state, key, ids, what, text, result),
             _ => Vec::new(),
         }
     }

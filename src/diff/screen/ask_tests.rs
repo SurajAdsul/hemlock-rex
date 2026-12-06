@@ -24,7 +24,7 @@ fn typed(screen: &mut DiffScreen, text: &str) {
 }
 
 /// Puts the cursor on the first row showing `text` on either side.
-fn to_text(screen: &mut DiffScreen, text: &str) {
+pub(super) fn to_text(screen: &mut DiffScreen, text: &str) {
     screen.cursor = screen
         .layout
         .rows
@@ -39,12 +39,12 @@ fn to_text(screen: &mut DiffScreen, text: &str) {
 /// The comment sent to the agent among `effects`: its text and id.
 fn sent(effects: &[Effect]) -> Option<(String, CommentId)> {
     effects.iter().find_map(|e| match e {
-        Effect::ToAgent(ToAgent::Comment { text, id, .. }) => Some((text.clone(), *id)),
+        Effect::ToAgent(ToAgent::Comment { text, ids, .. }) => Some((text.clone(), ids[0])),
         _ => None,
     })
 }
 
-fn agent() -> AgentTarget {
+pub(super) fn agent() -> AgentTarget {
     AgentTarget {
         pane: Pane {
             session: "session:s".parse().unwrap(),
@@ -67,10 +67,11 @@ fn answer(
     result: Result<Outcome, String>,
 ) -> Vec<Effect> {
     let key = screen.review.key.clone();
-    let mut effects = crate::diff::ask::record(&screen.state, &key, id, text, &result);
+    let mut effects = crate::diff::ask::record(&screen.state, &key, &[id], "", text, &result);
     effects.extend(screen.done(&Done::Diff(DiffDone::Delivered {
         key,
-        id,
+        ids: vec![id],
+        what: String::new(),
         text: text.to_owned(),
         result,
     })));

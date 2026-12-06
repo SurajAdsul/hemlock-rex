@@ -140,26 +140,38 @@ pub fn payload(heading: &str, scope: Option<&str>, code: Option<&str>, body: &st
     out
 }
 
-/// Records where comment `id` of the review `key` went in that review's
-/// file under `state`, and says so. Sent, or handed to an agent started
-/// for it, the comment is "sent to agent"; otherwise it stays a draft and
-/// `text` is copied, so nothing written is lost.
+/// Records where comments `ids` of the review `key` went in that review's
+/// file under `state`, and says so, naming `what` went when it's more than
+/// one comment (a review). Sent, or handed to an agent started for them,
+/// they're "sent to agent"; otherwise they stay drafts and `text` is
+/// copied, so nothing written is lost.
 pub fn record(
     state: &Path,
     key: &str,
-    id: CommentId,
+    ids: &[CommentId],
+    what: &str,
     text: &str,
     result: &Result<Outcome, String>,
 ) -> Vec<Effect> {
+    let kept = if what.is_empty() {
+        "the comment kept as a draft"
+    } else {
+        "the notes kept as drafts"
+    };
+    let said = |line: String| {
+        if what.is_empty() {
+            line
+        } else {
+            format!("{what}: {line}")
+        }
+    };
     let copied = |why: String| {
         vec![
             Effect::Copy {
                 text: text.to_owned(),
                 what: "the text".to_owned(),
             },
-            Effect::Warn(format!(
-                "{why}; the text is copied and the comment kept as a draft"
-            )),
+            Effect::Warn(format!("{why}; the text is copied and {kept}")),
         ]
     };
     let outcome = match result {
@@ -169,10 +181,12 @@ pub fn record(
     match outcome {
         Outcome::Sent(_) | Outcome::Started { .. } => {
             let saved = Review::load(state, key).and_then(|mut review| {
-                review.set_state(id, State::Agent);
+                for id in ids {
+                    review.set_state(*id, State::Agent);
+                }
                 review.save(state)
             });
-            let mut effects = vec![Effect::Say(outcome.line())];
+            let mut effects = vec![Effect::Say(said(outcome.line()))];
             if let Err(err) = saved {
                 effects.push(Effect::Warn(format!(
                     "{}, but couldn't record it ({err:#})",
@@ -182,10 +196,7 @@ pub fn record(
             effects
         }
         // The router copied it already.
-        Outcome::Copied(_) => vec![Effect::Warn(format!(
-            "{}; the comment is kept as a draft",
-            outcome.line()
-        ))],
+        Outcome::Copied(_) => vec![Effect::Warn(format!("{}; {kept}", outcome.line()))],
         Outcome::Waiting(..) | Outcome::Gone(_) | Outcome::Unsent(..) => copied(outcome.line()),
     }
 }

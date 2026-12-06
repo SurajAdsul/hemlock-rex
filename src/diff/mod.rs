@@ -16,6 +16,7 @@ pub mod screen;
 pub mod source;
 pub mod syntax;
 pub mod theme;
+pub mod verdict;
 pub mod watch;
 pub mod words;
 
@@ -221,12 +222,13 @@ pub enum Done {
         id: CommentId,
         result: Result<String, String>,
     },
-    /// Where comment `id` of the review `key`, sent as `text`, went: the
-    /// viewer has recorded a delivery as the comment's state by the time a
-    /// screen sees it.
+    /// Where comments `ids` of the review `key`, sent as `text` (one
+    /// comment, or `what`), went: the viewer has recorded a delivery as
+    /// their state by the time a screen sees it.
     Delivered {
         key: String,
-        id: CommentId,
+        ids: Vec<CommentId>,
+        what: String,
         text: String,
         result: Result<crate::agent::deliver::Outcome, String>,
     },

@@ -187,9 +187,13 @@ def at_prompt(shown):
 
 
 def quit_viewer(session, pane):
-    """Quits and clears the pane; returns the screen seen at the prompt."""
+    """Quits and clears the pane; returns the screen seen at the prompt. With
+    notes unsent, the first q asks again, so a second one follows."""
     send(session, pane, "q")
-    shown = wait_for(session, pane, at_prompt, timeout=5)
+    shown = wait_for(session, pane, lambda s: at_prompt(s) or "not sent yet" in s, timeout=5)
+    if not at_prompt(shown):
+        send(session, pane, "q")
+        shown = wait_for(session, pane, at_prompt, timeout=5)
     send(session, pane, "clear\r")
     wait_for(session, pane, lambda s: s.strip() == "e2e%", timeout=5)
     return shown
@@ -340,8 +344,8 @@ def selection_relayout(session, pane):
     send(session, pane, "v")
     wait_for(session, pane, lambda s: "selecting" in s, timeout=5)
     send(session, pane, "hc")
-    shown = wait_for(session, pane, lambda s: "comment on new.txt " in s or at_prompt(s), timeout=5)
-    check("G v h c: folding a selection away ends it, so c notes the file", "comment on new.txt " in shown,
+    shown = wait_for(session, pane, lambda s: "note on new.txt " in s or at_prompt(s), timeout=5)
+    check("G v h c: folding a selection away ends it, so c notes the file", "note on new.txt " in shown,
           shown[-600:])
     send(session, pane, "\x1b")
     quit_viewer(session, pane)

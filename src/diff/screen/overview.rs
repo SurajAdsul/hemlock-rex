@@ -115,8 +115,9 @@ impl DiffScreen {
             KeyCode::Char('m') => return self.show_comments(),
             KeyCode::Char('?') => self.overlay = Overlay::Help,
             KeyCode::Tab | KeyCode::Char('O') | KeyCode::Esc => self.overview = None,
-            KeyCode::Char('q') if self.back => return vec![Effect::Pop],
-            KeyCode::Char('q') => return vec![Effect::Quit],
+            KeyCode::Char('S') => return self.open_verdict(),
+            KeyCode::Char('q') if self.back => return self.ask_quit(Effect::Pop),
+            KeyCode::Char('q') => return self.ask_quit(Effect::Quit),
             _ => {}
         }
         Vec::new()

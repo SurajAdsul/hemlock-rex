@@ -61,6 +61,8 @@ pub struct DiffScreen {
     /// The overview of every file (tab), on this row: 0 is the whole
     /// change, then one per file. Boxes and lists open over it.
     overview: Option<usize>,
+    /// `q` was pressed with drafts unsent, so the next `q` leaves.
+    quit_armed: bool,
     overlay: Overlay,
     outline: Outline,
     /// The last load asked for; answers to any other are dropped.
@@ -114,6 +116,8 @@ enum Overlay {
         filter: String,
         selected: usize,
     },
+    /// Picking the verdict the review goes with (`S`).
+    Verdict,
 }
 
 /// The outline sidebar (`t`).
@@ -207,6 +211,7 @@ impl DiffScreen {
             select_from: None,
             jumped: false,
             overview: None,
+            quit_armed: false,
             overlay: Overlay::None,
             outline: Outline {
                 shown: false,
@@ -829,8 +834,7 @@ impl DiffScreen {
             Target::Line { file, start, end } => match self.file_of(file) {
                 Some((index, diff)) => (
                     ask::title(diff, target).unwrap_or_else(|| target.place()),
-                    ask::neighborhood(diff, *start, *end)
-                        .or_else(|| self.plain_lines(index, *start, *end)),
+                    self.code_of(file, *start, *end),
                     self.syntax
                         .get(index, end.side)
                         .and_then(|parsed| parsed.enclosing(end.no))
@@ -847,6 +851,13 @@ impl DiffScreen {
         };
         let heading = crate::agent::heading(&format!("{title} · {label}"), &origin);
         ask::payload(&heading, scope.as_deref(), code.as_deref(), body)
+    }
+
+    /// The code an ask about `start..=end` of `file` quotes: the hunk
+    /// around the lines, or for lines outside every hunk, the lines.
+    fn code_of(&self, file: &str, start: LineNo, end: LineNo) -> Option<String> {
+        let (index, diff) = self.file_of(file)?;
+        ask::neighborhood(diff, start, end).or_else(|| self.plain_lines(index, start, end))
     }
 
     /// `y`: the lines, as an ask would send them, without a question.
@@ -897,10 +908,11 @@ impl DiffScreen {
         let place = comment.place();
         vec![
             Effect::ToAgent(ToAgent::Comment {
-                origin: self.ask_origin(),
+                origin: Box::new(self.ask_origin()),
                 text: self.payload(&comment.target, &comment.body),
                 key: self.review.key.clone(),
-                id,
+                ids: vec![id],
+                what: String::new(),
             }),
             Effect::Say(format!("Sending the comment on {place} to the agent…")),
         ]
@@ -1123,8 +1135,9 @@ impl DiffScreen {
         let half = self.page() / 2;
         match key.code {
             KeyCode::Char('c') if ctrl => return vec![Effect::Quit],
-            KeyCode::Char('q') if self.back => return vec![Effect::Pop],
-            KeyCode::Char('q') => return vec![Effect::Quit],
+            KeyCode::Char('q') if self.back => return self.ask_quit(Effect::Pop),
+            KeyCode::Char('q') => return self.ask_quit(Effect::Quit),
+            KeyCode::Char('S') => return self.open_verdict(),
             KeyCode::Char('1'..='4') if self.in_pr_tabs() => return vec![Effect::PopKey(key)],
             KeyCode::Left | KeyCode::BackTab if self.in_pr_tabs() => {
                 return vec![Effect::PopKey(KeyEvent::from(KeyCode::Left))];
@@ -1276,6 +1289,7 @@ impl DiffScreen {
                 self.overlay = Overlay::None;
                 Vec::new()
             }
+            Overlay::Verdict => self.verdict_key(key),
             Overlay::Files { filter, selected } => {
                 let (mut filter, mut selected) = (std::mem::take(filter), *selected);
                 match key.code {
@@ -1751,6 +1765,7 @@ impl DiffScreen {
             Overlay::Comments { selected } => self.draw_comments(frame, area, *selected),
             Overlay::Input { purpose, editor } => self.draw_box(frame, area, purpose, editor),
             Overlay::Confirm { place, body, .. } => self.draw_confirm(frame, area, place, body),
+            Overlay::Verdict => self.draw_verdict(frame, area),
         }
     }
 
@@ -2113,7 +2128,14 @@ const HELP: &[(&str, &str)] = &[
     ("@  ctrl+enter", "ask an agent about the line or selection"),
     ("r", "reload (working-tree diffs reload by themselves)"),
     ("1-4  ←/→  tab", "from a PR's Code tab: the PR's other tabs"),
-    ("q  esc", "quit (esc first clears a selection)"),
+    (
+        "S",
+        "send the drafts and notes to the agent as one review, with a verdict",
+    ),
+    (
+        "q  esc",
+        "quit; q asks again while notes are unsent, esc first clears a selection",
+    ),
     ("ctrl+c", "quit at once"),
 ];
 
@@ -2194,6 +2216,10 @@ impl Screen for DiffScreen {
         } else {
             self.normal_key(key)
         };
+        // `q` quits on the second press; any other key between starts over.
+        if key.code != KeyCode::Char('q') {
+            self.quit_armed = false;
+        }
         effects.extend(self.release_held());
         effects
     }
@@ -2375,8 +2401,11 @@ impl Screen for DiffScreen {
             }
             (Overlay::Outline { .. }, _) => " type to filter · ↑↓ move · enter jump · esc close",
             (Overlay::Help, _) => " any key closes",
+            (Overlay::Verdict, _) => {
+                " a approve · n approve with notes · c request changes · esc keep reviewing"
+            }
             (Overlay::None, _) if self.overview.is_some() => {
-                " j/k move · enter open · c note · M note on the change · w viewed · x delete note · m comments · tab back"
+                " j/k move · enter open · c note · M note on the change · w viewed · x delete note · S send review · m comments · tab back"
             }
             (Overlay::None, _) if self.outline.shown && self.outline.focused => {
                 " j/k move · enter jump · < > resize · esc back to the diff · t close"
@@ -2391,6 +2420,7 @@ impl Screen for DiffScreen {
 }
 
 mod overview;
+mod send;
 
 #[cfg(test)]
 mod ask_tests;
@@ -2398,6 +2428,8 @@ mod ask_tests;
 mod keys_tests;
 #[cfg(test)]
 mod overview_tests;
+#[cfg(test)]
+mod send_tests;
 
 #[cfg(test)]
 mod tests {

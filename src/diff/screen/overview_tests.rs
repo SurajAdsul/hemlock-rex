@@ -5,7 +5,7 @@ use super::tests::{key, press, shown};
 use super::*;
 
 /// Two changed files, `src/a.rs` and `src/b.rs`, opened in a screen.
-fn two_files() -> (super::super::source::tests::TempRepo, DiffScreen) {
+pub(super) fn two_files() -> (super::super::source::tests::TempRepo, DiffScreen) {
     let repo = super::super::source::tests::TempRepo::new();
     repo.write("src/a.rs", "fn a() {}\n");
     repo.write("src/b.rs", "fn b() {}\n");
