@@ -136,9 +136,8 @@ impl Preview {
         }
     }
 
-    /// Reads `ui.toml` again if it changed since it was last read.
-    /// The length too, as two saves within the clock's tick share a
-    /// modified time.
+    /// Reads `ui.toml` again if its modified time or length changed since
+    /// it was last read: two saves within one tick share a modified time.
     pub fn poll(&mut self) {
         if stamp(&std::fs::metadata(&self.ui)) != self.seen {
             self.read();
@@ -213,19 +212,19 @@ impl Preview {
             None => format!("+ {} from {ui} ", self.overrides.len()),
         };
         spans.push(Span::raw(rest).fg(Color::DarkGray));
-        if self.armed {
-            // What the next key does first, as a narrow line cuts the end.
-            spans.insert(
-                2,
-                Span::raw("1-4 preset · tab list/page/diff · esc done ").fg(Color::Magenta),
-            );
-        }
+        // The keys first, as a narrow line cuts the end.
+        spans.insert(
+            2,
+            match self.armed {
+                true => {
+                    Span::raw("· 1-4 preset · tab list/page/diff · esc done ").fg(Color::Magenta)
+                }
+                false => Span::raw("· ^x preview keys ").fg(Color::DarkGray),
+            },
+        );
         spans.push(
             Span::raw(format!("· {} · {}", self.view.name(), self.source)).fg(Color::DarkGray),
         );
-        if !self.armed {
-            spans.push(Span::raw(" · ^x preview keys").fg(Color::DarkGray));
-        }
         Line::from(fit(spans, width))
     }
 

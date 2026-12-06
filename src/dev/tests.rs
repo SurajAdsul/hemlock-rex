@@ -207,7 +207,12 @@ fn bare_keys_are_the_screens_and_ctrl_x_leads_the_previews_own() {
         assert!(p.key(key(code)).is_none(), "{code:?} is the screen's");
     }
     assert_eq!(p.design(), Preset::Current.design());
-    assert!(p.line(200).to_string().contains("^x preview keys"));
+    // Shown in a narrow pane too, where the line's end is cut.
+    assert!(
+        p.line(40).to_string().contains("^x preview keys"),
+        "{}",
+        p.line(40)
+    );
 
     assert!(p.key(ctrl('x')).is_some_and(|e| e.is_empty()));
     assert!(

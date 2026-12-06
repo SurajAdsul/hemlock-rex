@@ -1655,7 +1655,7 @@ mod tests {
             !next.contains("unresolved · outdated"),
             "tab moves on: {next}"
         );
-        assert!(next.lines().last().unwrap().contains("page"), "{next}");
+        assert!(next.lines().last().unwrap().contains("1 current"), "{next}");
     }
 
     fn asked(fake: &Fake) -> Vec<String> {
