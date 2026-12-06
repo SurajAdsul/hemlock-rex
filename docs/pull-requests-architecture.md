@@ -237,6 +237,15 @@ Why each HemLock choice:
 
 Toggling views or states runs the same steps for the new scope.
 
+**Opening a PR or issue page (stale-while-revalidate):**
+1. `detail::page_jobs` names what the first screen waits on: the item, and for a PR its threads and checks. All three are fetched at once.
+2. For each part, `App::start` paints the last copy at once as `Done::Saved`: this run's from memory, else the disk's (`cache::Pages`). The status line says "Refreshing… showing the copy saved 5m ago".
+3. The fresh part replaces it, and its thread writes it to disk. If the refresh fails, the saved copy stays up and the status line says why it couldn't refresh and how old the copy is.
+4. Actions that act on what the item is now wait for a fresh copy: merge, approve, request changes, close and reopen, ready and draft, and re-run (which waits for fresh checks). A comment or reply doesn't depend on the item's state, so it works on a saved copy. An action that succeeds drops every saved copy of its item, so the reload paints nothing stale.
+5. A part already being fetched isn't fetched twice; the second ask joins the first.
+
+**Read-ahead:** a list row the cursor rests on for 150 ms (`Effect::WakeIn`, then `Screen::wake`) is fetched into the same cache with `Job::ReadAhead`, so Enter paints it at once. One item reads ahead at a time; a rest during one waits for it, replacing any earlier waiting rest. A row whose copy in memory is under 30 s old isn't read again. Every page's `Detail` lands in `App::detail_known`, saved or fresh, opened or read ahead: that's where a PR's head commit is first known, and where a prefetch keyed by it (the patch for its diff) attaches.
+
 **Send to agent** (for example "Address review comments"):
 1. `s` in Detail, or ctrl+s on a list row (plain keys there type the filter), opens the send menu. It lists the actions that apply: "Fix failing check" only with a failure, "Address review comments" only with an unresolved thread; library prompts always. A quick listing hasn't read CI or threads yet, so a row from one offers both.
 2. Picking one asks the forge only for what its text uses: the threads for `{{pr.comments}}`, and for `{{pr.failed_log}}` the checks and the first failed Actions job's log, cut from its failing step (`##[group]Run …`) to just past the first `##[error]`, at most 12 KB.
@@ -271,6 +280,9 @@ Toggling views or states runs the same steps for the new scope.
 
 ```
 ~/.cache/hemlock/pulls/<scope>-<state>.json      last listing, shown first
+~/.cache/hemlock/pulls/pages/<owner>--<name>--<n>/{detail,threads,checks}.json
+                                                 a page's parts, shown first; the
+                                                 300 fetched last are kept
 ~/.local/state/hemlock/comments/<key-hash>.json  diff comments
 ~/.local/state/hemlock/agent-routes.json         {origin key: {block, at}} for continuity
 /tmp/hemlock-<uid>/<block>.sock                  a running viewer's control socket (mode 700 folder)
