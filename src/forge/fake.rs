@@ -7,6 +7,7 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 pub struct Fake {
+    pub detail: Option<Detail>,
     pub patch: Option<PrPatch>,
     /// Blob texts by the ids a patch names.
     pub blobs: HashMap<String, String>,
@@ -15,6 +16,15 @@ pub struct Fake {
     /// Job logs by job id.
     pub logs: HashMap<u64, String>,
     pub posted: Mutex<Vec<(ItemRef, Anchor, String)>>,
+    /// Each page part asked for, in order: `detail #7`, `threads #7`, …
+    pub asked: Mutex<Vec<String>>,
+}
+
+impl Fake {
+    fn ask(&self, what: &str, item: &ItemRef) {
+        let asked = format!("{what} #{}", item.number);
+        self.asked.lock().unwrap().push(asked);
+    }
 }
 
 fn none<T>(what: &str) -> Result<T, ForgeError> {
@@ -26,15 +36,18 @@ impl Forge for Fake {
         none("listing")
     }
 
-    fn detail(&self, _: &ItemRef) -> Result<Detail, ForgeError> {
-        none("detail")
+    fn detail(&self, item: &ItemRef) -> Result<Detail, ForgeError> {
+        self.ask("detail", item);
+        self.detail.clone().map_or_else(|| none("detail"), Ok)
     }
 
-    fn threads(&self, _: &ItemRef) -> Result<Vec<Thread>, ForgeError> {
+    fn threads(&self, item: &ItemRef) -> Result<Vec<Thread>, ForgeError> {
+        self.ask("threads", item);
         Ok(self.threads.clone())
     }
 
-    fn checks(&self, _: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError> {
+    fn checks(&self, item: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError> {
+        self.ask("checks", item);
         Ok(self.checks.clone())
     }
 

@@ -1168,23 +1168,38 @@ fn draw_help(_d: &Detail, frame: &mut Frame, area: Rect) {
     );
 }
 
-pub fn status(d: &Detail) -> Line<'static> {
+pub fn status(d: &Detail, now: jiff::Timestamp) -> Line<'static> {
     let n = d.number();
     if let Some(action) = &d.busy {
         return Line::from(format!(" {} {n}…", action.words().0)).fg(Color::Cyan);
     }
+    // The oldest saved copy on screen, while any part is one.
+    let saved = [d.detail.saved, d.threads.saved, d.checks.saved]
+        .into_iter()
+        .flatten()
+        .min();
     if let Some(err) = &d.detail.error {
-        let shown = if d.detail.value.is_some() {
-            " · showing what loaded before"
-        } else {
-            ""
+        let (verb, shown) = match (d.detail.saved, &d.detail.value) {
+            (Some(at), _) => (
+                "refresh",
+                format!(" · showing the copy saved {}", ago(at, now)),
+            ),
+            (None, Some(_)) => ("load", " · showing what loaded before".to_owned()),
+            (None, None) => ("load", String::new()),
         };
         return Line::from(vec![
-            Span::raw(format!(" Couldn't load {n}: {err}")).fg(Color::Red),
+            Span::raw(format!(" Couldn't {verb} {n}: {err}")).fg(Color::Red),
             dim(shown),
         ]);
     }
     let loading = d.detail.loading || d.threads.loading || d.checks.loading;
+    if let Some(at) = saved.filter(|_| loading) {
+        return Line::from(format!(
+            " Refreshing… showing the copy saved {}",
+            ago(at, now)
+        ))
+        .fg(Color::DarkGray);
+    }
     let mut problems = vec![];
     if let Some(err) = &d.threads.error {
         problems.push(format!("threads: {err}"));

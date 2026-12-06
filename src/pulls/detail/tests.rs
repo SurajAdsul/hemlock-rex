@@ -303,7 +303,7 @@ fn draft_close_and_rerun_confirm_first() {
         result: Ok(()),
     });
     assert!(
-        matches!(press(&mut d, "x").as_slice(), [Effect::Say(s)] if s == "Still loading…"),
+        matches!(press(&mut d, "x").as_slice(), [Effect::Say(s)] if s == "Refreshing cli/cli#15111… actions wait for the current copy"),
         "no action works from the state before the last one"
     );
     d.done(&Done::Detail {
@@ -324,6 +324,14 @@ fn draft_close_and_rerun_confirm_first() {
     });
 
     press(&mut d, "4");
+    assert!(
+        matches!(press(&mut d, "r").as_slice(), [Effect::Say(s)] if s.starts_with("Refreshing")),
+        "a re-run waits for the current checks"
+    );
+    d.done(&Done::Checks {
+        item: item(15111),
+        result: github("checks.json").checks(&item(15111)),
+    });
     press(&mut d, "r");
     let run = d.checks.value.as_ref().unwrap()[0].run.unwrap();
     assert!(
@@ -661,12 +669,12 @@ fn pasted_text_goes_into_the_comment_box() {
 #[test]
 fn a_partial_detail_shows_githubs_warning() {
     let mut d = pr();
-    assert_eq!(draw::status(&d).to_string(), "");
+    assert_eq!(draw::status(&d, now()).to_string(), "");
     if let Some(detail) = d.detail.value.as_mut() {
         detail.warning = Some("GitHub said: You do not have permission".into());
     }
     assert_eq!(
-        draw::status(&d).to_string(),
+        draw::status(&d, now()).to_string(),
         " GitHub said: You do not have permission"
     );
 }
@@ -683,4 +691,107 @@ fn a_merge_refused_because_the_head_moved_says_to_reload() {
         matches!(effects.as_slice(), [Effect::Warn(w)] if w == "Couldn't merge cli/cli#15111: the PR changed since you loaded it; press R to reload"),
         "{effects:?}"
     );
+}
+
+/// cli/cli#15111 opened with a copy saved five minutes before `now()`.
+fn opened_on_a_saved_copy() -> Detail {
+    let (mut d, effects) = Detail::new(item(15111), None, None, false);
+    assert_eq!(effects.len(), 3, "it still fetches all three: {effects:?}");
+    let fetched = now() - jiff::SignedDuration::from_mins(5);
+    let saved = [
+        PartData::Detail(Box::new(
+            github("detail-pr.json").detail(&item(15111)).unwrap(),
+        )),
+        PartData::Threads(github("threads.json").threads(&item(15111)).unwrap()),
+        PartData::Checks(github("checks.json").checks(&item(15111)).unwrap()),
+    ];
+    for data in saved {
+        d.done(&Done::Saved {
+            item: item(15111),
+            saved: crate::pulls::cache::Saved { fetched, data },
+        });
+    }
+    d
+}
+
+#[test]
+fn a_saved_copy_paints_at_once_and_says_its_refreshing() {
+    let mut d = opened_on_a_saved_copy();
+    let shown = screen(&d, 100, 30);
+    assert!(
+        shown.contains("Status") && !shown.contains("Loading…"),
+        "{shown}"
+    );
+    assert_eq!(
+        d.status(now()).to_string(),
+        " Refreshing… showing the copy saved 5m ago"
+    );
+
+    for key in ["m", "x", "a", "4r"] {
+        assert!(
+            matches!(press(&mut d, key).last(), Some(Effect::Say(s)) if s == "Refreshing cli/cli#15111… actions wait for the current copy"),
+            "{key} waits for the fresh copy"
+        );
+        d.tab = Tab::Summary;
+    }
+    assert!(matches!(d.mode, Mode::Browse));
+
+    d.done(&Done::Detail {
+        item: item(15111),
+        result: github("detail-pr.json").detail(&item(15111)),
+    });
+    d.done(&Done::Threads {
+        item: item(15111),
+        result: github("threads.json").threads(&item(15111)),
+    });
+    d.done(&Done::Checks {
+        item: item(15111),
+        result: github("checks.json").checks(&item(15111)),
+    });
+    assert_eq!(d.status(now()).to_string(), "");
+    press(&mut d, "m");
+    assert!(matches!(d.mode, Mode::Choose { .. }), "merge works now");
+}
+
+#[test]
+fn a_failed_refresh_keeps_the_saved_copy_and_says_why() {
+    let mut d = opened_on_a_saved_copy();
+    d.done(&Done::Detail {
+        item: item(15111),
+        result: Err(ForgeError::Network("couldn't reach GitHub".into())),
+    });
+    assert!(screen(&d, 100, 30).contains("Status"), "still shown");
+    assert_eq!(
+        d.status(now()).to_string(),
+        " Couldn't refresh cli/cli#15111: network error: couldn't reach GitHub · showing the copy saved 5m ago"
+    );
+    assert!(
+        matches!(press(&mut d, "x").as_slice(), [Effect::Say(s)] if s == "cli/cli#15111 shows a saved copy; R loads the current one before acting"),
+        "closing waits for a current copy"
+    );
+    press(&mut d, "c");
+    assert!(
+        matches!(
+            d.mode,
+            Mode::Compose {
+                what: Compose::Comment,
+                ..
+            }
+        ),
+        "a comment depends on nothing that changes, so it works on a saved copy"
+    );
+}
+
+#[test]
+fn a_saved_copy_never_replaces_a_fresh_one() {
+    let mut d = pr();
+    d.done(&Done::Saved {
+        item: item(15111),
+        saved: crate::pulls::cache::Saved {
+            fetched: now(),
+            data: PartData::Threads(vec![]),
+        },
+    });
+    assert!(!d.threads.value.as_ref().unwrap().is_empty());
+    assert_eq!(d.status(now()).to_string(), "");
 }

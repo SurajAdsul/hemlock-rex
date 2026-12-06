@@ -7,6 +7,7 @@ use crate::forge::{
     self, Action, CheckGroup, CheckJob, Ci, CloseReason, DetailKind, EventKind, ForgeError,
     IssueRow, IssueState, ItemRef, MergeMethod, PrRow, PrState, RepoId, ReviewState, Thread,
 };
+use crate::pulls::cache::PartData;
 use crate::pulls::send::PrFacts;
 use crate::view::app::{Done, Effect, Job, Screen};
 use crate::view::input::{self, Input};
@@ -54,6 +55,9 @@ struct Load<T> {
     value: Option<T>,
     loading: bool,
     error: Option<ForgeError>,
+    /// When `value` was fetched, while it's a saved copy from before this
+    /// load; `None` once this load's fetch brought it.
+    saved: Option<jiff::Timestamp>,
 }
 
 impl<T> Default for Load<T> {
@@ -62,7 +66,16 @@ impl<T> Default for Load<T> {
             value: None,
             loading: false,
             error: None,
+            saved: None,
         }
+    }
+}
+
+impl<T> Load<T> {
+    /// Fetched by this load, not loading, and no refresh failed: safe to
+    /// act on.
+    fn current(&self) -> bool {
+        self.value.is_some() && !self.loading && self.saved.is_none()
     }
 }
 
@@ -73,10 +86,31 @@ impl<T: Clone> Load<T> {
             Ok(value) => {
                 self.value = Some(value.clone());
                 self.error = None;
+                self.saved = None;
             }
             Err(err) => self.error = Some(err.clone()),
         }
     }
+
+    /// Shows a saved copy while this load's fetch runs.
+    fn show_saved(&mut self, value: &T, fetched: jiff::Timestamp) {
+        if self.loading {
+            self.value = Some(value.clone());
+            self.saved = Some(fetched);
+        }
+    }
+}
+
+/// The fetches a page's first screen waits on: the item, and its threads
+/// and checks unless it's known to be an issue (`pr` is `Some(false)`).
+/// Opening a page and reading one ahead ask for the same.
+pub fn page_jobs(item: &ItemRef, pr: Option<bool>) -> Vec<Job> {
+    let mut jobs = vec![Job::Detail(item.clone())];
+    if pr != Some(false) {
+        jobs.push(Job::Threads(item.clone()));
+        jobs.push(Job::Checks(item.clone()));
+    }
+    jobs
 }
 
 /// A job's steps and log, opened from the Checks tab.
@@ -227,16 +261,18 @@ impl Detail {
 
     /// Fetches the item, and its threads and checks unless it's known to be
     /// an issue. All three run at once, so Summary paints when the item
-    /// arrives.
+    /// arrives; a saved copy of each paints before that.
     fn reload(&mut self) -> Vec<Effect> {
-        self.detail.loading = true;
-        let mut effects = vec![Effect::Fetch(Job::Detail(self.item.clone()))];
-        if self.is_pr() != Some(false) {
-            self.threads.loading = true;
-            self.checks.loading = true;
-            effects.push(Effect::Fetch(Job::Threads(self.item.clone())));
-            effects.push(Effect::Fetch(Job::Checks(self.item.clone())));
+        let jobs = page_jobs(&self.item, self.is_pr());
+        for job in &jobs {
+            match job {
+                Job::Detail(_) => self.detail.loading = true,
+                Job::Threads(_) => self.threads.loading = true,
+                Job::Checks(_) => self.checks.loading = true,
+                _ => {}
+            }
         }
+        let mut effects: Vec<Effect> = jobs.into_iter().map(Effect::Fetch).collect();
         if let Some(view) = &mut self.log
             && let Some(id) = view.job.id
         {
@@ -387,9 +423,10 @@ impl Detail {
         vec![]
     }
 
-    /// The key's action, unless the item is loading (so an action never
-    /// works from the state before the last one), another action is running,
-    /// or the key doesn't apply to this kind of item.
+    /// The key's action, unless another action is running or the key
+    /// doesn't apply to this kind of item. Every key but `c` acts on what
+    /// the item is now (its state, its head commit), so it waits for a
+    /// fresh copy: never a saved one, nor the state before the last action.
     fn action_key(&mut self, c: char) -> Vec<Effect> {
         if let Some(busy) = &self.busy {
             return say(format!(
@@ -398,7 +435,12 @@ impl Detail {
                 self.number()
             ));
         }
-        let Some(detail) = self.detail.value.as_ref().filter(|_| !self.detail.loading) else {
+        if c != 'c'
+            && let Some(wait) = self.stale(&self.detail)
+        {
+            return say(wait);
+        }
+        let Some(detail) = self.detail.value.as_ref() else {
             return say("Still loading…".to_owned());
         };
         let n = self.number();
@@ -490,11 +532,31 @@ impl Detail {
         }
     }
 
+    /// Why an action must wait for `load`, if it must: it's loading, or
+    /// it's a saved copy whose refresh failed.
+    fn stale<T>(&self, load: &Load<T>) -> Option<String> {
+        match (load.current(), load.value.is_some(), load.loading) {
+            (true, ..) => None,
+            (false, false, _) => Some("Still loading…".to_owned()),
+            (false, true, true) => Some(format!(
+                "Refreshing {}… actions wait for the current copy",
+                self.number()
+            )),
+            (false, true, false) => Some(format!(
+                "{} shows a saved copy; R loads the current one before acting",
+                self.number()
+            )),
+        }
+    }
+
     /// Re-runs the failed jobs of the picked job's workflow run, if it ran
     /// on `head`, the PR's head commit.
     fn rerun(&mut self, state: PrState, head: &str) -> Vec<Effect> {
         if state != PrState::Open {
             return say(format!("{} is {}", self.number(), pr_state_word(state)));
+        }
+        if let Some(wait) = self.stale(&self.checks) {
+            return say(wait);
         }
         let picked = match &self.log {
             Some(view) => Some((view.group.clone(), view.run)),
@@ -764,6 +826,23 @@ impl Detail {
     }
 }
 
+impl Detail {
+    /// An issue has no threads or checks tab.
+    fn drop_pr_parts_of_an_issue(&mut self) {
+        let issue = matches!(
+            &self.detail.value,
+            Some(d) if matches!(d.kind, DetailKind::Issue(_))
+        );
+        if issue {
+            self.threads = Load::default();
+            self.checks = Load::default();
+            if !self.tabs().contains(&self.tab) {
+                self.tab = Tab::Summary;
+            }
+        }
+    }
+}
+
 fn say(text: String) -> Vec<Effect> {
     vec![Effect::Say(text)]
 }
@@ -859,18 +938,22 @@ impl Screen for Detail {
         match done {
             Done::Detail { item, result } if *item == self.item => {
                 self.detail.finish(result);
-                let issue = matches!(
-                    &self.detail.value,
-                    Some(d) if matches!(d.kind, DetailKind::Issue(_))
-                );
-                if issue {
-                    self.threads = Load::default();
-                    self.checks = Load::default();
-                    if !self.tabs().contains(&self.tab) {
-                        self.tab = Tab::Summary;
-                    }
-                }
+                self.drop_pr_parts_of_an_issue();
             }
+            Done::Saved { item, saved } if *item == self.item => match &saved.data {
+                PartData::Detail(detail) => {
+                    self.detail.show_saved(detail, saved.fetched);
+                    self.drop_pr_parts_of_an_issue();
+                }
+                PartData::Threads(threads) if self.is_pr() != Some(false) => {
+                    self.threads.show_saved(threads, saved.fetched);
+                }
+                PartData::Checks(checks) if self.is_pr() != Some(false) => {
+                    self.checks.show_saved(checks, saved.fetched);
+                    self.job = self.job.min(self.jobs().len().saturating_sub(1));
+                }
+                _ => {}
+            },
             Done::Threads { item, result } if *item == self.item => {
                 if self.is_pr() != Some(false) {
                     self.threads.finish(result);
@@ -920,8 +1003,8 @@ impl Screen for Detail {
         draw::draw(self, frame, area, now);
     }
 
-    fn status(&self, _now: jiff::Timestamp) -> Line<'static> {
-        draw::status(self)
+    fn status(&self, now: jiff::Timestamp) -> Line<'static> {
+        draw::status(self, now)
     }
 
     fn keys(&self) -> Line<'static> {
