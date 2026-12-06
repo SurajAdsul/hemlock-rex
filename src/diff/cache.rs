@@ -81,6 +81,11 @@ impl Cache {
         })
     }
 
+    /// Drops `item`'s kept patch, as when it no longer reads.
+    pub fn forget_patch(&self, item: &ItemRef) {
+        let _ = std::fs::remove_file(self.patch_file(item));
+    }
+
     /// Keeps `patch` as `item`'s, unless it alone would take more than a
     /// quarter of the cache.
     pub fn store_patch(&self, item: &ItemRef, patch: &PrPatch) -> Result<()> {

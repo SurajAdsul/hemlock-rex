@@ -6,13 +6,22 @@ use super::comments::{Review, Side, Target};
 use super::{Job as DiffJob, Loaded};
 use crate::forge::{Anchor, DiffSide};
 use crate::view::app::{Effect, Job};
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The comments on their way to the forge, so a second key press doesn't
-/// post one twice.
+/// The comments on their way to the forge, by the ticket their answer
+/// carries: a second key press doesn't post one twice, and only the screen
+/// that posted a comment records its answer.
 #[derive(Debug, Default)]
 pub struct Posts {
-    in_flight: HashSet<u64>,
+    /// The review key and comment id of each.
+    in_flight: HashMap<u64, (String, u64)>,
+}
+
+/// A ticket no other post in this process has.
+fn ticket() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Posts {
@@ -31,17 +40,19 @@ impl Posts {
         if let Some(url) = &comment.posted {
             return vec![Effect::Say(format!("Already posted: {url}"))];
         }
-        if !self.in_flight.insert(id) {
+        let posting = (review.key.clone(), id);
+        if self.in_flight.values().any(|post| *post == posting) {
             return vec![Effect::Say(format!(
                 "Posting the comment on {}…",
                 comment.place()
             ))];
         }
+        let ticket = ticket();
+        self.in_flight.insert(ticket, posting);
         vec![
             Effect::Fetch(Job::Diff(DiffJob::Post {
+                ticket,
                 item: pr.item.clone(),
-                key: review.key.clone(),
-                id,
                 anchor: anchor(&comment.target, &pr.head),
                 body: comment.body.clone(),
             })),
@@ -49,18 +60,14 @@ impl Posts {
         ]
     }
 
-    /// Records a post's answer; `None` when it's for another review.
-    pub fn finish(
-        &mut self,
-        review: &mut Review,
-        key: &str,
-        id: u64,
-        result: &Result<String, String>,
-    ) -> Option<Effect> {
-        if key != review.key {
-            return None;
-        }
-        self.in_flight.remove(&id);
+    /// The review key and comment id of the post `ticket`, which this
+    /// screen started; `None` for another screen's post.
+    pub fn take(&mut self, ticket: u64) -> Option<(String, u64)> {
+        self.in_flight.remove(&ticket)
+    }
+
+    /// Records the answer to posting comment `id` in `review`.
+    pub fn finish(review: &mut Review, id: u64, result: &Result<String, String>) -> Option<Effect> {
         let place = review.get(id)?.place();
         Some(match result {
             Ok(url) => {
@@ -105,13 +112,12 @@ mod tests {
     use super::super::screen::DiffScreen;
     use super::super::source::{Source, Spec};
     use super::super::theme::Theme;
-    use super::super::{Done as DiffDone, load};
+    use super::super::{Done as DiffDone, answer, load};
     use super::*;
     use crate::forge::ItemRef;
     use crate::forge::fake::Fake;
     use crate::view::app::{Done, Screen};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use std::sync::Arc;
 
     const PATCH: &str = "diff --git a/app.rs b/app.rs\nindex 1111111..2222222 100644\n\
         --- a/app.rs\n+++ b/app.rs\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n";
@@ -130,17 +136,14 @@ mod tests {
             source: Source::Pr(item),
             paths: Vec::new(),
         };
-        let (mut screen, _) = DiffScreen::new(
+        let (mut screen, effects) = DiffScreen::new(
             spec,
             state.into(),
             state.into(),
             Mode::Split,
             Theme::default(),
         );
-        screen.done(&Done::Diff(DiffDone::Loaded {
-            generation: 1,
-            result: Ok(Arc::new(loaded)),
-        }));
+        screen.done(&answer(&effects, Ok(loaded)));
         screen
     }
 
@@ -158,15 +161,15 @@ mod tests {
             .collect()
     }
 
-    fn post_of(effects: &[Effect]) -> Option<(&Anchor, &str, u64, &str)> {
+    /// The post among `effects`: where, what, and its ticket.
+    fn post_of(effects: &[Effect]) -> Option<(&Anchor, &str, u64)> {
         effects.iter().find_map(|e| match e {
             Effect::Fetch(Job::Diff(DiffJob::Post {
                 anchor,
                 body,
-                id,
-                key,
+                ticket,
                 ..
-            })) => Some((anchor, body.as_str(), *id, key.as_str())),
+            })) => Some((anchor, body.as_str(), *ticket)),
             _ => None,
         })
     }
@@ -176,7 +179,7 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let mut screen = pr_screen(state.path());
         let effects = press(&mut screen, "jjcwhy?\x07");
-        let (anchor, body, id, key) = post_of(&effects).expect("a post");
+        let (anchor, body, ticket) = post_of(&effects).expect("a post");
         assert_eq!(
             anchor,
             &Anchor::Line {
@@ -188,8 +191,9 @@ mod tests {
                 end: 2,
             }
         );
-        assert_eq!((body, key), ("why?", "pr o/r#7 abc123"));
-        let key = key.to_owned();
+        assert_eq!(body, "why?");
+        let key = "pr o/r#7 abc123";
+        let id = Review::load(state.path(), key).unwrap().comments[0].id;
 
         assert!(
             post_of(&press(&mut screen, "mp")).is_none(),
@@ -199,15 +203,14 @@ mod tests {
 
         let url = "https://github.com/o/r/pull/7#discussion_r1".to_owned();
         let effects = screen.done(&Done::Diff(DiffDone::Posted {
-            key: key.clone(),
-            id,
+            ticket,
             result: Ok(url.clone()),
         }));
         assert!(
             matches!(effects.last(), Some(Effect::Say(s)) if s.ends_with(&url)),
             "{effects:?}"
         );
-        let saved = Review::load(state.path(), &key).unwrap();
+        let saved = Review::load(state.path(), key).unwrap();
         assert_eq!(saved.get(id).unwrap().posted.as_deref(), Some(url.as_str()));
         let again = press(&mut screen, "mp");
         assert!(
@@ -229,12 +232,10 @@ mod tests {
             }
         );
         let effects = press(&mut screen, "Mall good\x07");
-        let (anchor, _, id, key) = post_of(&effects).unwrap();
+        let (anchor, _, ticket) = post_of(&effects).unwrap();
         assert_eq!(anchor, &Anchor::Pr);
-        let key = key.to_owned();
         let effects = screen.done(&Done::Diff(DiffDone::Posted {
-            key,
-            id,
+            ticket,
             result: Err("GitHub said: no".into()),
         }));
         assert!(
@@ -305,17 +306,14 @@ mod tests {
             paths: Vec::new(),
         };
         let loaded = load(&spec, dir.path()).unwrap();
-        let (mut screen, _) = DiffScreen::new(
+        let (mut screen, effects) = DiffScreen::new(
             spec,
             dir.path().into(),
             dir.path().into(),
             Mode::Split,
             Theme::default(),
         );
-        screen.done(&Done::Diff(DiffDone::Loaded {
-            generation: 1,
-            result: Ok(Arc::new(loaded)),
-        }));
+        screen.done(&answer(&effects, Ok(loaded)));
         let effects = press(&mut screen, "jjcx\x07");
         assert!(post_of(&effects).is_none());
         assert!(

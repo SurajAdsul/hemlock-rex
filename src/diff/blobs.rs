@@ -3,7 +3,7 @@
 //! `git cat-file --batch` process; a working-tree side is read from disk.
 
 use super::cache::Blobs;
-use super::patch::{Body, FileDiff, Status};
+use super::patch::{Body, FileDiff, Hunk, Kind, Status};
 use super::source::Patch;
 use crate::forge::{Blob, Forge, RepoId};
 use anyhow::{Context, Result, bail};
@@ -67,16 +67,23 @@ pub fn load_git(patch: &Patch) -> Vec<Contents> {
         .collect()
 }
 
+/// What [`load_pr`] found.
+pub struct PrContents {
+    /// In the patch's file order.
+    pub contents: Vec<Contents>,
+    /// The blobs fetched, for the caller to keep once they're shown.
+    pub fetched: Vec<Blob>,
+    /// Why the forge didn't answer, when it didn't: the files it would
+    /// have filled have no contents, and their folds don't open.
+    pub failed: Option<String>,
+}
+
 /// The contents of every file in a PR's `patch`, in its order, by the blob
 /// ids in its `index` lines, so they're the blobs GitHub diffed: the ones
-/// in `kept` from disk, the rest from the forge in one batch. Also returns
-/// the blobs fetched, for the caller to keep once the contents are shown.
-pub fn load_pr(
-    patch: &Patch,
-    repo: &RepoId,
-    forge: &dyn Forge,
-    kept: &Blobs,
-) -> (Vec<Contents>, Vec<Blob>) {
+/// in `kept` from disk, the rest from the forge in one batch. An id is
+/// abbreviated, so a kept blob it names is used only if it holds every
+/// line the patch shows of it; another blob sharing the prefix doesn't.
+pub fn load_pr(patch: &Patch, repo: &RepoId, forge: &dyn Forge, kept: &Blobs) -> PrContents {
     let text = |f: &&FileDiff| matches!(f.body, Body::Text(_));
     let mut ids: Vec<&str> = patch
         .diff
@@ -91,19 +98,25 @@ pub fn load_pr(
     let mut found: HashMap<&str, Vec<String>> = HashMap::new();
     let mut missing = Vec::new();
     for id in ids {
-        match kept.get(id) {
-            Some(blob) => {
-                found.extend(blob.text.map(|text| (id, lines(text.as_bytes()))));
+        // A kept blob that can't be shown has no lines to check it by.
+        match kept
+            .get(id)
+            .map(|blob| blob.text.map(|t| lines(t.as_bytes())))
+        {
+            Some(None) => {}
+            Some(Some(lines)) if shows(&patch.diff.files, id, &lines) => {
+                found.insert(id, lines);
             }
-            None => missing.push(id),
+            _ => missing.push(id),
         }
     }
-    let fetched = if missing.is_empty() {
-        Vec::new()
+    let (fetched, failed) = if missing.is_empty() {
+        (Vec::new(), None)
     } else {
-        forge
-            .blobs(repo, &missing, MAX_BLOB_BYTES)
-            .unwrap_or_default()
+        match forge.blobs(repo, &missing, MAX_BLOB_BYTES) {
+            Ok(fetched) => (fetched, None),
+            Err(err) => (Vec::new(), Some(err.to_string())),
+        }
     };
     for (id, blob) in missing.iter().zip(&fetched) {
         if let Some(text) = blob.as_ref().and_then(|b| b.text.as_deref()) {
@@ -123,7 +136,39 @@ pub fn load_pr(
             _ => Contents::default(),
         })
         .collect();
-    (contents, fetched.into_iter().flatten().collect())
+    PrContents {
+        contents,
+        fetched: fetched.into_iter().flatten().collect(),
+        failed,
+    }
+}
+
+/// Whether `lines` hold every line the patch shows of blob `id`, at its
+/// line numbers, on each side that names it: the old side's (`Removed`)
+/// context and removed lines, the new side's (`Added`) context and added
+/// ones.
+fn shows(files: &[FileDiff], id: &str, lines: &[String]) -> bool {
+    let at = |no: Option<u32>| {
+        no.and_then(|no| (no as usize).checked_sub(1))
+            .and_then(|at| lines.get(at))
+    };
+    let holds = |hunks: &[Hunk], side: Kind| {
+        hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .all(|line| match (side, line.kind) {
+                (Kind::Removed, Kind::Added) | (Kind::Added, Kind::Removed) => true,
+                (Kind::Removed, _) => at(line.old_no) == Some(&line.text),
+                _ => at(line.new_no) == Some(&line.text),
+            })
+    };
+    files.iter().all(|file| match &file.body {
+        Body::Text(hunks) => {
+            (file.old_id.as_deref() != Some(id) || holds(hunks, Kind::Removed))
+                && (file.new_id.as_deref() != Some(id) || holds(hunks, Kind::Added))
+        }
+        _ => true,
+    })
 }
 
 fn read_worktree(root: &Path, file: &FileDiff) -> Option<Vec<String>> {

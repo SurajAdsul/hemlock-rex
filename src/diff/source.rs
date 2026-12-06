@@ -64,6 +64,8 @@ pub struct PrRev {
     pub head: String,
     /// The head branch's name.
     pub branch: String,
+    /// The base branch's name.
+    pub base: String,
 }
 
 /// An untracked file larger than this is named but not read.
@@ -336,6 +338,7 @@ pub fn pr_patch(item: &ItemRef, fetched: &PrPatch) -> Result<Patch> {
             item: item.clone(),
             head: head.oid.clone(),
             branch: head.branch.clone(),
+            base: head.base.clone(),
         }),
     })
 }

@@ -28,7 +28,7 @@ use clap::Args;
 use layout::Mode;
 use source::{Patch, Source, Spec};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 pub const FEATURE: Feature = Feature {
     id: "diff",
@@ -103,14 +103,58 @@ pub struct Loaded {
     pub contents: Option<Vec<blobs::Contents>>,
 }
 
+/// One load a Diff screen asked for, held by the screen until its next
+/// load or until it closes. The job and each of its answers carry a
+/// [`LoadRef`] to it.
+#[derive(Default)]
+pub struct Load(Arc<()>);
+
+/// Names one [`Load`], and no other in the process: only the screen
+/// holding that load applies an answer, and the loader stops once no
+/// screen does.
+#[derive(Clone)]
+pub struct LoadRef(Weak<()>);
+
+impl Load {
+    pub fn handle(&self) -> LoadRef {
+        LoadRef(Arc::downgrade(&self.0))
+    }
+
+    /// Whether an answer carrying `load` is this load's.
+    pub fn is(&self, load: &LoadRef) -> bool {
+        std::ptr::eq(Arc::as_ptr(&self.0), load.0.as_ptr())
+    }
+}
+
+impl LoadRef {
+    /// Whether a screen still holds the load.
+    fn wanted(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl PartialEq for LoadRef {
+    fn eq(&self, other: &LoadRef) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for LoadRef {}
+
+impl std::fmt::Debug for LoadRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LoadRef")
+    }
+}
+
 /// Background work the Diff screen asks the viewer for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
     Load {
         spec: Spec,
         cwd: PathBuf,
-        /// Echoed in the answer, so a stale load is told apart.
-        generation: u64,
+        /// Echoed in each answer, so only the screen that asked applies it.
+        load: LoadRef,
         /// Whether a PR's patch may come from the cache.
         reuse: pr::Reuse,
     },
@@ -120,11 +164,11 @@ pub enum Job {
         cwd: PathBuf,
         owner: watch::WatcherRef,
     },
-    /// Post comment `id` of the review `key` to the PR.
+    /// Post a comment to the PR; `ticket`, unique in the process, comes
+    /// back with the answer.
     Post {
+        ticket: u64,
         item: ItemRef,
-        key: String,
-        id: u64,
         anchor: Anchor,
         body: String,
     },
@@ -135,7 +179,7 @@ pub enum Done {
     /// A load's stage: a PR's patch comes first with no contents, then
     /// again with them. An error leaves what's shown.
     Loaded {
-        generation: u64,
+        load: LoadRef,
         result: Result<Arc<Loaded>, String>,
     },
     Changed {
@@ -147,8 +191,7 @@ pub enum Done {
     },
     /// The posted comment's URL.
     Posted {
-        key: String,
-        id: u64,
+        ticket: u64,
         result: Result<String, String>,
     },
 }
@@ -178,18 +221,20 @@ pub fn start(
         Job::Load {
             spec,
             cwd,
-            generation,
+            load: to,
             reuse,
         } => {
             std::thread::spawn(move || {
                 let mut answer = |result: Result<Loaded, String>| {
                     let result = result.map(Arc::new);
-                    send(Done::Loaded { generation, result })
+                    let load = to.clone();
+                    send(Done::Loaded { load, result });
                 };
                 match &spec.source {
                     Source::Pr(item) => {
                         let cache = cache::Cache::new(&cache);
-                        pr::load(item, forge.as_ref(), &cache, &reuse, &mut answer);
+                        let wanted = || to.wanted();
+                        pr::load(item, forge.as_ref(), &cache, &reuse, &mut answer, &wanted);
                     }
                     _ => {
                         answer(load(&spec, &cwd).map_err(|err| format!("{err:#}")));
@@ -198,9 +243,8 @@ pub fn start(
             });
         }
         Job::Post {
+            ticket,
             item,
-            key,
-            id,
             anchor,
             body,
         } => {
@@ -208,7 +252,7 @@ pub fn start(
                 let result = forge
                     .post_comment(&item, &anchor, &body)
                     .map_err(|err| err.to_string());
-                send(Done::Posted { key, id, result });
+                send(Done::Posted { ticket, result });
             });
         }
         Job::Watch { cwd, owner } => {
@@ -227,6 +271,22 @@ pub fn start(
             }
         }
     }
+}
+
+/// The answer to the load among `effects`, as the viewer delivers it.
+#[cfg(test)]
+pub fn answer(effects: &[Effect], result: Result<Loaded, String>) -> app::Done {
+    let load = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Fetch(app::Job::Diff(Job::Load { load, .. })) => Some(load.clone()),
+            _ => None,
+        })
+        .expect("a load");
+    app::Done::Diff(Done::Loaded {
+        load,
+        result: result.map(Arc::new),
+    })
 }
 
 /// What `args` compare, read against the repo at `cwd`.
@@ -460,10 +520,7 @@ mod tests {
             panic!("a push")
         };
         let loaded = pr::tests::loaded(&item, &forge, home.path());
-        screen.done(&crate::view::app::Done::Diff(Done::Loaded {
-            generation: 1,
-            result: Ok(Arc::new(loaded)),
-        }));
+        screen.done(&answer(&effects, Ok(loaded)));
         let status = screen.status(jiff::Timestamp::now()).to_string();
         assert!(status.contains("PR o/r#7 · f30.rs"), "{status}");
         let key = |code| ratatui::crossterm::event::KeyEvent::from(code);

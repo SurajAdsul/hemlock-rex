@@ -299,13 +299,15 @@ pub trait Forge: Send + Sync {
     fn checks(&self, pr: &ItemRef) -> Result<Vec<CheckGroup>, ForgeError>;
     /// A job's log as plain text, its tail kept when it's long.
     fn job_log(&self, pr: &ItemRef, job: u64) -> Result<String, ForgeError>;
-    /// The PR's changes as a unified diff, and the head commit they end at.
-    fn patch(&self, pr: &ItemRef) -> Result<PrPatch, ForgeError>;
-    /// The PR's head commit and branches alone, one quick call, to tell
-    /// whether a cached patch is still the PR's.
+    /// The PR's changes as a unified diff, as GitHub has them when it
+    /// answers. It names no commit: a head read before it and another after
+    /// it that agree are what pin it to one.
+    fn diff(&self, pr: &ItemRef) -> Result<String, ForgeError>;
+    /// The PR's head commit and branches, one quick call.
     fn head(&self, pr: &ItemRef) -> Result<PrHead, ForgeError>;
-    /// Each blob in `ids`, in order; `None` for an id that names no blob.
-    /// An id may be abbreviated, as in a patch's `index` line.
+    /// Each blob in `ids`, in order; `None` for an id that names no blob,
+    /// or whose answer didn't say. An id may be abbreviated, as in a
+    /// patch's `index` line.
     fn blobs(
         &self,
         repo: &RepoId,
@@ -318,7 +320,7 @@ pub trait Forge: Send + Sync {
     fn post_comment(&self, pr: &ItemRef, at: &Anchor, body: &str) -> Result<String, ForgeError>;
 }
 
-/// A PR's patch, pinned to the head commit a review comment names.
+/// A PR's diff and the head commit it ends at, which review comments name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrPatch {
     pub diff: String,

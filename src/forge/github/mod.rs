@@ -11,7 +11,7 @@ mod review;
 
 use super::{
     Action, Anchor, Blob, CheckGroup, CloseReason, Depth, Detail, Forge, ForgeError, ItemRef,
-    ItemState, Kind, Listing, MergeMethod, PrHead, PrPatch, RepoId, Rows, Scope, Thread,
+    ItemState, Kind, Listing, MergeMethod, PrHead, RepoId, Rows, Scope, Thread,
 };
 use gh::Gh;
 use serde_json::{Value, json};
@@ -90,8 +90,8 @@ impl Forge for GitHub {
         Ok(detail::log(raw.as_bytes()))
     }
 
-    fn patch(&self, pr: &ItemRef) -> Result<PrPatch, ForgeError> {
-        review::patch(&self.gh, pr)
+    fn diff(&self, pr: &ItemRef) -> Result<String, ForgeError> {
+        review::diff(&self.gh, pr)
     }
 
     fn head(&self, pr: &ItemRef) -> Result<PrHead, ForgeError> {
