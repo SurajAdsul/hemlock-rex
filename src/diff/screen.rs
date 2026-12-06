@@ -156,6 +156,14 @@ enum Back {
     List { selected: usize, id: CommentId },
 }
 
+/// A row seen while widening a selection to its run in one hunk: one of
+/// the run's code lines, a comment row the run goes on over, or the end.
+enum Step {
+    In,
+    Over,
+    Out,
+}
+
 /// What a comment or an ask from here is on: the rows it covers and its
 /// target.
 struct Picked {
@@ -779,30 +787,24 @@ impl DiffScreen {
             .chain(cursor + 1..=to)
             .find(|&row| code(row).is_some())?;
         let wanted = group(code(pivot)?);
-        let same = |row: usize| match self.layout.rows.get(row) {
-            Some(Row::Comment { .. }) => Some(false),
-            _ => code(row).map(|c| group(c) == wanted).filter(|same| *same),
+        let step = |row: usize| match self.layout.rows.get(row) {
+            Some(Row::Comment { .. }) => Step::Over,
+            _ if code(row).is_some_and(|c| group(c) == wanted) => Step::In,
+            _ => Step::Out,
         };
-        let mut first = pivot;
-        let mut row = pivot;
-        while row > from {
-            row -= 1;
-            match same(row) {
-                Some(true) => first = row,
-                Some(false) => {}
-                None => break,
+        let edge = |rows: &mut dyn Iterator<Item = usize>| {
+            let mut edge = pivot;
+            for row in rows {
+                match step(row) {
+                    Step::In => edge = row,
+                    Step::Over => {}
+                    Step::Out => break,
+                }
             }
-        }
-        let mut last = pivot;
-        let mut row = pivot;
-        while row < to {
-            row += 1;
-            match same(row) {
-                Some(true) => last = row,
-                Some(false) => {}
-                None => break,
-            }
-        }
+            edge
+        };
+        let first = edge(&mut (from..pivot).rev());
+        let last = edge(&mut (pivot + 1..=to));
         let codes: Vec<&Code> = (first..=last).filter_map(code).collect();
         Some(Picked {
             from: first,

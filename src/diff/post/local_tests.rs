@@ -193,7 +193,19 @@ fn a_selection_from_a_removed_to_an_added_line_needs_both_the_same() {
     let (state, repo) = (tempfile::tempdir().unwrap(), repo(|_| {}));
     let mut screen = screen(&repo, state.path(), Mode::Split);
     let github = github(&PATCH.replace("+B", "+X"));
-    let effects = press(&mut screen, "ijjVjcboth\x07y");
+    let (inline, to_removed_b, select_to_added_b) = ("i", "jj", "Vj");
+    let (comment, post_and_confirm) = ("cboth", "\x07y");
+    let effects = press(
+        &mut screen,
+        &[
+            inline,
+            to_removed_b,
+            select_to_added_b,
+            comment,
+            post_and_confirm,
+        ]
+        .concat(),
+    );
     let (to, _, _) = post_of(&effects).expect("a post");
     assert!(
         matches!(&to, PostTo::Branch { target: Target::Line { start, end, .. }, .. }
@@ -345,7 +357,12 @@ fn lines_outside_the_local_diffs_hunks_are_refused() {
     });
     let state = tempfile::tempdir().unwrap();
     let mut screen = screen(&repo, state.path(), Mode::Split);
-    let effects = press(&mut screen, "jjjjjj\rjcx\x07");
+    let (to_the_fold, open_it, onto_a_folded_line) = ("jjjjjj", "\r", "j");
+    let (comment, post) = ("cx", "\x07");
+    let effects = press(
+        &mut screen,
+        &[to_the_fold, open_it, onto_a_folded_line, comment, post].concat(),
+    );
     assert!(post_of(&effects).is_none(), "{effects:?}");
     assert!(
         matches!(warned(&effects).as_slice(), [w] if w.starts_with("Not posted: GitHub takes a comment only on lines in one hunk of this diff")
