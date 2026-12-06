@@ -318,3 +318,71 @@ fn a_steps_text_is_its_lines_with_group_titles_and_labels() {
     assert!(text.ends_with("Error: Process completed with exit code 1.\n"));
     assert!(!text.contains("##["));
 }
+
+/// A step of the person's own named "Post …" is a main step: the runner
+/// names a post step "Post " and the name of a step before it.
+#[test]
+fn a_main_step_named_post_gets_its_own_run_line() {
+    let steps = [
+        step(1, "Set up job", Outcome::Passed, "00", "01"),
+        step(2, "Run tests", Outcome::Passed, "01", "05"),
+        step(3, "Post coverage comment", Outcome::Failed, "05", "07"),
+        step(4, "Post Run tests", Outcome::Passed, "07", "08"),
+        step(5, "Complete job", Outcome::Passed, "08", "08"),
+    ];
+    let log = raw(&[
+        "2026-11-13T16:00:00.5Z Current runner version: '2.338.2'",
+        "2026-11-13T16:00:01.2Z ##[group]Run cargo test",
+        "2026-11-13T16:00:01.3Z ##[endgroup]",
+        "2026-11-13T16:00:04.0Z ok",
+        "2026-11-13T16:00:05.4Z ##[group]Run gh pr comment --body-file coverage.md",
+        "2026-11-13T16:00:05.5Z ##[endgroup]",
+        "2026-11-13T16:00:06.0Z ##[error]HTTP 403",
+        "2026-11-13T16:00:07.2Z Post job cleanup.",
+        "2026-11-13T16:00:08.1Z Cleaning up orphan processes",
+    ]);
+    let split = log.split(&steps);
+    assert!(
+        matches!(&split[2].items[0], Item::Group { title, .. } if title.starts_with("Run gh pr comment")),
+        "{:?}",
+        split[2]
+    );
+    assert_eq!(errors(&split[2]), ["HTTP 403"]);
+    assert_eq!(split[1].items.len(), 2, "{:?}", split[1]);
+    assert!(matches!(&split[3].items[0], Item::Line(l) if l.text == "Post job cleanup."));
+}
+
+/// A log cut inside a step still moves on at the next step's `Run` line,
+/// though the step's own `Run` line wasn't kept.
+#[test]
+fn a_cut_log_moves_on_at_the_next_steps_run_line() {
+    let steps = [
+        step(1, "Set up job", Outcome::Passed, "00", "01"),
+        step(2, "Build", Outcome::Passed, "01", "05"),
+        step(3, "Test", Outcome::Failed, "05", "09"),
+        step(4, "Complete job", Outcome::Passed, "09", "09"),
+    ];
+    let text: String = [
+        "2026-11-13T16:00:00.5Z Current runner version: '2.338.2'",
+        "2026-11-13T16:00:01.2Z ##[group]Run make",
+        "2026-11-13T16:00:01.3Z ##[endgroup]",
+        "2026-11-13T16:00:03.0Z building",
+        "2026-11-13T16:00:05.4Z ##[group]Run make test",
+        "2026-11-13T16:00:05.5Z ##[endgroup]",
+        "2026-11-13T16:00:08.0Z ##[error]test failed",
+        "2026-11-13T16:00:09.1Z Cleaning up orphan processes",
+    ]
+    .iter()
+    .map(|l| format!("{l}\n"))
+    .collect();
+    let log = JobLog::parse_keeping(text.as_bytes(), 5);
+    assert_eq!(log.dropped, 3);
+    let split = log.split(&steps);
+    assert_eq!(split[1].items.len(), 1, "{:?}", split[1]);
+    assert!(
+        matches!(&split[2].items[0], Item::Group { title, .. } if title == "Run make test"),
+        "{:?}",
+        split[2]
+    );
+    assert_eq!(errors(&split[2]), ["test failed"]);
+}

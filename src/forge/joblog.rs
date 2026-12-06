@@ -150,14 +150,17 @@ impl JobLog {
     /// composite action's own `Run` line. A composite action repeats the first two for its
     /// inner steps, so an opening line moves to the next step only when
     /// that step had started by the line's time and hadn't finished, and
-    /// never inside `##[start-action]`. Steps carry whole seconds and lines
-    /// fractions, so a line stays with its step through its last second. A
-    /// skipped or queued step has no lines.
+    /// never inside `##[start-action]`; an opening line no step of its kind
+    /// takes goes by its time, as any line does. Steps carry whole seconds
+    /// and lines fractions, so a line stays with its step through its last
+    /// second. A skipped or queued step has no lines.
     pub fn split(&self, steps: &[Step]) -> Vec<StepLog> {
         let mut out: Vec<StepLog> = vec![StepLog::default(); steps.len()];
         let Some(first) = (0..steps.len()).find(|&i| ran(&steps[i])) else {
             return out;
         };
+        let post = posts(steps);
+        let main = |i: usize| steps[i].name != SETUP && steps[i].name != COMPLETE && !post[i];
         let second = |at: Option<jiff::Timestamp>| at.map(|t| t.as_second());
         let fits = |i: usize, t: Option<i64>| {
             let step = &steps[i];
@@ -178,7 +181,8 @@ impl JobLog {
             }
             at
         };
-        let mut begun = false;
+        // A cut log starts after its step's opening line.
+        let mut begun = self.dropped > 0;
         let mut nested = 0usize;
         let mut group: Option<(String, Vec<LogLine>)> = None;
         for line in &self.lines {
@@ -195,19 +199,21 @@ impl JobLog {
             }
             let t = second(line.at);
             let opens = if nested == 0 { opener(line) } else { None };
-            let name = steps[at].name.as_str();
-            let after = |want: &dyn Fn(&Step) -> bool| {
-                (at + 1..steps.len()).find(|&i| want(&steps[i]) && fits(i, t))
+            let after = |want: &dyn Fn(usize) -> bool| {
+                (at + 1..steps.len()).find(|&i| want(i) && fits(i, t))
             };
-            let next = match opens {
-                Some(Opens::Run) if begun || name == SETUP => after(&|s| is_main(&s.name)),
-                Some(Opens::Prepare) if begun => after(&|s| is_main(&s.name)),
-                Some(Opens::Post) if begun || !is_post(name) => after(&|s| is_post(&s.name)),
-                Some(Opens::Complete) => after(&|s| s.name == COMPLETE),
-                _ => t
-                    .filter(|&t| second(steps[at].finished).is_some_and(|end| t > end))
-                    .and_then(|_| after(&|_| true)),
+            let by_time = || {
+                t.filter(|&t| second(steps[at].finished).is_some_and(|end| t > end))
+                    .and_then(|_| after(&|_| true))
             };
+            let by_marker = match opens {
+                Some(Opens::Run) if begun || steps[at].name == SETUP => Some(after(&main)),
+                Some(Opens::Prepare) if begun => Some(after(&main)),
+                Some(Opens::Post) if begun || !post[at] => Some(after(&|i| post[i])),
+                Some(Opens::Complete) => Some(after(&|i| steps[i].name == COMPLETE)),
+                _ => None,
+            };
+            let next = by_marker.flatten().or_else(by_time);
             if let Some(next) = next {
                 close(&mut group, &mut out[at]);
                 at = next;
@@ -241,12 +247,19 @@ fn ran(step: &Step) -> bool {
     !matches!(step.outcome, Outcome::Skipped | Outcome::Queued)
 }
 
-fn is_post(name: &str) -> bool {
-    name.starts_with("Post ")
-}
-
-fn is_main(name: &str) -> bool {
-    name != SETUP && name != COMPLETE && !is_post(name)
+/// Which steps are post steps: the runner names one "Post " and the name
+/// of a step before it, so a step of the person's own named "Post …" isn't
+/// one.
+fn posts(steps: &[Step]) -> Vec<bool> {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            step.name
+                .strip_prefix("Post ")
+                .is_some_and(|main| steps[..i].iter().any(|s| s.name == main))
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
