@@ -14,13 +14,17 @@ target/release/hemlock dev preview            # starts on the list
 target/release/hemlock dev preview page --preset exceptions
 ```
 
-| Key | Action |
-|---|---|
-| 1 2 3 4 | Pick a preset: current, minimal, dense, exceptions |
-| Tab, Shift+Tab | Go to the list, the PR page or its diff |
-| Everything else | What it does in the real screen: move, Enter opens the page, scroll, and so on |
+Every key does what it does in the real screen: digits type into the list's filter, Tab and 1-5 pick the page's tabs, and so on. The preview's own keys follow Ctrl+X, which no screen uses:
 
-The line under the screen names the preset, `ui.toml` and the snapshot. Actions and comment posts are refused: the preview is read only.
+| Keys | Action |
+|---|---|
+| Ctrl+X, then 1 2 3 4 | Pick a preset: current, minimal, dense, exceptions |
+| Ctrl+X, then Tab or Shift+Tab | Go to the list, the PR page or its diff |
+| Esc, or any other key | Leave the preview's keys; any other key also goes to the screen |
+
+After Ctrl+X, the preview's keys stay on, so Ctrl+X 1 2 3 4 shows each preset in turn. The line under the screen lists them while they're on. Otherwise it names the preset, `ui.toml` and the snapshot.
+
+The preview is read only. Merge, approve and the other actions, and posting diff comments, are refused. Sending to an agent (`s` on the page, Ctrl+S on the list, `@` in the diff) says "Sending is off in the preview". Opening a link in the browser and copying still work.
 
 ## Tune a preset with ui.toml
 
@@ -46,4 +50,4 @@ target/release/hemlock dev preview --record owner/repo
 
 Later runs use the snapshot saved last. `--snapshot owner/repo` picks a saved one and `--snapshot bundled` the built-in one: cli/cli#15111's page, threads and checks from the test fixtures, sixteen made-up PRs in every state around it, and a two-file diff.
 
-While it runs, the viewer's own page, patch and comment caches go to a temp folder that's removed on exit, so nothing from a snapshot lands in the real caches.
+While it runs, the viewer's own page, patch and comment caches go to a private temp folder (`hemlock-preview-*`), so nothing from a snapshot lands in the real caches. The folder is removed on exit, and on a crash. A preview whose pane is killed can't remove it, so the next preview removes any such folder a day old.

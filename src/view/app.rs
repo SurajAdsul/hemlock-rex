@@ -1574,7 +1574,7 @@ mod tests {
     #[test]
     fn the_preview_draws_the_snapshot_through_its_own_forge_and_switches_presets_and_screens() {
         use crate::dev::preview::View;
-        use ratatui::crossterm::event::KeyCode;
+        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
         let home = tempfile::tempdir().unwrap();
         let (mut app, rx) = preview_app(home.path(), View::List);
         let list = until_shown(&mut app, &rx, "✓ CI");
@@ -1582,12 +1582,16 @@ mod tests {
             list.lines().last().unwrap().contains("preview  1 current"),
             "{list}"
         );
+        let ctrl_x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        press_event(&mut app, ctrl_x);
         press_key(&mut app, KeyCode::Char('4'));
         let exceptions = shown(&app);
         assert!(!exceptions.contains("✓ CI"), "{exceptions}");
         assert!(exceptions.lines().last().unwrap().contains("4 exceptions"));
+        press_key(&mut app, KeyCode::Esc);
         press_key(&mut app, KeyCode::Down);
         assert!(shown(&app).contains("▌"), "arrows still move the cursor");
+        press_event(&mut app, ctrl_x);
         press_key(&mut app, KeyCode::Tab);
         until_shown(&mut app, &rx, "How did you test this change?");
         press_key(&mut app, KeyCode::Tab);
@@ -1595,6 +1599,37 @@ mod tests {
         assert!(diff.contains("develop.go"), "{diff}");
         press_key(&mut app, KeyCode::Tab);
         until_shown(&mut app, &rx, "Pull requests 16");
+    }
+
+    #[test]
+    fn under_the_preview_digits_and_tab_still_reach_the_filter_and_the_page() {
+        use crate::dev::preview::View;
+        use ratatui::crossterm::event::KeyCode;
+        let home = tempfile::tempdir().unwrap();
+        let (mut list, rx) = preview_app(home.path(), View::List);
+        until_shown(&mut list, &rx, "✓ CI");
+        for c in "1519".chars() {
+            press_key(&mut list, KeyCode::Char(c));
+        }
+        let filtered = shown(&list);
+        assert!(filtered.contains("1519"), "{filtered}");
+        assert!(filtered.contains("#15190"), "{filtered}");
+        assert!(!filtered.contains("#15187"), "{filtered}");
+        assert!(filtered.lines().last().unwrap().contains("1 current"));
+
+        let (mut page, rx) = preview_app(home.path(), View::Page);
+        until_shown(&mut page, &rx, "How did you test this change?");
+        press_key(&mut page, KeyCode::Char('3'));
+        let comments = until_shown(&mut page, &rx, "unresolved · outdated");
+        assert!(!comments.contains("How did you test"), "{comments}");
+        assert!(comments.lines().last().unwrap().contains("1 current"));
+        press_key(&mut page, KeyCode::Tab);
+        let next = shown(&page);
+        assert!(
+            !next.contains("unresolved · outdated"),
+            "tab moves on: {next}"
+        );
+        assert!(next.lines().last().unwrap().contains("page"), "{next}");
     }
 
     fn asked(fake: &Fake) -> Vec<String> {

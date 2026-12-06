@@ -1,5 +1,6 @@
 //! The design preview: the real list, page and diff screens drawn from a
-//! snapshot. Keys 1-4 pick a preset, Tab cycles the screens, and
+//! snapshot. Ctrl+X leads the preview's own keys (1-4 pick a preset, Tab
+//! cycles the screens), so every bare key stays the screen's, and
 //! `ui.toml`, laid over the preset, reloads when it's saved.
 
 use super::snapshot::Snapshot;
@@ -54,6 +55,9 @@ pub struct Preview {
     snap: Arc<Snapshot>,
     /// Where the snapshot came from, for the preview's line.
     source: String,
+    /// Ctrl+X was pressed: 1-4 and Tab are the preview's until Esc or
+    /// another key.
+    armed: bool,
 }
 
 impl Preview {
@@ -74,6 +78,7 @@ impl Preview {
             view,
             snap,
             source,
+            armed: false,
         };
         preview.read();
         preview
@@ -88,17 +93,29 @@ impl Preview {
         self.open(self.view)
     }
 
-    /// Takes 1-4 (a preset) and Tab or Shift+Tab (the next or previous
-    /// screen); `None` leaves the key to the screen.
+    /// Takes Ctrl+X, which no screen binds, and after it 1-4 (a preset)
+    /// and Tab or Shift+Tab (the next or previous screen) until Esc, Ctrl+X
+    /// again, or another key, which goes on to the screen. `None` leaves
+    /// the key to the screen.
     pub fn key(&mut self, key: KeyEvent) -> Option<Vec<Effect>> {
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            return None;
+        let lead = key.code == KeyCode::Char('x') && key.modifiers == KeyModifiers::CONTROL;
+        if !self.armed {
+            self.armed = lead;
+            return lead.then(Vec::new);
         }
+        let plain = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match key.code {
-            KeyCode::Char(c @ '1'..='4') => {
+            _ if lead => {
+                self.armed = false;
+                Some(Vec::new())
+            }
+            KeyCode::Esc => {
+                self.armed = false;
+                Some(Vec::new())
+            }
+            KeyCode::Char(c @ '1'..='4') if plain => {
                 self.preset = Preset::ALL[usize::from(c as u8 - b'1')];
                 self.apply();
                 Some(Vec::new())
@@ -111,7 +128,10 @@ impl Preview {
                 self.view = self.view.step(-1);
                 Some(self.open(self.view))
             }
-            _ => None,
+            _ => {
+                self.armed = false;
+                None
+            }
         }
     }
 
@@ -180,14 +200,19 @@ impl Preview {
             None => format!("+ {} from {ui} ", self.overrides.len()),
         };
         spans.push(Span::raw(rest).fg(Color::DarkGray));
+        if self.armed {
+            // What the next key does first, as a narrow line cuts the end.
+            spans.insert(
+                2,
+                Span::raw("1-4 preset · tab list/page/diff · esc done ").fg(Color::Magenta),
+            );
+        }
         spans.push(
-            Span::raw(format!(
-                "· {} · {} · 1-4 preset · tab list/page/diff",
-                self.view.name(),
-                self.source
-            ))
-            .fg(Color::DarkGray),
+            Span::raw(format!("· {} · {}", self.view.name(), self.source)).fg(Color::DarkGray),
         );
+        if !self.armed {
+            spans.push(Span::raw(" · ^x preview keys").fg(Color::DarkGray));
+        }
         Line::from(fit(spans, width))
     }
 

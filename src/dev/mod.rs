@@ -20,8 +20,8 @@ use tempfile::TempDir;
 #[derive(Subcommand)]
 pub enum Cmd {
     /// Draw the PR list, page and diff from a snapshot, with no network,
-    /// to try designs: 1-4 pick a preset, tab cycles the screens, and
-    /// ui.toml in the config dir reloads on save.
+    /// to try designs: ctrl+x then 1-4 picks a preset, ctrl+x then tab
+    /// cycles the screens, and ui.toml in the config dir reloads on save.
     Preview(PreviewArgs),
 }
 

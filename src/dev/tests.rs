@@ -188,18 +188,39 @@ fn preview(home: &std::path::Path) -> Preview {
     )
 }
 
+fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
 #[test]
-fn keys_one_to_four_pick_a_preset_and_tab_cycles_list_page_diff() {
+fn bare_keys_are_the_screens_and_ctrl_x_leads_the_previews_own() {
     let home = tempfile::tempdir().unwrap();
     let mut p = preview(home.path());
     assert_eq!(p.design(), Preset::Current.design());
+    // Digits type into the filter, Tab and 1-5 pick the page's tabs.
+    for code in [
+        KeyCode::Char('2'),
+        KeyCode::Tab,
+        KeyCode::BackTab,
+        KeyCode::Down,
+    ] {
+        assert!(p.key(key(code)).is_none(), "{code:?} is the screen's");
+    }
+    assert_eq!(p.design(), Preset::Current.design());
+    assert!(p.line(200).to_string().contains("^x preview keys"));
+
+    assert!(p.key(ctrl('x')).is_some_and(|e| e.is_empty()));
+    assert!(
+        p.line(200).to_string().contains("1-4 preset"),
+        "{}",
+        p.line(200)
+    );
+    // Armed, it stays so: presets and screens one after another.
     for (c, preset) in ['1', '2', '3', '4'].into_iter().zip(Preset::ALL) {
         assert!(p.key(key(KeyCode::Char(c))).is_some_and(|e| e.is_empty()));
         assert_eq!(p.design(), preset.design());
         assert!(p.line(200).to_string().contains(preset.name()));
     }
-    assert!(p.key(key(KeyCode::Char('5'))).is_none(), "5 is the page's");
-    assert!(p.key(key(KeyCode::Down)).is_none());
     let kinds = |effects: Vec<Effect>| -> Vec<&'static str> {
         effects
             .iter()
@@ -225,6 +246,13 @@ fn keys_one_to_four_pick_a_preset_and_tab_cycles_list_page_diff() {
         kinds(p.key(key(KeyCode::BackTab)).unwrap()),
         ["replace", "push", "open"]
     );
+    // Esc puts it away; so does any other key, which goes on to the screen.
+    assert!(p.key(key(KeyCode::Esc)).is_some_and(|e| e.is_empty()));
+    assert!(p.key(key(KeyCode::Char('1'))).is_none());
+    assert!(p.key(ctrl('x')).is_some());
+    assert!(p.key(key(KeyCode::Char('j'))).is_none());
+    assert!(p.key(key(KeyCode::Char('1'))).is_none());
+    assert!(p.line(200).to_string().contains("^x preview keys"));
 }
 
 /// Writes `text` to `path` with a modified time `secs` past the epoch, so
@@ -249,10 +277,12 @@ fn ui_toml_overrides_the_preset_and_a_bad_one_keeps_the_last_good_look() {
     };
     assert_eq!(p.design(), want);
     // A preset key keeps the overrides.
+    p.key(ctrl('x'));
     p.key(key(KeyCode::Char('2')));
     assert_eq!(p.design().rows, design::Rows::OneLine);
     assert_eq!(p.design().colour, Preset::Minimal.design().colour);
     p.key(key(KeyCode::Char('1')));
+    p.key(key(KeyCode::Esc));
 
     save(&ui, "rows = \"three-line\"\n", 1001);
     p.poll();
