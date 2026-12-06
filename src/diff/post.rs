@@ -41,7 +41,7 @@ pub enum PostTo {
     /// in one hunk of that PR's diff at that head, the same; a file note
     /// only if its file is in that diff.
     Branch {
-        lookup: Lookup,
+        lookup: Box<Lookup>,
         pr: OpenPr,
         target: Target,
         shown: Vec<Quoted>,
@@ -233,7 +233,7 @@ pub fn start(
             shown,
         }) => match found {
             Some((asked, pr)) if *asked == lookup => PostTo::Branch {
-                lookup,
+                lookup: Box::new(lookup),
                 pr: pr.clone(),
                 target,
                 shown,
