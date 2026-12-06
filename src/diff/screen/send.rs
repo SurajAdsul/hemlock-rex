@@ -1,5 +1,5 @@
 //! `S`: the draft comments and notes go to the agent as one review, with
-//! the verdict picked; and `q` asks again while any are unsent. Ported from
+//! the verdict picked; and leaving asks again while any are unsent. Ported from
 //! leaf's `open_verdict`, `send_review` and `ask_quit` (diffview.rs).
 
 use super::*;
@@ -15,15 +15,29 @@ impl DiffScreen {
             .count()
     }
 
-    /// `q`: `leave`, unless drafts are unsent and this isn't the second
-    /// `q` in a row; they're kept either way.
-    pub(super) fn ask_quit(&mut self, leave: Effect) -> Vec<Effect> {
+    /// `key`, which leaves the diff: `leave`, unless drafts are unsent
+    /// and this isn't the second `key` in a row; they're kept either way.
+    pub(super) fn ask_quit(&mut self, key: KeyEvent, leave: Effect) -> Vec<Effect> {
         let unsent = self.unsent();
-        if unsent > 0 && !self.quit_armed {
-            self.quit_armed = true;
+        if unsent > 0 && self.quit_armed != Some(key.code) {
+            self.quit_armed = Some(key.code);
             let notes = if unsent == 1 { "1 note" } else { "notes" };
+            let name = match key.code {
+                KeyCode::Char(c) => c.to_string(),
+                KeyCode::Esc => "esc".into(),
+                KeyCode::Left => "←".into(),
+                KeyCode::Right => "→".into(),
+                KeyCode::Tab => "tab".into(),
+                KeyCode::BackTab => "shift+tab".into(),
+                other => other.to_string(),
+            };
+            let leaves = if matches!(leave, Effect::Quit) {
+                "quits"
+            } else {
+                "leaves"
+            };
             return vec![Effect::Say(format!(
-                "{notes} not sent yet: S sends the review, q again quits and keeps them"
+                "{notes} not sent yet: S sends the review, {name} again {leaves} and keeps them"
             ))];
         }
         vec![leave]

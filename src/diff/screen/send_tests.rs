@@ -194,3 +194,56 @@ fn notes_written_out_of_order_go_in_diff_order() {
     let (a, b) = (text.find("## src/a.rs"), text.find("## src/b.rs"));
     assert!(a.is_some() && a < b, "{text}");
 }
+
+#[test]
+fn esc_with_unsent_notes_asks_again_as_q_does() {
+    let (_repo, mut screen) = rust_screen();
+    to_text(&mut screen, "retries = 5");
+    typed(&mut screen, "cwhy?");
+    press(&mut screen, KeyCode::Enter);
+    let effects = press(&mut screen, KeyCode::Esc);
+    assert!(
+        matches!(effects.as_slice(), [Effect::Say(s)] if s == "1 note not sent yet: S sends the review, esc again quits and keeps them"),
+        "{effects:?}"
+    );
+    assert!(matches!(
+        press(&mut screen, KeyCode::Esc).as_slice(),
+        [Effect::Quit]
+    ));
+}
+
+#[test]
+fn a_prs_tab_keys_with_unsent_notes_ask_again_before_leaving_the_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let (screen, _) = super::tests::pr_screen(dir.path(), "aaaaaaa111");
+    let mut screen = screen.pushed(None);
+    typed(&mut screen, "Mlooks fine");
+    press(&mut screen, KeyCode::Enter);
+    for (code, name) in [
+        (KeyCode::Char('1'), "1"),
+        (KeyCode::Left, "←"),
+        (KeyCode::Tab, "tab"),
+    ] {
+        let effects = press(&mut screen, code);
+        assert!(
+            matches!(effects.as_slice(), [Effect::Say(s)]
+                if *s == format!("1 note not sent yet: S sends the review, {name} again leaves and keeps them")),
+            "{effects:?}"
+        );
+    }
+    assert!(matches!(
+        press(&mut screen, KeyCode::Tab).as_slice(),
+        [Effect::PopKey(key)] if key.code == KeyCode::Right
+    ));
+}
+
+#[test]
+fn the_help_says_tab_goes_to_the_prs_next_tab_from_its_code_tab() {
+    let (_repo, mut screen) = rust_screen();
+    key(&mut screen, '?');
+    let help = shown(&screen, 120, 60).join("\n");
+    assert!(
+        help.contains("tab  O") && help.contains("overview of every file (O from a PR's Code tab)"),
+        "{help}"
+    );
+}

@@ -63,8 +63,9 @@ pub struct DiffScreen {
     /// The overview of every file (tab), on this row: 0 is the whole
     /// change, then one per file. Boxes and lists open over it.
     overview: Option<usize>,
-    /// `q` was pressed with drafts unsent, so the next `q` leaves.
-    quit_armed: bool,
+    /// This key, which leaves, was pressed with drafts unsent, so pressing
+    /// it again leaves.
+    quit_armed: Option<KeyCode>,
     overlay: Overlay,
     outline: Outline,
     /// The last load asked for; answers to any other are dropped.
@@ -244,7 +245,7 @@ impl DiffScreen {
             select_from: None,
             jumped: false,
             overview: None,
-            quit_armed: false,
+            quit_armed: None,
             overlay: Overlay::None,
             outline: Outline {
                 shown: false,
@@ -1241,15 +1242,17 @@ impl DiffScreen {
         let half = self.page() / 2;
         match key.code {
             KeyCode::Char('c') if ctrl => return vec![Effect::Quit],
-            KeyCode::Char('q') if self.back => return self.ask_quit(Effect::Pop),
-            KeyCode::Char('q') => return self.ask_quit(Effect::Quit),
+            KeyCode::Char('q') if self.back => return self.ask_quit(key, Effect::Pop),
+            KeyCode::Char('q') => return self.ask_quit(key, Effect::Quit),
             KeyCode::Char('S') => return self.open_verdict(),
-            KeyCode::Char('1'..='4') if self.in_pr_tabs() => return vec![Effect::PopKey(key)],
+            KeyCode::Char('1'..='4') if self.in_pr_tabs() => {
+                return self.ask_quit(key, Effect::PopKey(key));
+            }
             KeyCode::Left | KeyCode::BackTab if self.in_pr_tabs() => {
-                return vec![Effect::PopKey(KeyEvent::from(KeyCode::Left))];
+                return self.ask_quit(key, Effect::PopKey(KeyEvent::from(KeyCode::Left)));
             }
             KeyCode::Right | KeyCode::Tab if self.in_pr_tabs() => {
-                return vec![Effect::PopKey(KeyEvent::from(KeyCode::Right))];
+                return self.ask_quit(key, Effect::PopKey(KeyEvent::from(KeyCode::Right)));
             }
             KeyCode::Char('d') if ctrl => self.scroll_by(half),
             KeyCode::Char('u') if ctrl => self.scroll_by(-half),
@@ -1336,8 +1339,8 @@ impl DiffScreen {
                 };
             }
             KeyCode::Esc if self.select_from.is_some() => self.select_from = None,
-            KeyCode::Esc if self.back => return vec![Effect::Pop],
-            KeyCode::Esc => return vec![Effect::Quit],
+            KeyCode::Esc if self.back => return self.ask_quit(key, Effect::Pop),
+            KeyCode::Esc => return self.ask_quit(key, Effect::Quit),
             KeyCode::Char('c' | 'C') => return self.open_box(false),
             KeyCode::Char('F') => {
                 let Some(path) = self.current_file().and_then(|f| self.path_of(f)) else {
@@ -2301,7 +2304,10 @@ const HELP: &[(&str, &str)] = &[
         "F  M",
         "note on this file, or on the whole change (again: edit it)",
     ),
-    ("tab  O", "overview of every file: notes, viewed marks"),
+    (
+        "tab  O",
+        "overview of every file (O from a PR's Code tab): notes, viewed marks",
+    ),
     (
         "m",
         "comments: jump, send to the agent, post to GitHub (g), edit, delete, copy",
@@ -2317,7 +2323,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "q  esc",
-        "quit; q asks again while notes are unsent, esc first clears a selection",
+        "quit; asks again while notes are unsent; esc first clears a selection",
     ),
     ("ctrl+c", "quit at once"),
 ];
@@ -2399,8 +2405,8 @@ impl Screen for DiffScreen {
         } else {
             self.normal_key(key)
         };
-        if key.code != KeyCode::Char('q') {
-            self.quit_armed = false;
+        if self.quit_armed != Some(key.code) {
+            self.quit_armed = None;
         }
         effects.extend(self.release_held());
         effects

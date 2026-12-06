@@ -270,7 +270,7 @@ The diff shows old and new side by side. `--inline` shows one column, with remov
 | @, Ctrl+Enter | Ask an agent about the line or the selection |
 | r | Reload |
 | ? | Show the keys |
-| q | Quit, or go back to the PR you came from |
+| q, Esc | Quit, or go back to the PR you came from; with notes not sent yet, press it again. Esc first clears a selection |
 
 A file stays viewed until it changes. A place counts lines on the new side, and `(old)` marks an old-side line: `app.rs:8 (old)-6` runs from removed line 8 to new line 6. The outline needs a language that HemLock parses. In the outline sidebar, j k move, Enter jumps, Esc returns to the diff, and `t` closes it. In the file list and the outline overlay, type to filter, ↑ ↓ or Ctrl+N Ctrl+P move, Enter jumps, and Esc closes.
 
