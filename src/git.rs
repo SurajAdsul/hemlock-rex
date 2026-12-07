@@ -196,8 +196,9 @@ fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Opti
     let mut fields = refs.trim_end().split('\0');
     let mut field = || fields.next().unwrap_or_default();
     let (push_remote, push, up_remote, up_ref) = (field(), field(), field(), field());
+    // A key set twice takes its last value, as git reads it.
     let setting = |key: &str| {
-        config.lines().find_map(|line| {
+        config.lines().rev().find_map(|line| {
             let (k, v) = line.split_once(' ')?;
             (k == key).then(|| v.trim())
         })
@@ -608,6 +609,25 @@ mod tests {
             goes(dir, "tri", &settings),
             tracked("up/r", "feature-y", false)
         );
+    }
+
+    #[test]
+    fn a_setting_given_twice_takes_its_last_value() {
+        let dir = pushing_repo();
+        let dir = dir.path();
+        // This temp repo's own config: current, then nothing, which wins,
+        // so git sends the branch nowhere and it only tracks.
+        for how in ["current", "nothing"] {
+            let add = ["config", "--add", "push.default", how];
+            let out = test_git(dir).args(add).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        let settings = [
+            ("remote", "upstream"),
+            ("merge", "refs/heads/main"),
+            ("pushRemote", "origin"),
+        ];
+        assert_eq!(goes(dir, "tri", &settings), tracked("up/r", "main", true));
     }
 
     #[test]
