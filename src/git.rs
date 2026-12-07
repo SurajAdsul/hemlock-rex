@@ -203,10 +203,15 @@ fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Opti
         })
     };
     let of_branch = |name: &str| setting(&format!("branch.{branch}.{name}"));
+    // Where commits sent to `remote` land: its pushurl when it has one.
+    let sent_to = |remote: &str| match setting(&format!("remote.{remote}.pushurl")) {
+        Some(url) => url_of(url),
+        None => url_of(remote),
+    };
     let pushed = push
         .strip_prefix(&format!("refs/remotes/{push_remote}/"))
         .filter(|_| !push_remote.is_empty())
-        .and_then(|name| Some((url_of(push_remote)?, name.to_owned(), true)))
+        .and_then(|name| Some((sent_to(push_remote)?, name.to_owned(), true)))
         .or_else(|| {
             if push_remote.is_empty() {
                 return None;
@@ -222,11 +227,11 @@ fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Opti
             } else {
                 return None;
             };
-            Some((url_of(push_remote)?, name.to_owned(), true))
+            Some((sent_to(push_remote)?, name.to_owned(), true))
         })
         .or_else(|| {
             let name = up_ref.strip_prefix("refs/heads/")?;
-            Some((url_of(up_remote)?, name.to_owned(), name == branch))
+            Some((sent_to(up_remote)?, name.to_owned(), name == branch))
         });
     let Some((repo, name, own)) = pushed else {
         return Ok(None);
@@ -603,6 +608,17 @@ mod tests {
             goes(dir, "tri", &settings),
             tracked("up/r", "feature-y", false)
         );
+    }
+
+    #[test]
+    fn a_remotes_pushurl_is_where_its_branches_go() {
+        let dir = pushing_repo();
+        let dir = dir.path();
+        let pushurl = ["remote.upstream.pushurl", "https://github.com/fork/r.git"];
+        let out = test_git(dir).arg("config").args(pushurl).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let settings = [("remote", "upstream"), ("merge", "refs/heads/pu")];
+        assert_eq!(goes(dir, "pu", &settings), at("fork/r", "pu", false));
     }
 
     #[test]
