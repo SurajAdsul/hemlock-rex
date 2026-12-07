@@ -146,6 +146,11 @@ pub struct Pushed {
     /// It's that repo's default branch: the one a remote's `HEAD` for the
     /// repo names, or with none known, `main` or `master`.
     pub default: bool,
+    /// It's this branch's own: git pushes it there, or it has the local
+    /// branch's name. A branch started from another (`git checkout -b fix
+    /// origin/feature-x`) only tracks that one, which git's default
+    /// `simple` won't push it to, so its PR isn't this branch's.
+    pub own: bool,
 }
 
 /// Where `branch` of the repo holding `dir` goes on GitHub: where git
@@ -201,7 +206,7 @@ fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Opti
     let pushed = push
         .strip_prefix(&format!("refs/remotes/{push_remote}/"))
         .filter(|_| !push_remote.is_empty())
-        .and_then(|name| Some((url_of(push_remote)?, name.to_owned())))
+        .and_then(|name| Some((url_of(push_remote)?, name.to_owned(), true)))
         .or_else(|| {
             if push_remote.is_empty() {
                 return None;
@@ -217,13 +222,13 @@ fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Opti
             } else {
                 return None;
             };
-            Some((url_of(push_remote)?, name.to_owned()))
+            Some((url_of(push_remote)?, name.to_owned(), true))
         })
         .or_else(|| {
             let name = up_ref.strip_prefix("refs/heads/")?;
-            Some((url_of(up_remote)?, name.to_owned()))
+            Some((url_of(up_remote)?, name.to_owned(), name == branch))
         });
-    let Some((repo, name)) = pushed else {
+    let Some((repo, name, own)) = pushed else {
         return Ok(None);
     };
     let named_default = heads.lines().find_map(|line| {
@@ -242,6 +247,7 @@ fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Opti
         repo,
         branch: name,
         default,
+        own,
     }))
 }
 
@@ -504,9 +510,9 @@ mod tests {
     }
 
     /// Makes branch `name` in `dir` with these `branch.<name>.*` settings,
-    /// and says where it goes: repo, branch, and whether that's the
-    /// default branch.
-    fn goes(dir: &Path, name: &str, settings: &[(&str, &str)]) -> Option<(String, String, bool)> {
+    /// and says where it goes: repo, branch, whether that's the default
+    /// branch, and whether it's the branch's own.
+    fn goes(dir: &Path, name: &str, settings: &[(&str, &str)]) -> Option<Goes> {
         let out = test_git(dir).args(["branch", name]).output().unwrap();
         assert!(out.status.success(), "{out:?}");
         for (key, value) in settings {
@@ -519,11 +525,19 @@ mod tests {
         }
         pushed_to_with(|| test_git(dir), name)
             .unwrap()
-            .map(|p| (p.repo.to_string(), p.branch, p.default))
+            .map(|p| (p.repo.to_string(), p.branch, p.default, p.own))
     }
 
-    fn at(repo: &str, branch: &str, default: bool) -> Option<(String, String, bool)> {
-        Some((repo.to_owned(), branch.to_owned(), default))
+    type Goes = (String, String, bool, bool);
+
+    /// Goes to `branch` of `repo`, its own.
+    fn at(repo: &str, branch: &str, default: bool) -> Option<Goes> {
+        Some((repo.to_owned(), branch.to_owned(), default, true))
+    }
+
+    /// Only tracks `branch` of `repo`, a branch of another name.
+    fn tracked(repo: &str, branch: &str, default: bool) -> Option<Goes> {
+        Some((repo.to_owned(), branch.to_owned(), default, false))
     }
 
     #[test]
@@ -559,10 +573,36 @@ mod tests {
         );
         assert_eq!(
             goes(dir, "from-main", &tracking("origin", "refs/heads/main")),
-            at("o/r", "main", true),
+            tracked("o/r", "main", true),
             "started from origin/main and not pushed: it tracks the default branch"
         );
+        assert_eq!(
+            goes(dir, "fix", &tracking("origin", "refs/heads/feature-x")),
+            tracked("o/r", "feature-x", false),
+            "started from a colleague's branch, which git's simple won't send fix to"
+        );
         assert_eq!(goes(dir, "loose", &[]), None);
+    }
+
+    #[test]
+    fn a_triangular_branch_that_git_wont_send_anywhere_only_tracks() {
+        let dir = pushing_repo();
+        let dir = dir.path();
+        // This temp repo's own config, as a user who set it would have.
+        let out = test_git(dir)
+            .args(["config", "push.default", "upstream"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let settings = [
+            ("remote", "upstream"),
+            ("merge", "refs/heads/feature-y"),
+            ("pushRemote", "origin"),
+        ];
+        assert_eq!(
+            goes(dir, "tri", &settings),
+            tracked("up/r", "feature-y", false)
+        );
     }
 
     #[test]
@@ -584,11 +624,11 @@ mod tests {
         let tracking = |branch| [("remote", "origin"), ("merge", branch)];
         assert_eq!(
             goes(dir, "on-trunk", &tracking("refs/heads/trunk")),
-            at("o/r", "trunk", true)
+            tracked("o/r", "trunk", true)
         );
         assert_eq!(
             goes(dir, "on-main", &tracking("refs/heads/main")),
-            at("o/r", "main", false),
+            tracked("o/r", "main", false),
             "origin's HEAD says main isn't its default"
         );
     }

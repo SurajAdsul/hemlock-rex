@@ -321,7 +321,8 @@ fn a_fork_branch_finds_its_pr_by_the_owner_and_name_it_tracks() {
     let repo = repo(|repo| {
         repo.git(&["remote", "set-url", "origin", "https://github.com/me/r.git"]);
         repo.git(&["remote", "add", "upstream", "https://github.com/o/r.git"]);
-        tracks(repo, "origin", "topic");
+        repo.git(&["branch", "-m", "feature", "topic"]);
+        tracks_as(repo, "topic", "origin", "topic");
     });
     let state = tempfile::tempdir().unwrap();
     let mut screen = screen(&repo, state.path(), Mode::Split);
@@ -500,6 +501,33 @@ fn a_branch_on_the_repos_default_branch_has_no_pr_of_its_own_to_post_to() {
             .iter()
             .any(|e| matches!(e, Effect::Fetch(Job::Diff(DiffJob::FindPr { .. })))),
         "GitHub isn't asked: {effects:?}"
+    );
+}
+
+/// review-3's stacked-branch probe: `fix`, started from a colleague's
+/// origin/feature-x and never sent up, looked up and could post to the
+/// colleague's PR.
+#[test]
+fn a_branch_started_from_another_feature_branch_doesnt_find_that_branchs_pr() {
+    let repo = repo(|repo| {
+        repo.git(&["branch", "-m", "feature", "fix"]);
+        tracks_as(repo, "fix", "origin", "feature-x");
+    });
+    let state = tempfile::tempdir().unwrap();
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let effects = press(&mut screen, "Fnote\x07");
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Fetch(Job::Diff(DiffJob::FindPr { .. })))),
+        "looked up someone else's PR: {effects:?}"
+    );
+    assert_eq!(
+        warned(&effects),
+        [
+            "Not posted: fix only tracks feature-x, a branch of another name, so that branch's \
+             PR isn't fix's; push fix to a branch of its own first (git push -u origin fix)"
+        ]
     );
 }
 
