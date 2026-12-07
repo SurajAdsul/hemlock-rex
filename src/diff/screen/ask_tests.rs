@@ -348,33 +348,207 @@ fn a_selection_paints_every_row_it_covers_across_the_pane_folds_and_cursor_inclu
     }
 }
 
-#[test]
-fn a_selection_over_two_hunks_is_clipped_to_the_cursors_hunk_and_shown_clipped() {
-    let (_repo, mut screen) = two_hunks(Mode::Inline);
-    to_text(&mut screen, "LINE 5");
-    key(&mut screen, 'V');
-    to_text(&mut screen, "line 36");
-    key(&mut screen, '@');
-    let Overlay::Input {
-        purpose: Purpose::Ask(Spot { target, .. }),
-        ..
-    } = &screen.overlay
-    else {
-        panic!("no ask box");
-    };
-    assert_eq!(target.place(), "src/lib.rs:32-36", "the cursor's hunk only");
+/// `40` lines, `line 1` to `line 40`, with the lines numbered in `changed`
+/// changed to capitals.
+fn changed_lines(
+    changed: &[u32],
+    mode: Mode,
+) -> (crate::diff::source::tests::TempRepo, DiffScreen) {
+    let old: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+    let new: String = (1..=40)
+        .map(|n| {
+            if changed.contains(&n) {
+                format!("LINE {n}\n")
+            } else {
+                format!("line {n}\n")
+            }
+        })
+        .collect();
+    repo_screen(&old, &new, mode)
+}
+
+/// The patch text of lines `from..=to` of a `changed_lines` file, as one
+/// hunk under `header`.
+fn hunk_text(header: &str, from: u32, to: u32, changed: &[u32]) -> String {
+    let mut out = header.to_owned();
+    for n in from..=to {
+        if changed.contains(&n) {
+            out.push_str(&format!("\n-line {n}\n+LINE {n}"));
+        } else {
+            out.push_str(&format!("\n line {n}"));
+        }
+    }
+    out
+}
+
+/// The ask box's target, which `@` or `c` opened.
+fn box_target(screen: &DiffScreen) -> &Target {
+    match &screen.overlay {
+        Overlay::Input {
+            purpose: Purpose::Ask(Spot { target, .. }) | Purpose::Comment(Spot { target, .. }),
+            ..
+        } => target,
+        _ => panic!("no box"),
+    }
+}
+
+/// The new line numbers of the selection's first and last rows.
+fn selection_ends(screen: &DiffScreen) -> (Option<u32>, Option<u32>) {
     let (from, to) = screen.range();
-    let first_shown = match &screen.layout.rows[from] {
-        Row::Code(c) => c.new.as_ref().map(|n| n.no),
+    let no = |row: usize| match &screen.layout.rows[row] {
+        Row::Code(c) => c.new.as_ref().or(c.old.as_ref()).map(|n| n.no),
         _ => None,
     };
+    (no(from), no(to))
+}
+
+/// Opens the fold `gap` of the screen's first file: `enter` on its row.
+fn open_fold(screen: &mut DiffScreen, gap: usize) {
+    screen.cursor = screen
+        .layout
+        .rows
+        .iter()
+        .position(|r| matches!(r, Row::Fold { gap: g, .. } if *g == gap))
+        .unwrap_or_else(|| panic!("no fold {gap}"));
+    press(screen, KeyCode::Enter);
+}
+
+/// Selects from the row showing `from` to the one showing `to`, asks `q`
+/// and returns the box's place and what the agent got after the heading.
+fn ask_over(screen: &mut DiffScreen, from: &str, to: &str) -> (String, String) {
+    to_text(screen, from);
+    key(screen, 'V');
+    to_text(screen, to);
+    key(screen, '@');
+    let place = box_target(screen).place();
+    typed(screen, "q");
+    let (text, _) = sent(&press(screen, KeyCode::Enter)).expect("sent");
+    let code = text.split_once(":\n\n").expect("a heading").1.to_owned();
+    (place, code)
+}
+
+#[test]
+fn a_selection_over_two_hunks_and_the_fold_between_asks_about_every_line() {
+    for mode in [Mode::Split, Mode::Inline] {
+        let (_repo, mut screen) = changed_lines(&[5, 35], mode);
+        to_text(&mut screen, "line 4");
+        key(&mut screen, 'V');
+        to_text(&mut screen, "line 36");
+        key(&mut screen, '@');
+        assert_eq!(
+            box_target(&screen),
+            &Target::Line {
+                file: "src/lib.rs".into(),
+                start: LineNo {
+                    side: Side::New,
+                    no: 4
+                },
+                end: LineNo {
+                    side: Side::New,
+                    no: 36
+                },
+            },
+            "{mode:?}: a range with added lines is on the new side"
+        );
+        assert_eq!(
+            selection_ends(&screen),
+            (Some(4), Some(36)),
+            "the whole selection stays shown"
+        );
+        typed(&mut screen, "q");
+        let (text, _) = sent(&press(&mut screen, KeyCode::Enter)).expect("sent");
+        let want = format!(
+            "src/lib.rs lines 4-36 (new side) · uncommitted changes (in {}, on branch main):\n\n```diff\n{}\n```\n\nq\n",
+            _repo.path().display(),
+            hunk_text("@@ -2,37 +2,37 @@ line 1", 2, 38, &[5, 35])
+        );
+        assert_eq!(
+            text, want,
+            "{mode:?}: one hunk, the fold's lines read from the file"
+        );
+    }
+}
+
+#[test]
+fn a_selection_over_three_hunks_sends_all_three_changes() {
+    let (_repo, mut screen) = changed_lines(&[5, 20, 35], Mode::Split);
+    let (place, code) = ask_over(&mut screen, "line 4", "line 36");
+    assert_eq!(place, "src/lib.rs:4-36");
     assert_eq!(
-        first_shown,
-        Some(32),
-        "the selection shrinks to the lines asked about"
+        code,
+        format!(
+            "```diff\n{}\n```\n\nq\n",
+            hunk_text("@@ -2,37 +2,37 @@ line 1", 2, 38, &[5, 20, 35])
+        )
+    );
+}
+
+#[test]
+fn a_selection_from_one_opened_fold_to_another_sends_just_those_lines() {
+    let (_repo, mut screen) = changed_lines(&[5, 20, 35], Mode::Inline);
+    open_fold(&mut screen, 1);
+    open_fold(&mut screen, 2);
+    let (place, code) = ask_over(&mut screen, "line 12", "line 28");
+    assert_eq!(place, "src/lib.rs:12-28");
+    assert_eq!(
+        code,
+        format!(
+            "```diff\n{}\n```\n\nq\n",
+            hunk_text("@@ -12,17 +12,17 @@", 12, 28, &[20])
+        ),
+        "no context past a fold's line"
+    );
+}
+
+#[test]
+fn a_selection_into_another_file_keeps_the_cursors_file_and_says_so() {
+    let old: String = (1..=10).map(|n| format!("line {n}\n")).collect();
+    let new = old.replace("line 5\n", "LINE 5\n");
+    let (_repo, mut screen) = super::tests::files_screen(
+        &[("src/a.rs", &old, &new), ("src/b.rs", &old, &new)],
+        Mode::Split,
+    );
+    screen.cursor = screen.layout.headers[0] + 2;
+    key(&mut screen, 'V');
+    let last = screen.layout.rows.len() - 1;
+    screen.cursor = last - 1;
+    let effects = press(&mut screen, KeyCode::Char('@'));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Say(s) if s == "Only src/b.rs's lines: a comment is on one file")),
+        "{effects:?}"
+    );
+    let Target::Line { file, .. } = box_target(&screen) else {
+        panic!()
+    };
+    assert_eq!(file, "src/b.rs");
+    let (from, _) = screen.range();
+    assert!(
+        from > screen.layout.headers[1],
+        "the selection shown starts in src/b.rs"
+    );
+}
+
+#[test]
+fn removed_lines_alone_are_asked_about_on_the_old_side() {
+    let old: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+    let new = old.replace("line 5\n", "").replace("line 35\n", "");
+    let (_repo, mut screen) = repo_screen(&old, &new, Mode::Inline);
+    to_text(&mut screen, "line 5");
+    key(&mut screen, 'V');
+    to_text(&mut screen, "line 35");
+    key(&mut screen, '@');
+    assert_eq!(box_target(&screen).place(), "src/lib.rs:5-35 (old)");
+    typed(&mut screen, "q");
+    let (text, _) = sent(&press(&mut screen, KeyCode::Enter)).expect("sent");
+    assert!(
+        text.starts_with("src/lib.rs lines 5-35 (old side)"),
+        "{text}"
     );
     assert!(
-        matches!(&screen.layout.rows[to], Row::Code(c) if c.new.as_ref().is_some_and(|n| n.no == 36))
+        text.contains("\n-line 5\n") && text.contains("\n-line 35\n"),
+        "{text}"
     );
 }
 
@@ -506,8 +680,8 @@ fn lines_of_an_opened_fold_can_be_asked_about_but_github_cant_take_them() {
     typed(&mut screen, "@q");
     let (text, _) = sent(&press(&mut screen, KeyCode::Enter)).expect("asked");
     assert!(
-        text.contains("```diff\n line 3\n```"),
-        "the line itself, with no hunk: {text}"
+        text.contains("```diff\n@@ -3 +3 @@\n line 3\n```"),
+        "the line itself, with no hunk around it: {text}"
     );
     key(&mut screen, 'm');
     let effects = press(&mut screen, KeyCode::Char('p'));
@@ -544,12 +718,48 @@ fn an_old_comment_on_lines_outside_every_hunk_quotes_at_most_200_of_them() {
         panic!("{effects:?}");
     };
     assert!(
-        text.contains("\n line 10\n") && text.contains("\n line 209\n"),
+        text.contains("```diff\n@@ -10,200 +10,200 @@\n line 10\n")
+            && text.contains("\n line 209\n"),
         "{text}"
     );
     assert!(!text.contains(" line 210\n"), "cut after 200 lines");
     assert!(
-        text.contains("\n… cut here: lines 210-900 aren't quoted\n```"),
+        text.contains("\n… cut here: the last 691 lines aren't quoted\n```"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_selection_over_many_hunks_is_cut_after_200_lines_in_all_and_says_how_many_are_left() {
+    let changed: Vec<u32> = (1..=40).map(|n| n * 10).collect();
+    let old: String = (1..=400).map(|n| format!("line {n}\n")).collect();
+    let new: String = (1..=400)
+        .map(|n| {
+            if changed.contains(&n) {
+                format!("LINE {n}\n")
+            } else {
+                format!("line {n}\n")
+            }
+        })
+        .collect();
+    let (_repo, mut screen) = repo_screen(&old, &new, Mode::Inline);
+    to_text(&mut screen, "line 7");
+    key(&mut screen, 'V');
+    screen.cursor = screen.layout.rows.len() - 1;
+    let effects = press(&mut screen, KeyCode::Char('y'));
+    let [Effect::Copy { text, .. }] = &effects[..] else {
+        panic!("{effects:?}");
+    };
+    // Lines 7, the first hunk's first, to 400, each of the 40 changed ones
+    // twice: 434 selected.
+    let quoted = text
+        .lines()
+        .filter(|l| l.starts_with([' ', '-', '+']))
+        .count();
+    assert_eq!(quoted, 200, "{text}");
+    assert!(text.contains("```diff\n@@ -7,"), "one hunk: {text}");
+    assert!(
+        text.contains("\n… cut here: the last 234 lines aren't quoted\n```"),
         "{text}"
     );
 }

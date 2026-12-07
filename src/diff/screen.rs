@@ -190,20 +190,24 @@ enum Back {
     List { selected: usize, id: CommentId },
 }
 
-/// A row seen while widening a selection to its run in one hunk: one of
-/// the run's code lines, a comment row the run goes on over, or the end.
-enum Step {
-    In,
-    Over,
-    Out,
-}
-
 /// What a comment or an ask from here is on: the rows it covers and its
-/// target.
+/// target. `clipped` names the file it was cut down to when the selection
+/// ran into others.
 struct Picked {
     from: usize,
     to: usize,
     target: Target,
+    clipped: Option<String>,
+}
+
+impl Picked {
+    /// What to say when the selection was cut down to one file.
+    fn clipped_note(&self) -> Option<Effect> {
+        let path = self.clipped.as_ref()?;
+        Some(Effect::Say(format!(
+            "Only {path}'s lines: a comment is on one file"
+        )))
+    }
 }
 
 /// Where the cursor was, to find again after a reload.
@@ -797,12 +801,11 @@ impl DiffScreen {
         (from.min(cursor), from.max(cursor))
     }
 
-    /// What `c` and `@` are about: the selected lines, or the cursor's
-    /// line, clipped to the cursor's file and the hunk its line is in, as
-    /// leaf clips them (lines of an opened fold count as one run). GitHub
-    /// takes a range over two hunks but shows only the last one's lines
-    /// under it (hemlock-sandbox#41, 2026-12-07), so the lines between
-    /// would go unseen. A header alone gets a file note.
+    /// What `c` and `@` are about: every selected line of the cursor's
+    /// file, or the cursor's line, from the first to the last, over the
+    /// hunks and folds between; comment rows count as nothing. A selection
+    /// that runs into other files keeps the cursor's. A header alone gets a
+    /// file note.
     fn picked(&self) -> Option<Picked> {
         let (from, to) = self.range();
         let cursor = self.cursor.min(to).max(from);
@@ -813,42 +816,24 @@ impl DiffScreen {
                 from,
                 to,
                 target: Target::File { file: path },
+                clipped: None,
             });
         }
-        let diff = &self.loaded.as_ref()?.patch.diff.files[file];
         let code = |row: usize| match self.layout.rows.get(row) {
             Some(Row::Code(code)) if code.file == file => Some(code),
             _ => None,
         };
-        let group = |code: &Code| code.anchor().map(|(side, no)| ask::hunk_of(diff, side, no));
-        let pivot = (from..=cursor)
-            .rev()
-            .chain(cursor + 1..=to)
-            .find(|&row| code(row).is_some())?;
-        let wanted = group(code(pivot)?);
-        let step = |row: usize| match self.layout.rows.get(row) {
-            Some(Row::Comment { .. }) => Step::Over,
-            _ if code(row).is_some_and(|c| group(c) == wanted) => Step::In,
-            _ => Step::Out,
-        };
-        let edge = |rows: &mut dyn Iterator<Item = usize>| {
-            let mut edge = pivot;
-            for row in rows {
-                match step(row) {
-                    Step::In => edge = row,
-                    Step::Over => {}
-                    Step::Out => break,
-                }
-            }
-            edge
-        };
-        let first = edge(&mut (from..pivot).rev());
-        let last = edge(&mut (pivot + 1..=to));
-        let codes: Vec<&Code> = (first..=last).filter_map(code).collect();
+        let rows: Vec<usize> = (from..=to).filter(|&row| code(row).is_some()).collect();
+        let (&first, &last) = (rows.first()?, rows.last()?);
+        let codes: Vec<&Code> = rows.iter().filter_map(|&row| code(row)).collect();
+        let others = self.layout.rows[from..=to]
+            .iter()
+            .any(|row| row.file().is_some_and(|f| f != file));
         Some(Picked {
             from: first,
             to: last,
-            target: line_target(path, &codes)?,
+            target: line_target(path.clone(), &codes)?,
+            clipped: others.then_some(path),
         })
     }
 
@@ -908,33 +893,6 @@ impl DiffScreen {
             Placed::Gone => " · not in the diff now",
             Placed::Moved => " · code changed",
         }
-    }
-
-    /// Lines `start..=end` of one side, unchanged, as patch text: the code
-    /// an ask quotes for lines outside every hunk. Only the first
-    /// [`ask::MAX_PLAIN_LINES`] are quoted, and a last line says where it was cut.
-    fn plain_lines(&self, file: usize, start: LineNo, end: LineNo) -> Option<String> {
-        if start.side != end.side {
-            return None;
-        }
-        let last = end
-            .no
-            .min(start.no.saturating_add(ask::MAX_PLAIN_LINES - 1));
-        let mut lines: Vec<String> = (start.no..=last)
-            .map(|no| {
-                self.syntax
-                    .line(file, end.side, no)
-                    .map(|t| format!(" {t}"))
-            })
-            .collect::<Option<_>>()?;
-        if last < end.no {
-            lines.push(format!(
-                "… cut here: lines {}-{} aren't quoted",
-                last + 1,
-                end.no
-            ));
-        }
-        Some(lines.join("\n"))
     }
 
     /// The text an ask about `target` sends, a comment on it carries to an
@@ -1027,11 +985,11 @@ impl DiffScreen {
         Some(out.join("\n"))
     }
 
-    /// The code an ask about `start..=end` of `file` quotes: the hunk
-    /// around the lines, or for lines outside every hunk, the lines.
+    /// The code an ask about `start..=end` of `file` quotes: every line
+    /// between, in the hunks around them, as [`ask::code`] has it.
     fn code_of(&self, file: &str, start: LineNo, end: LineNo) -> Option<String> {
         let (index, diff) = self.file_of(file)?;
-        ask::neighborhood(diff, start, end).or_else(|| self.plain_lines(index, start, end))
+        ask::code(diff, self.contents_of(index), start, end)
     }
 
     /// `y`: the lines, as an ask would send them, without a question.
@@ -1044,14 +1002,16 @@ impl DiffScreen {
         };
         let text = self.payload(&self.ask_origin(), &picked.target, "");
         self.select_from = None;
-        vec![Effect::Copy {
+        let mut effects = vec![Effect::Copy {
             text,
             what: picked.target.place(),
-        }]
+        }];
+        effects.extend(picked.clipped_note());
+        effects
     }
 
-    /// `c` and `@`: the box over the diff, for the lines clipped to one
-    /// hunk, which become the selection shown.
+    /// `c` and `@`: the box over the diff, for the selected lines of the
+    /// cursor's file, which become the selection shown.
     fn open_box(&mut self, ask: bool) -> Vec<Effect> {
         self.try_open_box(ask)
             .unwrap_or_else(|why| vec![Effect::Say(why.into())])
@@ -1072,13 +1032,16 @@ impl DiffScreen {
             self.select_from = None;
             self.cursor = picked.from;
         }
+        let note = picked.clipped_note();
         let spot = self.spot(picked.target);
         let purpose = if ask {
             Purpose::Ask(spot)
         } else {
             Purpose::Comment(spot)
         };
-        Ok(self.input(purpose, String::new()))
+        let mut effects = self.input(purpose, String::new());
+        effects.extend(note);
+        Ok(effects)
     }
 
     /// Sends comment `id` to the agent, which answers when it's there.
@@ -2794,10 +2757,23 @@ mod tests {
         new: &str,
         mode: Mode,
     ) -> (super::super::source::tests::TempRepo, DiffScreen) {
+        files_screen(&[("src/lib.rs", old, new)], mode)
+    }
+
+    /// Each `(path, old, new)` committed as `old` and changed to `new`,
+    /// opened in a screen.
+    pub(super) fn files_screen(
+        files: &[(&str, &str, &str)],
+        mode: Mode,
+    ) -> (super::super::source::tests::TempRepo, DiffScreen) {
         let repo = super::super::source::tests::TempRepo::new();
-        repo.write("src/lib.rs", old);
+        for (path, old, _) in files {
+            repo.write(path, old);
+        }
         repo.commit("init");
-        repo.write("src/lib.rs", new);
+        for (path, _, new) in files {
+            repo.write(path, new);
+        }
         let spec = Spec {
             source: Source::Uncommitted,
             paths: Vec::new(),

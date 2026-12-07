@@ -1,11 +1,15 @@
 //! What an ask sends, a comment carries to an agent and a copy puts on the
-//! clipboard: where the lines are, the real hunk around them, then the
+//! clipboard: where the lines are, the real hunks around them, then the
 //! question. One text for all three, so the agent always sees the diff as
 //! the reviewer did.
+//!
+//! A range of lines runs as the diff reads with every fold open: from one
+//! end to the other, through each hunk it crosses and the unchanged lines
+//! between them, so every line selected is in what's sent.
 
 use super::blobs::Contents;
 use super::comments::{Comment, CommentId, LineNo, Quoted, Review, Side, State, Target};
-use super::layout::Placed;
+use super::layout::{Placed, span};
 use super::patch::{FileDiff, Hunk, Kind, Status};
 use crate::agent::deliver::Outcome;
 use crate::view::app::Effect;
@@ -14,9 +18,58 @@ use std::path::Path;
 /// Lines of the hunk kept on each side of the asked ones, as leaf does.
 pub const AROUND: usize = 8;
 
-/// The most lines outside every hunk an ask or a comment quotes, or a
-/// comment keeps.
-pub const MAX_PLAIN_LINES: u32 = 200;
+/// The most lines an ask or a comment quotes, and the most lines outside
+/// every hunk a comment keeps.
+pub const MAX_QUOTED_LINES: usize = 200;
+
+/// A line of a file as the diff reads with every fold open: one of a
+/// hunk's, or an unchanged line between hunks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen<'a> {
+    /// The hunk it's in; `None` for a fold's line.
+    pub hunk: Option<usize>,
+    pub kind: Kind,
+    /// Its old and new line numbers. An added line has no old one, so this
+    /// is the old line after it; a removed line's new one likewise.
+    pub old: u32,
+    pub new: u32,
+    /// `None` for a fold's line while the file's contents load, or past
+    /// their end.
+    pub text: Option<&'a str>,
+    pub no_eol: bool,
+}
+
+impl Seen<'_> {
+    /// Its number on `side`, if it has one there.
+    pub fn no(&self, side: Side) -> Option<u32> {
+        match (side, self.kind) {
+            (Side::Old, Kind::Added) | (Side::New, Kind::Removed) => None,
+            (Side::Old, _) => Some(self.old),
+            (Side::New, _) => Some(self.new),
+        }
+    }
+}
+
+/// Where a line sits in its file as the diff reads with every fold open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum At {
+    /// Line `i` of hunk `k`.
+    Hunk { k: usize, i: usize },
+    /// In the unchanged run before hunk `k` (after the last when `k` is the
+    /// hunk count), at old line `old` and new line `new`.
+    Fold { k: usize, old: u32, new: u32 },
+}
+
+impl At {
+    /// The section it's in (fold `k` is `2k`, hunk `k` is `2k + 1`), and
+    /// how far into it.
+    fn order(self) -> (usize, u32) {
+        match self {
+            At::Fold { k, new, .. } => (2 * k, new),
+            At::Hunk { k, i } => (2 * k + 1, u32::try_from(i).unwrap_or(u32::MAX)),
+        }
+    }
+}
 
 /// The hunk of `file` that holds line `no` of `side`; `None` for a line
 /// outside every hunk, such as one of an opened fold.
@@ -26,7 +79,7 @@ pub fn hunk_of(file: &FileDiff, side: Side, no: u32) -> Option<usize> {
         .position(|hunk| index_in(hunk, side, no).is_some())
 }
 
-pub(super) fn index_in(hunk: &Hunk, side: Side, no: u32) -> Option<usize> {
+fn index_in(hunk: &Hunk, side: Side, no: u32) -> Option<usize> {
     hunk.lines.iter().position(|line| {
         let at = match side {
             Side::Old => line.old_no,
@@ -36,120 +89,267 @@ pub(super) fn index_in(hunk: &Hunk, side: Side, no: u32) -> Option<usize> {
     })
 }
 
-/// The lines from `start` to `end` of `file` a comment on them is on, as
-/// the diff shows them: each line numbered on `start`'s or `end`'s side,
-/// with its number there. `None` when they aren't in one hunk.
-pub fn quoted(file: &FileDiff, start: LineNo, end: LineNo) -> Option<Vec<Quoted>> {
-    let k = hunk_of(file, start.side, start.no)?;
-    if hunk_of(file, end.side, end.no) != Some(k) {
+/// The unchanged run before hunk `k` of `hunks`: its first old and new
+/// line, and its length, `None` after the last hunk, where it runs to the
+/// file's end.
+fn fold(hunks: &[Hunk], k: usize) -> (u32, u32, Option<u32>) {
+    let (old, new) = match k.checked_sub(1).and_then(|j| hunks.get(j)) {
+        Some(h) => (
+            span(h.old_start, h.old_len).1,
+            span(h.new_start, h.new_len).1,
+        ),
+        None => (1, 1),
+    };
+    let len = hunks
+        .get(k)
+        .map(|h| span(h.old_start, h.old_len).0.saturating_sub(old));
+    (old, new, len)
+}
+
+/// Where line `no` of `side` sits in `file`; `None` when the diff shows no
+/// such line: a file without hunks, or past a new or deleted file's one.
+fn at(file: &FileDiff, side: Side, no: u32) -> Option<At> {
+    let hunks = file.hunks();
+    if let Some(k) = hunk_of(file, side, no) {
+        return Some(At::Hunk {
+            k,
+            i: index_in(&hunks[k], side, no)?,
+        });
+    }
+    if hunks.is_empty() || matches!(file.status, Status::Added | Status::Deleted) {
         return None;
     }
-    let hunk = &file.hunks()[k];
-    let (first, last) = (
-        index_in(hunk, start.side, start.no)?,
-        index_in(hunk, end.side, end.no)?,
+    (0..=hunks.len()).find_map(|k| {
+        let (old, new, len) = fold(hunks, k);
+        let first = match side {
+            Side::Old => old,
+            Side::New => new,
+        };
+        let d = no.checked_sub(first)?;
+        len.is_none_or(|len| d < len).then_some(At::Fold {
+            k,
+            old: old + d,
+            new: new + d,
+        })
+    })
+}
+
+/// Hunk `k`'s lines, numbered.
+fn hunk_lines(hunk: &Hunk, k: usize) -> impl Iterator<Item = Seen<'_>> {
+    let (mut old, mut new) = (
+        span(hunk.old_start, hunk.old_len).0,
+        span(hunk.new_start, hunk.new_len).0,
     );
+    hunk.lines.iter().map(move |line| {
+        let seen = Seen {
+            hunk: Some(k),
+            kind: line.kind,
+            old: line.old_no.unwrap_or(old),
+            new: line.new_no.unwrap_or(new),
+            text: Some(&line.text),
+            no_eol: line.no_eol,
+        };
+        old = seen.old + u32::from(line.kind != Kind::Added);
+        new = seen.new + u32::from(line.kind != Kind::Removed);
+        seen
+    })
+}
+
+/// Every line of `file` from `start` to `end`, either way round, in order:
+/// the lines of each hunk crossed, and between hunks the unchanged lines,
+/// with their text from `contents` when it's loaded. `None` when either
+/// end isn't a line the diff shows.
+pub fn between<'a>(
+    file: &'a FileDiff,
+    contents: &'a Contents,
+    start: LineNo,
+    end: LineNo,
+) -> Option<Vec<Seen<'a>>> {
+    let (a, b) = (at(file, start.side, start.no)?, at(file, end.side, end.no)?);
+    let (lo, hi) = if a.order() <= b.order() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let hunks = file.hunks();
+    fn line(side: &Option<Vec<String>>, no: u32) -> Option<&str> {
+        side.as_ref()?
+            .get(no.checked_sub(1)? as usize)
+            .map(String::as_str)
+    }
+    let text = |old: u32, new: u32| line(&contents.new, new).or_else(|| line(&contents.old, old));
+    let mut out = Vec::new();
+    let (first, last) = (lo.order().0, hi.order().0);
+    for section in first..=last {
+        let k = section / 2;
+        if section % 2 == 0 {
+            let (old, new, len) = fold(hunks, k);
+            let from = match lo {
+                At::Fold { new: at, .. } if section == first => at - new,
+                _ => 0,
+            };
+            let to = match hi {
+                At::Fold { new: at, .. } if section == last => at - new + 1,
+                _ => len?,
+            };
+            out.extend((from..to).map(|d| Seen {
+                hunk: None,
+                kind: Kind::Context,
+                old: old + d,
+                new: new + d,
+                text: text(old + d, new + d),
+                no_eol: false,
+            }));
+        } else {
+            let from = match lo {
+                At::Hunk { i, .. } if section == first => i,
+                _ => 0,
+            };
+            let to = match hi {
+                At::Hunk { i, .. } if section == last => i + 1,
+                _ => hunks[k].lines.len(),
+            };
+            out.extend(hunk_lines(&hunks[k], k).skip(from).take(to - from));
+        }
+    }
+    Some(out)
+}
+
+/// `seen`, the lines from `start` to `end`, as a comment on them keeps
+/// them: each line numbered on `start`'s or `end`'s side, with its number
+/// there. `None` when a fold's line isn't loaded.
+fn quote(seen: &[Seen], start: LineNo, end: LineNo) -> Option<Vec<Quoted>> {
     let mut sides = vec![start.side];
     if end.side != start.side {
         sides.push(end.side);
     }
-    let lines = &hunk.lines[first.min(last)..=first.max(last)];
-    Some(
-        lines
-            .iter()
-            .flat_map(|line| {
-                sides.iter().filter_map(move |&side| {
-                    let no = match side {
-                        Side::Old => line.old_no,
-                        Side::New => line.new_no,
-                    }?;
-                    Some(Quoted {
-                        side,
-                        no,
-                        text: line.text.clone(),
-                        kind: line.kind,
-                    })
-                })
-            })
-            .collect(),
-    )
-}
-
-/// The lines from `start` to `end` of one side outside every hunk, from
-/// `contents`, the file's full text: what a comment on lines of an opened
-/// fold keeps. `None` across sides, over [`MAX_PLAIN_LINES`], or when that
-/// side isn't loaded or is shorter.
-pub fn outside(contents: &Contents, start: LineNo, end: LineNo) -> Option<Vec<Quoted>> {
-    if start.side != end.side || end.no < start.no || end.no - start.no >= MAX_PLAIN_LINES {
-        return None;
-    }
-    let text = match start.side {
-        Side::Old => contents.old.as_ref(),
-        Side::New => contents.new.as_ref(),
-    }?;
-    (start.no..=end.no)
-        .map(|no| {
-            Some(Quoted {
-                side: start.side,
-                no,
-                text: text.get(no.checked_sub(1)? as usize)?.clone(),
-                kind: Kind::Context,
+    seen.iter()
+        .flat_map(|line| {
+            sides.iter().filter_map(move |&side| {
+                let no = line.no(side)?;
+                Some(line.text.map(|text| Quoted {
+                    side,
+                    no,
+                    text: text.to_owned(),
+                    kind: line.kind,
+                }))
             })
         })
         .collect()
 }
 
-/// The lines a new comment from `start` to `end` keeps: from their hunk,
-/// or for lines outside every hunk, from `contents`.
+/// The lines from `start` to `end` of `file` a comment on them is on, when
+/// they're all in one hunk; for the forge, which reads only the patch.
+pub fn quoted(file: &FileDiff, start: LineNo, end: LineNo) -> Option<Vec<Quoted>> {
+    let none = Contents::default();
+    let seen = between(file, &none, start, end)?;
+    let k = seen.first()?.hunk?;
+    if seen.iter().any(|line| line.hunk != Some(k)) {
+        return None;
+    }
+    quote(&seen, start, end)
+}
+
+/// The lines a new comment from `start` to `end` keeps: every line from
+/// one to the other, those outside the hunks from `contents`. `None` when
+/// one of those isn't loaded, or there are more than [`MAX_QUOTED_LINES`]
+/// of them.
 pub fn kept(
     file: &FileDiff,
     contents: &Contents,
     start: LineNo,
     end: LineNo,
 ) -> Option<Vec<Quoted>> {
-    quoted(file, start, end).or_else(|| outside(contents, start, end))
+    let seen = between(file, contents, start, end)?;
+    if seen.iter().filter(|line| line.hunk.is_none()).count() > MAX_QUOTED_LINES {
+        return None;
+    }
+    quote(&seen, start, end)
 }
 
 /// Where `comment` stands against `file` now, `contents` its full text:
-/// on the code it was written on, on other code (its lines are in one
-/// hunk, reading otherwise), or gone (they're outside every hunk and
+/// on the code it was written on, on other code (some of its lines are in
+/// a hunk, reading otherwise), or gone (they're all outside the hunks and
 /// read otherwise, or aren't there). A comment that kept no lines, or
 /// whose lines outside the hunks aren't loaded, can't tell, so it's on.
 pub fn placed(file: &FileDiff, contents: &Contents, comment: &Comment) -> Placed {
     let (Target::Line { start, end, .. }, Some(lines)) = (&comment.target, &comment.lines) else {
         return Placed::On;
     };
-    if let Some(now) = quoted(file, *start, *end) {
-        return if now == *lines {
-            Placed::On
-        } else {
-            Placed::Moved
-        };
-    }
-    let loaded = match start.side {
-        Side::Old => contents.old.is_some(),
-        Side::New => contents.new.is_some(),
+    let loaded = contents.old.is_some() || contents.new.is_some();
+    let Some(seen) = between(file, contents, *start, *end) else {
+        return if loaded { Placed::Gone } else { Placed::On };
     };
-    match outside(contents, *start, *end) {
+    match quote(&seen, *start, *end) {
         Some(now) if now == *lines => Placed::On,
         None if !loaded => Placed::On,
+        _ if seen.iter().any(|line| line.hunk.is_some()) => Placed::Moved,
         _ => Placed::Gone,
     }
 }
 
-/// The hunk header and up to [`AROUND`] lines either side of `start..=end`,
-/// without leaving the hunk, as patch text. `None` when the lines aren't in
-/// one hunk.
-pub fn neighborhood(file: &FileDiff, start: LineNo, end: LineNo) -> Option<String> {
-    let k = hunk_of(file, end.side, end.no)?;
-    let hunk = &file.hunks()[k];
-    let last = index_in(hunk, end.side, end.no)?;
-    let first = index_in(hunk, start.side, start.no)?;
-    let (first, last) = (first.min(last), first.max(last));
-    let from = first.saturating_sub(AROUND);
-    let to = (last + AROUND).min(hunk.lines.len() - 1);
-    let mut out = header(hunk);
-    for line in &hunk.lines[from..=to] {
+/// The code an ask about `start..=end` quotes, as patch text: every line
+/// from one to the other, and up to [`AROUND`] more of their hunks either
+/// side. The unchanged lines between hunks come from `contents`, making
+/// one hunk; while they load, each part shown is a hunk of its own. Past
+/// [`MAX_QUOTED_LINES`] lines it's cut, and says how many were left out.
+/// `None` when no line can be quoted.
+pub fn code(file: &FileDiff, contents: &Contents, start: LineNo, end: LineNo) -> Option<String> {
+    let mut seen = between(file, contents, start, end)?;
+    let hunks = file.hunks();
+    let around = |line: &Seen| -> Vec<Seen> {
+        match line.hunk {
+            Some(k) => hunk_lines(&hunks[k], k).collect(),
+            None => Vec::new(),
+        }
+    };
+    let first = *seen.first()?;
+    let lines = around(&first);
+    let i = lines.iter().position(|l| *l == first).unwrap_or(0);
+    let before = lines[i.saturating_sub(AROUND)..i].to_vec();
+    let last = *seen.last()?;
+    let lines = around(&last);
+    let after = match lines.iter().position(|l| *l == last) {
+        Some(j) => lines[j + 1..(j + 1 + AROUND).min(lines.len())].to_vec(),
+        None => Vec::new(),
+    };
+    let left_out = seen.len().saturating_sub(MAX_QUOTED_LINES);
+    seen.truncate(MAX_QUOTED_LINES);
+    let after = if left_out > 0 { Vec::new() } else { after };
+    let all: Vec<Seen> = before.into_iter().chain(seen).chain(after).collect();
+    let mut parts: Vec<String> = all
+        .split(|line| line.text.is_none())
+        .filter(|run| !run.is_empty())
+        .map(|run| patch_text(run, hunks))
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    if left_out > 0 {
+        let lines = if left_out == 1 {
+            "line isn't".to_owned()
+        } else {
+            format!("{left_out} lines aren't")
+        };
+        parts.push(format!("… cut here: the last {lines} quoted"));
+    }
+    Some(parts.join("\n"))
+}
+
+/// `run`, lines in order that all have their text, as one hunk of patch
+/// text under its `@@` header.
+fn patch_text(run: &[Seen], hunks: &[Hunk]) -> String {
+    let count = |kind: Kind| run.iter().filter(|line| line.kind != kind).count();
+    let (old_len, new_len) = (count(Kind::Added), count(Kind::Removed));
+    // A side with no lines starts at the line before, as git writes it.
+    let start = |at: u32, len: usize| if len == 0 { at.saturating_sub(1) } else { at };
+    let scope = run[0].hunk.map_or("", |k| hunks[k].context.as_str());
+    let mut out = header(
+        (start(run[0].old, old_len), old_len),
+        (start(run[0].new, new_len), new_len),
+        scope,
+    );
+    for line in run {
         let mark = match line.kind {
             Kind::Context => ' ',
             Kind::Removed => '-',
@@ -157,31 +357,27 @@ pub fn neighborhood(file: &FileDiff, start: LineNo, end: LineNo) -> Option<Strin
         };
         out.push('\n');
         out.push(mark);
-        out.push_str(&line.text);
+        out.push_str(line.text.unwrap_or_default());
         if line.no_eol {
             out.push_str("\n\\ No newline at end of file");
         }
     }
-    Some(out)
+    out
 }
 
 /// `@@ -7,5 +7,9 @@ fn add() {`, with git's count left off a one-line side.
-fn header(hunk: &Hunk) -> String {
-    let side = |start: u32, len: u32| {
+fn header(old: (u32, usize), new: (u32, usize), scope: &str) -> String {
+    let side = |(start, len): (u32, usize)| {
         if len == 1 {
             start.to_string()
         } else {
             format!("{start},{len}")
         }
     };
-    let mut out = format!(
-        "@@ -{} +{} @@",
-        side(hunk.old_start, hunk.old_len),
-        side(hunk.new_start, hunk.new_len)
-    );
-    if !hunk.context.is_empty() {
+    let mut out = format!("@@ -{} +{} @@", side(old), side(new));
+    if !scope.is_empty() {
         out.push(' ');
-        out.push_str(&hunk.context);
+        out.push_str(scope);
     }
     out
 }
@@ -334,7 +530,7 @@ mod tests {
     fn the_payload_quotes_the_range_and_fences_the_hunk() {
         let diff = patch::parse(PATCH).unwrap();
         let file = &diff.files[0];
-        let code = neighborhood(file, new(11), new(12)).unwrap();
+        let code = code(file, &Contents::default(), new(11), new(12)).unwrap();
         let target = Target::Line {
             file: "src/main.rs".into(),
             start: new(11),
@@ -376,17 +572,25 @@ mod tests {
         text.push_str("@@ -50,2 +50,2 @@ fn later() {\n-x\n+y\n z\n");
         let diff = patch::parse(&text).unwrap();
         let file = &diff.files[0];
-        let code = neighborhood(file, old(15), new(15)).unwrap();
-        let lines: Vec<&str> = code.lines().collect();
-        assert_eq!(lines[0], "@@ -1,30 +1,30 @@");
+        let none = Contents::default();
+        let quoted = code(file, &none, old(15), new(15)).unwrap();
+        let lines: Vec<&str> = quoted.lines().collect();
+        assert_eq!(
+            lines[0], "@@ -7,17 +7,17 @@",
+            "the header counts the lines quoted"
+        );
         assert_eq!(lines[1], " line 7");
         assert_eq!(lines.last(), Some(&" line 23"));
         assert_eq!(lines.len(), 1 + 8 + 2 + 8);
 
-        let code = neighborhood(file, old(50), new(51)).unwrap();
-        assert_eq!(code, "@@ -50,2 +50,2 @@ fn later() {\n-x\n+y\n z");
+        let quoted = code(file, &none, old(50), new(51)).unwrap();
+        assert_eq!(quoted, "@@ -50,2 +50,2 @@ fn later() {\n-x\n+y\n z");
         assert_eq!(hunk_of(file, Side::New, 40), None);
-        assert_eq!(neighborhood(file, new(40), new(40)), None);
+        assert_eq!(
+            code(file, &none, new(40), new(40)),
+            None,
+            "a fold's line, not loaded"
+        );
     }
 
     #[test]
@@ -424,11 +628,101 @@ mod tests {
         );
     }
 
+    /// Two hunks with three unchanged lines, 6 to 8, between them.
+    const TWO_HUNKS: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n\
+        @@ -3,3 +3,3 @@ fn one() {\n three\n-let retries = 3;\n+let retries = 5;\n five\n\
+        @@ -9,2 +9,3 @@ fn two() {\n nine\n+inserted\n ten\n";
+
+    /// The new file of `TWO_HUNKS`, with `six` as line 6.
+    fn two_hunks_contents(six: &str) -> Contents {
+        let mut new: Vec<String> = [
+            "one",
+            "two",
+            "three",
+            "let retries = 5;",
+            "five",
+            six,
+            "seven",
+            "eight",
+            "nine",
+            "inserted",
+            "ten",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        new.push("eleven".into());
+        Contents {
+            old: None,
+            new: Some(new),
+        }
+    }
+
+    #[test]
+    fn a_range_over_two_hunks_is_one_hunk_with_the_lines_between_once_theyre_loaded() {
+        let diff = patch::parse(TWO_HUNKS).unwrap();
+        let file = &diff.files[0];
+        let loaded = code(file, &two_hunks_contents("six"), new(4), new(10)).unwrap();
+        assert_eq!(
+            loaded,
+            "@@ -3,8 +3,9 @@ fn one() {\n three\n-let retries = 3;\n+let retries = 5;\n five\n six\n seven\n eight\n nine\n+inserted\n ten"
+        );
+        let loading = code(file, &Contents::default(), new(4), new(10)).unwrap();
+        assert_eq!(
+            loading,
+            "@@ -3,3 +3,3 @@ fn one() {\n three\n-let retries = 3;\n+let retries = 5;\n five\n@@ -9,2 +9,3 @@ fn two() {\n nine\n+inserted\n ten",
+            "each hunk's part, whole, while the lines between load"
+        );
+    }
+
+    #[test]
+    fn a_comment_over_two_hunks_is_on_its_lines_until_either_hunk_reads_otherwise() {
+        let diff = patch::parse(TWO_HUNKS).unwrap();
+        let contents = two_hunks_contents("six");
+        let lines = kept(&diff.files[0], &contents, new(4), new(10));
+        assert_eq!(
+            lines
+                .as_ref()
+                .map(|l| l.iter().map(|q| q.no).collect::<Vec<_>>()),
+            Some(vec![4, 5, 6, 7, 8, 9, 10]),
+            "every line, the fold's between"
+        );
+        let target = Target::Line {
+            file: "a.rs".into(),
+            start: new(4),
+            end: new(10),
+        };
+        let mut review = Review::default();
+        let id = review.add(target, lines, "b".into(), jiff::Timestamp::UNIX_EPOCH);
+        let comment = review.get(id).unwrap().clone();
+        assert_eq!(placed(&diff.files[0], &contents, &comment), Placed::On);
+        for (from, to) in [
+            ("+let retries = 5;", "+let retries = 6;"),
+            ("+inserted", "+inserted twice"),
+        ] {
+            let changed = patch::parse(&TWO_HUNKS.replace(from, to)).unwrap();
+            assert_eq!(
+                placed(&changed.files[0], &contents, &comment),
+                Placed::Moved,
+                "{to}"
+            );
+        }
+        assert_eq!(
+            placed(&diff.files[0], &two_hunks_contents("SIX"), &comment),
+            Placed::Moved,
+            "a line between changed"
+        );
+        assert_eq!(
+            placed(&diff.files[0], &Contents::default(), &comment),
+            Placed::On,
+            "the lines between still loading can't tell"
+        );
+    }
+
     #[test]
     fn a_one_line_side_and_a_missing_newline_read_as_git_writes_them() {
         let text = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n";
         let diff = patch::parse(text).unwrap();
-        let code = neighborhood(&diff.files[0], old(1), new(1)).unwrap();
+        let code = code(&diff.files[0], &Contents::default(), old(1), new(1)).unwrap();
         assert_eq!(code, "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b");
     }
 
@@ -447,7 +741,7 @@ mod tests {
             heading,
             "new.md (renamed from old.md) old line 1 to new line 1"
         );
-        let code = neighborhood(file, old(1), new(1)).unwrap();
+        let code = code(file, &Contents::default(), old(1), new(1)).unwrap();
         let text = payload(&heading, Some("fn x()"), Some(&code), "");
         assert_eq!(
             text,

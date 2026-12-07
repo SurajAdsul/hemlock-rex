@@ -237,7 +237,7 @@ struct Builder {
 
 /// Where a hunk starts and ends on one side: its first line, and the line
 /// after it. A side with no lines (`-5,0`) sits after line 5.
-fn span(start: u32, len: u32) -> (u32, u32) {
+pub(super) fn span(start: u32, len: u32) -> (u32, u32) {
     let first = if len == 0 { start + 1 } else { start };
     (first, first + len)
 }
