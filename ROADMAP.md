@@ -4,7 +4,7 @@ HemLock ships every feature in one binary and one Rex plugin. A new feature is a
 
 Every feature is also a top-level command under the short name `hl` (`hl pr`, `hl diff`, `hl agents`; bare `hl` opens a feature menu). `hl` is a link that `hemlock rex install` creates, because Homebrew already ships a different `hl`; see the CLI section of `DESIGN.md`.
 
-Shipped: **prompts** (0.1.0, 0.1.1). 0.2.0 adds **`hemlock upgrade`** (6), **`hemlock config`** (7), and everything in `docs/pull-requests-architecture.md` (phases 0–5): pull requests, the diff viewer, and agent routing.
+Shipped: **prompts** (0.1.0, 0.1.1). 0.2.1 (tagged 0.2.0 first, whose release never built) adds **`hemlock upgrade`** (6), **`hemlock config`** (7), and everything in `docs/pull-requests-architecture.md` (phases 0–5): pull requests, the diff viewer, and agent routing.
 
 The "Rex pieces" column says what each feature is built on. "Probed" means the call was made on Rex 1.0.1 during HemLock's development; "docs" means it is documented but not yet called.
 

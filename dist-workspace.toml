@@ -23,3 +23,9 @@ install-path = "CARGO_HOME"
 install-updater = false
 # Shown at the end of the shell installer
 install-success-msg = "hemlock is installed. Run `hemlock rex install` to load it into Rex."
+
+# Apple Silicon builds on an Intel Mac: GitHub cancelled v0.2.0's twice for
+# want of an arm64 Mac runner, while Intel Macs had no queue.
+[dist.github-custom-runners.aarch64-apple-darwin]
+runner = "macos-15-intel"
+host = "x86_64-apple-darwin"
