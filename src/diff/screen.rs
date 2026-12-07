@@ -2075,20 +2075,16 @@ impl DiffScreen {
             keys[0] = Span::styled(" n", Style::new().fg(Color::Red).bold());
         }
         lines.push(Line::from(keys));
-        // Wrapped lines take more rows, so the keys under them still show.
-        let inner = usize::from(centered(area, 64, 3).width.saturating_sub(2)).max(1);
-        let rows: usize = lines
-            .iter()
-            .map(|line| line.width().div_ceil(inner).max(1))
-            .sum();
-        let rect = centered(area, 64, u16::try_from(rows + 2).unwrap_or(u16::MAX));
+        let question = Paragraph::new(lines)
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .block(Block::bordered().title(" post to the PR "));
+        // As tall as its lines wrap to at word breaks, borders included,
+        // so the keys under them still show.
+        let inner = centered(area, 64, 3).width.saturating_sub(2);
+        let rows = question.line_count(inner);
+        let rect = centered(area, 64, u16::try_from(rows).unwrap_or(u16::MAX));
         frame.render_widget(Clear, rect);
-        frame.render_widget(
-            Paragraph::new(lines)
-                .wrap(ratatui::widgets::Wrap { trim: false })
-                .block(Block::bordered().title(" post to the PR ")),
-            rect,
-        );
+        frame.render_widget(question, rect);
     }
 
     fn draw_files(&self, frame: &mut Frame, area: Rect, filter: &str, selected: usize) {

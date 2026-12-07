@@ -126,7 +126,10 @@ fn post(
 }
 
 fn shown(screen: &DiffScreen) -> String {
-    let (width, height) = (100, 30);
+    shown_at(screen, 100, 30)
+}
+
+fn shown_at(screen: &DiffScreen, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|f| {
@@ -1106,4 +1109,20 @@ fn a_comment_over_hunks_far_apart_isnt_posted_once_either_hunk_changes() {
             && text.contains(" line 200\n… cut here: the last 90 lines aren't quoted\n```"),
         "quotes what it was written on, up to the cap: {text}"
     );
+}
+
+#[test]
+fn the_question_is_as_tall_as_its_lines_wrap_so_its_keys_show() {
+    let (state, repo) = (tempfile::tempdir().unwrap(), twenty_lines());
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let github = github(TWENTY_PR);
+    let asking = press(&mut screen, "jVjjjjjjjjjjcboth\x07");
+    assert!(find(&mut screen, &github, &asking).is_empty());
+    for width in 30..=100 {
+        let question = shown_at(&screen, width, 40);
+        assert!(
+            question.contains("GitHub shows only") && question.contains("y post    n back"),
+            "width {width}:\n{question}"
+        );
+    }
 }
