@@ -256,14 +256,26 @@ impl From<State> for StateJson {
 
 /// A line a comment is on, numbered on one side, as the diff showed it:
 /// unchanged, removed or added.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Quoted {
     pub side: Side,
     pub no: u32,
     pub text: String,
+    /// For showing the line only: one diff may show a line as unchanged
+    /// that another shows as added (a local diff of a branch whose PR has
+    /// it), and it's the same code.
     #[serde(default, skip_serializing_if = "is_context")]
     pub kind: Kind,
 }
+
+/// Two lines are the same code when their side, number and text are.
+impl PartialEq for Quoted {
+    fn eq(&self, other: &Quoted) -> bool {
+        (self.side, self.no, &self.text) == (other.side, other.no, &other.text)
+    }
+}
+
+impl Eq for Quoted {}
 
 fn is_context(kind: &Kind) -> bool {
     *kind == Kind::Context

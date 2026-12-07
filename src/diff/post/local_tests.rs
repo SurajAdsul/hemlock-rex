@@ -224,6 +224,25 @@ fn a_line_comment_posts_to_the_branchs_open_pr_at_its_head() {
     assert_eq!(saved(state.path(), key).posted(), Some(url.as_str()));
 }
 
+/// review-3's probe: `B` is committed (and on GitHub, where the PR adds
+/// it), so the local diff shows it unchanged; it's the same code.
+#[test]
+fn a_line_unchanged_here_and_added_in_the_pr_posts() {
+    let repo = repo(|repo| {
+        repo.commit("B, on GitHub");
+        repo.write("app.rs", "a\nB\nc\nD\n");
+    });
+    let state = tempfile::tempdir().unwrap();
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let github = github(PATCH);
+    let effects = confirmed(&mut screen, &github, "jjcwhy?\x07");
+    let comment = saved(state.path(), &key_of(&repo));
+    assert_eq!(comment.place(), "app.rs:2");
+    let (result, said) = post(&mut screen, state.path(), &github, &effects);
+    assert!(result.is_ok(), "{said:?}");
+    assert_eq!(github.posted.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn lines_that_differ_at_the_prs_head_are_refused_and_the_comment_kept() {
     let elsewhere = PATCH.replace("@@ -1,3 +1,3 @@", "@@ -4,3 +4,3 @@");
