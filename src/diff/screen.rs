@@ -954,7 +954,7 @@ impl DiffScreen {
 
     /// The lines a comment whose code has moved was written on, as patch
     /// text, each once: an unchanged line kept on both sides, in either
-    /// order, shows once.
+    /// order, shows once. Past [`ask::MAX_QUOTED_LINES`] lines it's cut.
     fn written_code(&self, comment: &Comment) -> Option<String> {
         let lines = comment
             .lines
@@ -981,6 +981,11 @@ impl DiffScreen {
                 };
                 out.push(format!("{mark}{}", line.text));
             }
+        }
+        let left_out = out.len().saturating_sub(ask::MAX_QUOTED_LINES);
+        if left_out > 0 {
+            out.truncate(ask::MAX_QUOTED_LINES);
+            out.push(ask::cut_note(left_out));
         }
         Some(out.join("\n"))
     }

@@ -9,9 +9,10 @@
 //! in its review's file, so it's kept whether or not the screen that
 //! posted it is open.
 
-use super::ask::{agrees, anchored, shown};
+use super::ask::{agrees, anchored, between, shown, stands};
 use super::blobs::Contents;
 use super::comments::{self, CommentId, Quoted, Review, Side, State, Target};
+use super::layout::Placed;
 use super::patch;
 use super::screen::Standing;
 use super::{Job as DiffJob, Loaded};
@@ -160,23 +161,29 @@ pub fn destination(
         };
         let (diff, contents) = file_in(loaded, file).ok_or_else(outside)?;
         let at = anchored(diff, *start, *end).ok_or_else(outside)?;
-        let loading = || {
-            vec![Effect::Say(format!(
-                "Not posted yet: the lines between the hunks of {} are still loading; \
+        // The full files come after a PR's patch; until then the lines
+        // between its hunks can't be checked. A side that never loads (too
+        // large, or its fetch failed) leaves them unchecked: the comment
+        // posts on what its hunk lines say.
+        let loading = loaded.contents.is_none()
+            && between(diff, contents, *start, *end)
+                .is_some_and(|seen| seen.iter().any(|line| line.text.is_none()));
+        match written {
+            Some(_) if loading => {
+                return Err(vec![Effect::Say(format!(
+                    "Not posted yet: the lines between the hunks of {} are still loading; \
                      post again once they're in",
-                target.place()
-            ))]
-        };
-        match (written, shown(diff, contents, *start, *end)) {
-            (Some(written), Some(now)) if written != now => {
+                    target.place()
+                ))]);
+            }
+            Some(written) if stands(diff, contents, *start, *end, written) != Placed::On => {
                 return Err(warn(format!(
                     "the code under the comment on {} changed since it was written; \
                      m lists it, a sends it to the agent",
                     target.place()
                 )));
             }
-            (Some(_), None) => return Err(loading()),
-            (None, _) if local => {
+            None if local => {
                 return Err(warn(format!(
                     "HemLock didn't keep the code the comment on {} was written on \
                      (an older HemLock saved it, or its lines were outside the diff and \
@@ -192,7 +199,7 @@ pub fn destination(
             end: at.end,
         };
         let lines = match local {
-            true => shown(diff, contents, at.start, at.end).ok_or_else(loading)?,
+            true => shown(diff, contents, at.start, at.end),
             false => Vec::new(),
         };
         Ok((posted, lines))
@@ -798,5 +805,82 @@ mod tests {
             matches!(failed.as_slice(), [Effect::Warn(w)] if w == "Couldn't post the comment: GitHub said: no"),
             "{failed:?}"
         );
+    }
+
+    /// app.rs with two hunks and lines 6 to 8 between them.
+    const TWO_HUNKS: &str = "diff --git a/app.rs b/app.rs\nindex 1111111..2222222 100644\n\
+        --- a/app.rs\n+++ b/app.rs\n\
+        @@ -3,3 +3,3 @@\n three\n-four\n+FOUR\n five\n\
+        @@ -9,2 +9,3 @@\n nine\n+inserted\n ten\n";
+
+    #[test]
+    fn a_comment_written_before_the_lines_between_its_hunks_loaded_posts_on_its_hunk_lines() {
+        let state = tempfile::tempdir().unwrap();
+        let item = ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number: 7,
+        };
+        let forge = Fake {
+            patch: Some(pr_patch(TWO_HUNKS, "abc123")),
+            blobs_fail: true,
+            ..Fake::default()
+        };
+        let mut loaded = loaded(&item, &forge, &state.path().join("cache"));
+        let (start, end) = (
+            comments::LineNo {
+                side: Side::New,
+                no: 4,
+            },
+            comments::LineNo {
+                side: Side::New,
+                no: 10,
+            },
+        );
+        let target = Target::Line {
+            file: "app.rs".into(),
+            start,
+            end,
+        };
+        let file = &loaded.patch.diff.files[0];
+        let written = super::super::ask::kept(file, &Contents::default(), start, end).unwrap();
+        assert_eq!(written.len(), 4, "the hunks' lines: {written:?}");
+        let to = |loaded: &Loaded| {
+            destination(
+                Some(loaded),
+                Venue::Pr(Standing::Current),
+                &target,
+                Some(&written),
+                None,
+            )
+        };
+        assert!(
+            loaded.contents.is_some(),
+            "the blobs failed: the lines between never load"
+        );
+        assert!(
+            matches!(to(&loaded), Ok(Destination::Ready(PostTo::Pr { .. }))),
+            "{:?}",
+            to(&loaded).err()
+        );
+        let new = "one two three FOUR five six seven eight nine inserted ten";
+        loaded.contents = Some(vec![Contents {
+            old: None,
+            new: Some(new.split(' ').map(str::to_owned).collect()),
+        }]);
+        assert!(
+            matches!(to(&loaded), Ok(Destination::Ready(PostTo::Pr { .. }))),
+            "loaded now, the lines it didn't keep can't tell: {:?}",
+            to(&loaded).err()
+        );
+        loaded.contents = None;
+        match to(&loaded) {
+            Err(said) => assert!(
+                matches!(said.as_slice(), [Effect::Say(s)] if s == "Not posted yet: the lines \
+                    between the hunks of app.rs:4-10 are still loading; post again once \
+                    they're in"),
+                "{said:?}"
+            ),
+            Ok(to) => panic!("posted while loading: {to:?}"),
+        }
     }
 }

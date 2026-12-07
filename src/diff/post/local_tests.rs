@@ -1022,3 +1022,88 @@ fn a_moved_comments_old_code_keeps_its_marks_and_each_line_once() {
         .expect("a copy");
     assert!(text.contains("```diff\n+NEW\n b\n b\n-c\n```"), "{text}");
 }
+
+/// A repo whose `app.rs` has three hundred lines, `line 2` and `line 290`
+/// changed: two hunks with a fold of lines 6 to 286 between them. The
+/// PR's diff on GitHub, `FAR_PR`, is the same.
+fn far_apart() -> (TempRepo, String) {
+    let old: String = (1..=300).map(|n| format!("line {n}\n")).collect();
+    let new = old
+        .replace("line 2\n", "line two\n")
+        .replace("line 290\n", "line ninety\n");
+    let repo = repo(|repo| {
+        repo.write("app.rs", &old);
+        repo.commit("three hundred lines");
+        repo.write("app.rs", &new);
+    });
+    (repo, new)
+}
+
+const FAR_PR: &str = "diff --git a/app.rs b/app.rs\nindex 1111111..2222222 100644\n\
+    --- a/app.rs\n+++ b/app.rs\n\
+    @@ -1,5 +1,5 @@\n line 1\n-line 2\n+line two\n line 3\n line 4\n line 5\n\
+    @@ -287,7 +287,7 @@\n line 287\n line 288\n line 289\n-line 290\n+line ninety\n \
+    line 291\n line 292\n line 293\n";
+
+/// From line 1 down over the fold to line 290, and a comment on it saved.
+const FROM_1_TO_290: &str = "jVjjjjjjjjjcfar apart\r";
+
+#[test]
+fn a_comment_over_hunks_far_apart_keeps_every_line_and_posts_on_both() {
+    let (state, (repo, _)) = (tempfile::tempdir().unwrap(), far_apart());
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    press(&mut screen, FROM_1_TO_290);
+    let comment = saved(state.path(), &key_of(&repo));
+    assert_eq!(comment.place(), "app.rs:1-290");
+    let lines = comment.lines.expect("kept its lines");
+    assert_eq!(
+        lines.len(),
+        290,
+        "every line, the 281 between the hunks too"
+    );
+    assert_eq!(lines[149].text, "line 150");
+
+    let github = github(FAR_PR);
+    let effects = confirmed(&mut screen, &github, "mp");
+    let (result, said) = post(&mut screen, state.path(), &github, &effects);
+    assert!(result.is_ok(), "{said:?}");
+    assert_eq!(github.posted.lock().unwrap()[0].1, new_lines(1, 290));
+}
+
+#[test]
+fn a_comment_over_hunks_far_apart_isnt_posted_once_either_hunk_changes() {
+    let (state, (repo, new)) = (tempfile::tempdir().unwrap(), far_apart());
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    press(&mut screen, FROM_1_TO_290);
+    repo.write("app.rs", &new.replace("line two\n", "line TWO\n"));
+    reload(&mut screen, &repo);
+
+    let effects = press(&mut screen, "mp");
+    assert!(post_of(&effects).is_none(), "{effects:?}");
+    assert_eq!(
+        warned(&effects),
+        [
+            "Not posted: the code under the comment on app.rs:1-290 changed since it was \
+             written; m lists it, a sends it to the agent"
+        ]
+    );
+    assert!(
+        shown(&screen).contains("app.rs:1-290  far apart  draft · code changed"),
+        "{}",
+        shown(&screen)
+    );
+    press(&mut screen, "\x1b");
+    let copied = press(&mut screen, "my");
+    let text = copied
+        .iter()
+        .find_map(|e| match e {
+            Effect::Copy { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("a copy");
+    assert!(
+        text.contains("+line two\n line 3\n")
+            && text.contains(" line 200\n… cut here: the last 90 lines aren't quoted\n```"),
+        "quotes what it was written on, up to the cap: {text}"
+    );
+}
