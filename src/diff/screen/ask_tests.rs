@@ -686,7 +686,7 @@ fn lines_of_an_opened_fold_can_be_asked_about_but_github_cant_take_them() {
     key(&mut screen, 'm');
     let effects = press(&mut screen, KeyCode::Char('p'));
     assert!(
-        matches!(&effects[..], [Effect::Warn(w)] if w.contains("one hunk of the PR's diff")),
+        matches!(&effects[..], [Effect::Warn(w)] if w.contains("is in a hunk of the PR's diff")),
         "{effects:?}"
     );
     assert!(

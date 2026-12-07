@@ -612,11 +612,105 @@ fn lines_outside_the_local_diffs_hunks_are_refused() {
     );
     assert!(post_of(&effects).is_none(), "{effects:?}");
     assert!(
-        matches!(warned(&effects).as_slice(), [w] if *w == "Not posted: app.rs:7 isn't in one hunk of this diff: GitHub refuses lines \
-                  outside the hunks and shows only one hunk under a comment; m lists it, \
+        matches!(warned(&effects).as_slice(), [w] if *w == "Not posted: none of app.rs:7's lines is in a hunk of this diff, \
+                  and GitHub takes comments only on lines in the hunks; m lists it, \
                   a sends it to the agent"),
         "{effects:?}"
     );
+}
+
+/// A repo whose `app.rs` has twenty lines, `line 2` and `line 19` changed:
+/// two hunks with a fold of lines 6 to 15 between them. The PR's diff on
+/// GitHub, `TWENTY_PR`, is the same.
+fn twenty_lines() -> TempRepo {
+    let old: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+    let new = old
+        .replace("line 2\n", "line two\n")
+        .replace("line 19\n", "line nineteen\n");
+    repo(|repo| {
+        repo.write("app.rs", &old);
+        repo.commit("twenty lines");
+        repo.write("app.rs", &new);
+    })
+}
+
+const TWENTY_PR: &str = "diff --git a/app.rs b/app.rs\nindex 1111111..2222222 100644\n\
+    --- a/app.rs\n+++ b/app.rs\n\
+    @@ -1,5 +1,5 @@\n line 1\n-line 2\n+line two\n line 3\n line 4\n line 5\n\
+    @@ -16,5 +16,5 @@\n line 16\n line 17\n line 18\n-line 19\n+line nineteen\n line 20\n";
+
+/// The line anchor of a post from `start` to `end`, new side.
+fn new_lines(start: u32, end: u32) -> Anchor {
+    Anchor::Line {
+        commit: "abc123".into(),
+        path: "app.rs".into(),
+        start_side: DiffSide::New,
+        start,
+        side: DiffSide::New,
+        end,
+    }
+}
+
+#[test]
+fn a_selection_over_two_hunks_posts_on_both_and_the_question_says_github_shows_the_last() {
+    let (state, repo) = (tempfile::tempdir().unwrap(), twenty_lines());
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let github = github(TWENTY_PR);
+    let (to_line_1, select_to_line_20) = ("j", "Vjjjjjjjjjj");
+    let asking = press(
+        &mut screen,
+        &[to_line_1, select_to_line_20, "cboth\x07"].concat(),
+    );
+    assert!(find(&mut screen, &github, &asking).is_empty());
+    let question = shown(&screen);
+    for line in [
+        "│ app.rs:1-20 ",
+        "│ posts on app.rs:1-20 ",
+        "│ GitHub shows only the last hunk's lines, app.rs:16-20, under",
+        "│ y post    n back",
+    ] {
+        assert!(question.contains(line), "{line:?} in {question}");
+    }
+    let effects = press(&mut screen, "y");
+    let (result, said) = post(&mut screen, state.path(), &github, &effects);
+    assert!(result.is_ok(), "{said:?}");
+    assert_eq!(github.posted.lock().unwrap()[0].1, new_lines(1, 20));
+}
+
+#[test]
+fn an_end_in_an_opened_fold_posts_from_the_last_line_in_a_hunk() {
+    let (state, repo) = (tempfile::tempdir().unwrap(), twenty_lines());
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let github = github(TWENTY_PR);
+    let (open_the_fold, to_line_1, select_to_line_10) = ("jjjjjj\r", "gj", "Vjjjjjjjjj");
+    let asking = press(
+        &mut screen,
+        &[open_the_fold, to_line_1, select_to_line_10, "cx\x07"].concat(),
+    );
+    assert!(find(&mut screen, &github, &asking).is_empty());
+    let question = shown(&screen);
+    assert!(
+        question.contains("app.rs:1-10") && question.contains("posts on app.rs:1-5"),
+        "{question}"
+    );
+    let effects = press(&mut screen, "y");
+    let (result, said) = post(&mut screen, state.path(), &github, &effects);
+    assert!(result.is_ok(), "{said:?}");
+    assert_eq!(github.posted.lock().unwrap()[0].1, new_lines(1, 5));
+}
+
+#[test]
+fn a_two_hunk_selection_whose_second_hunk_differs_on_github_isnt_posted() {
+    let (state, repo) = (tempfile::tempdir().unwrap(), twenty_lines());
+    let mut screen = screen(&repo, state.path(), Mode::Split);
+    let github = github(&TWENTY_PR.replace("+line nineteen", "+line 19!"));
+    let effects = confirmed(&mut screen, &github, "jVjjjjjjjjjjcboth\x07");
+    let (result, _) = post(&mut screen, state.path(), &github, &effects);
+    assert!(
+        result.as_ref().unwrap_err().contains("aren't the same"),
+        "{result:?}"
+    );
+    assert!(github.posted.lock().unwrap().is_empty());
 }
 
 /// `screen` loaded again from `repo`'s files as they are now, as the

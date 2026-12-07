@@ -9,8 +9,9 @@
 //! in its review's file, so it's kept whether or not the screen that
 //! posted it is open.
 
-use super::ask::quoted;
-use super::comments::{CommentId, Quoted, Review, Side, State, Target};
+use super::ask::{agrees, anchored, shown};
+use super::blobs::Contents;
+use super::comments::{self, CommentId, Quoted, Review, Side, State, Target};
 use super::patch;
 use super::screen::Standing;
 use super::{Job as DiffJob, Loaded};
@@ -37,9 +38,9 @@ pub enum PostTo {
     Pr { item: ItemRef, anchor: Anchor },
     /// A local diff's branch's open PR, as the question before posting
     /// named it after `lookup`, at the head it had then. A line comment
-    /// goes only if `shown`, its lines as the local diff shows them, are
-    /// in one hunk of that PR's diff at that head, the same; a file note
-    /// only if its file is in that diff.
+    /// goes only if that PR's diff at that head agrees with `shown`, its
+    /// lines as the local diff shows them ([`agrees`]); a file note only
+    /// if its file is in that diff.
     Branch {
         lookup: Box<Lookup>,
         pr: OpenPr,
@@ -85,17 +86,51 @@ impl std::fmt::Display for Lookup {
     }
 }
 
+/// The diff of `file` in `loaded`, and its full contents (none while they
+/// load).
+fn file_in<'a>(loaded: &'a Loaded, file: &str) -> Option<(&'a patch::FileDiff, &'a Contents)> {
+    static NONE: Contents = Contents {
+        old: None,
+        new: None,
+    };
+    let files = &loaded.patch.diff.files;
+    let index = files.iter().position(|f| f.path() == file)?;
+    let contents = loaded.contents.as_ref().and_then(|c| c.get(index));
+    Some((&files[index], contents.unwrap_or(&NONE)))
+}
+
+/// What the question before posting adds about where a line comment on
+/// `target` lands in the diff `loaded`, when that isn't just its lines:
+/// the lines GitHub anchors it on, and, over more than one hunk, that
+/// GitHub shows only the last one's lines under it.
+pub fn posts_on(loaded: &Loaded, target: &Target) -> Option<String> {
+    let Target::Line { file, start, end } = target else {
+        return None;
+    };
+    let at = anchored(file_in(loaded, file)?.0, *start, *end)?;
+    let on = comments::place(file, at.start, at.end);
+    match at.last_hunk {
+        Some(from) => Some(format!(
+            "posts on {on}\nGitHub shows only the last hunk's lines, {}, under it",
+            comments::place(file, from, at.end)
+        )),
+        None if (at.start, at.end) != (*start, *end) => Some(format!("posts on {on}")),
+        None => None,
+    }
+}
+
 /// Where a comment on `target`, written on `written` (its lines as the
 /// diff showed them then), posts from the diff `loaded`, or the effects
 /// that say why it can't now. A PR diff that isn't known to be GitHub's
 /// current one would put it on the wrong lines. GitHub refuses a line
 /// outside the PR's hunks (422, "pull_request_review_thread.line could not
-/// be resolved", hemlock-sandbox#41, 2026-12-07), and HemLock posts a
-/// range within one hunk, as it shows it. A comment whose code
-/// has moved since it was written would land on other code. A local diff
-/// needs its branch and the repo on GitHub; whether that branch has an
-/// open PR, and the lines are the same there, is known only once the post
-/// asks GitHub.
+/// be resolved", hemlock-sandbox#41, 2026-12-07), so a range posts between
+/// its first and last lines in a hunk ([`anchored`]); over two hunks
+/// GitHub takes it, showing only the last one's lines under it. A comment
+/// whose code has moved since it was written would land on other code. A
+/// local diff needs its branch and the repo on GitHub; whether that branch
+/// has an open PR, and the lines are the same there, is known only once
+/// the post asks GitHub.
 pub fn destination(
     loaded: Option<&Loaded>,
     venue: Venue,
@@ -110,45 +145,67 @@ pub fn destination(
         return Err(vec![Effect::Say(format!("Already posted: {url}"))]);
     }
     let local = matches!(venue, Venue::Local(_));
-    let lines = |hunks: &str| match target {
-        Target::Line { file, start, end } => {
-            let warn = |why: String| vec![Effect::Warn(format!("Not posted: {why}"))];
-            let file_diff = loaded.patch.diff.files.iter().find(|f| f.path() == file);
-            let now = file_diff
-                .and_then(|d| quoted(d, *start, *end))
-                .ok_or_else(|| {
-                    warn(format!(
-                        "{} isn't in one hunk {hunks}: GitHub refuses lines outside \
-                         the hunks and shows only one hunk under a comment; \
-                         m lists it, a sends it to the agent",
-                        target.place()
-                    ))
-                })?;
-            match written {
-                Some(written) if written != now => Err(warn(format!(
+    // The target with its ends where GitHub takes them, and its lines.
+    let lines = |hunks: &str| -> Result<(Target, Vec<Quoted>), Vec<Effect>> {
+        let Target::Line { file, start, end } = target else {
+            return Ok((target.clone(), Vec::new()));
+        };
+        let warn = |why: String| vec![Effect::Warn(format!("Not posted: {why}"))];
+        let outside = || {
+            warn(format!(
+                "none of {}'s lines is in a hunk {hunks}, and GitHub takes comments \
+                 only on lines in the hunks; m lists it, a sends it to the agent",
+                target.place()
+            ))
+        };
+        let (diff, contents) = file_in(loaded, file).ok_or_else(outside)?;
+        let at = anchored(diff, *start, *end).ok_or_else(outside)?;
+        let loading = || {
+            vec![Effect::Say(format!(
+                "Not posted yet: the lines between the hunks of {} are still loading; \
+                     post again once they're in",
+                target.place()
+            ))]
+        };
+        match (written, shown(diff, contents, *start, *end)) {
+            (Some(written), Some(now)) if written != now => {
+                return Err(warn(format!(
                     "the code under the comment on {} changed since it was written; \
                      m lists it, a sends it to the agent",
                     target.place()
-                ))),
-                None if local => Err(warn(format!(
+                )));
+            }
+            (Some(_), None) => return Err(loading()),
+            (None, _) if local => {
+                return Err(warn(format!(
                     "HemLock didn't keep the code the comment on {} was written on \
                      (an older HemLock saved it, or its lines were outside the diff and \
                      not loaded), so it can't tell that code is unchanged; y copies it",
                     target.place()
-                ))),
-                _ => Ok(now),
+                )));
             }
+            _ => {}
         }
-        Target::File { .. } | Target::Change => Ok(Vec::new()),
+        let posted = Target::Line {
+            file: file.clone(),
+            start: at.start,
+            end: at.end,
+        };
+        let lines = match local {
+            true => shown(diff, contents, at.start, at.end).ok_or_else(loading)?,
+            false => Vec::new(),
+        };
+        Ok((posted, lines))
     };
     let (standing, pr) = match (venue, &loaded.patch.pr) {
         (Venue::Pr(standing), Some(pr)) => (standing, pr),
         (Venue::Local(cwd), _) => {
             let lookup = branch_of(cwd).map_err(|why| vec![Effect::Warn(why)])?;
+            let (target, shown) = lines("of this diff")?;
             return Ok(Destination::Find {
                 lookup,
-                target: target.clone(),
-                shown: lines("of this diff")?,
+                target,
+                shown,
             });
         }
         (Venue::Nowhere(why), _) => return Err(vec![Effect::Say(why.into())]),
@@ -171,10 +228,10 @@ pub fn destination(
             ))]);
         }
     }
-    lines("of the PR's diff")?;
+    let (target, _) = lines("of the PR's diff")?;
     Ok(Destination::Ready(PostTo::Pr {
         item: pr.item.clone(),
-        anchor: anchor(target, &pr.head),
+        anchor: anchor(&target, &pr.head),
     }))
 }
 
@@ -324,7 +381,7 @@ pub fn send(forge: &dyn Forge, to: &PostTo, body: &str) -> Result<String, String
         let push_first = format!("push first, or open its diff (hl diff {item}) to post there");
         match target {
             Target::Line { start, end, .. }
-                if there.and_then(|f| quoted(f, *start, *end)).as_ref() != Some(lines) =>
+                if !there.is_some_and(|f| agrees(f, *start, *end, lines)) =>
             {
                 return Err(format!(
                     "those lines aren't the same in {item} on GitHub; {push_first}"
@@ -641,6 +698,19 @@ mod tests {
             post_of(&effects).unwrap().0,
             &line(DiffSide::New, 1, DiffSide::New, 3)
         );
+    }
+
+    #[test]
+    fn a_selection_over_two_hunks_of_a_pr_posts_from_its_first_line_to_its_last() {
+        let state = tempfile::tempdir().unwrap();
+        let two = "diff --git a/app.rs b/app.rs\nindex 1111111..2222222 100644\n\
+            --- a/app.rs\n+++ b/app.rs\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n\
+            @@ -10,3 +10,3 @@\n j\n-k\n+K\n l\n";
+        let mut screen = pr_screen_of(state.path(), two, Mode::Split);
+        // Split rows: the header, a, b|B, c, the fold, j, k|K, l.
+        let effects = press(&mut screen, "jVjjjjjjcboth\x07y");
+        let (anchor, ..) = post_of(&effects).expect("a post");
+        assert_eq!(anchor, &line(DiffSide::New, 1, DiffSide::New, 12));
     }
 
     #[test]

@@ -1728,10 +1728,14 @@ impl DiffScreen {
                 return refusal;
             }
         };
+        let mut place = target.place();
+        if let Some(on) = loaded.and_then(|l| super::post::posts_on(l, &target)) {
+            place = format!("{place}\n{on}");
+        }
         self.overlay = Overlay::Confirm {
             back,
             to,
-            place: target.place(),
+            place,
             body,
         };
         effects
@@ -2039,11 +2043,14 @@ impl DiffScreen {
                 found.1.item, found.1.title
             ),
         };
-        let mut lines = vec![
-            Line::from(question),
-            Line::default(),
-            Line::from(format!(" {place}").fg(Color::Blue)),
-        ];
+        let mut lines = vec![Line::from(question), Line::default()];
+        let mut place = place.lines();
+        lines.push(Line::from(
+            format!(" {}", place.next().unwrap_or_default()).fg(Color::Blue),
+        ));
+        for on in place {
+            lines.push(Line::from(format!(" {on}").fg(Color::DarkGray)));
+        }
         let body_lines: Vec<&str> = body.lines().collect();
         for line in body_lines.iter().take(6) {
             lines.push(Line::from(format!("   {line}").fg(Color::Yellow)));
@@ -2063,7 +2070,13 @@ impl DiffScreen {
             keys[0] = Span::styled(" n", Style::new().fg(Color::Red).bold());
         }
         lines.push(Line::from(keys));
-        let rect = centered(area, 64, lines.len() as u16 + 2);
+        // Wrapped lines take more rows, so the keys under them still show.
+        let inner = usize::from(centered(area, 64, 3).width.saturating_sub(2)).max(1);
+        let rows: usize = lines
+            .iter()
+            .map(|line| line.width().div_ceil(inner).max(1))
+            .sum();
+        let rect = centered(area, 64, u16::try_from(rows + 2).unwrap_or(u16::MAX));
         frame.render_widget(Clear, rect);
         frame.render_widget(
             Paragraph::new(lines)

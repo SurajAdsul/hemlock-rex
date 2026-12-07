@@ -238,16 +238,90 @@ fn quote(seen: &[Seen], start: LineNo, end: LineNo) -> Option<Vec<Quoted>> {
         .collect()
 }
 
-/// The lines from `start` to `end` of `file` a comment on them is on, when
-/// they're all in one hunk; for the forge, which reads only the patch.
-pub fn quoted(file: &FileDiff, start: LineNo, end: LineNo) -> Option<Vec<Quoted>> {
+/// The lines from `start` to `end` of `file` as the diff shows them now,
+/// those outside the hunks from `contents`: what a comment on them is
+/// checked against. `None` when one of those isn't loaded.
+pub fn shown(
+    file: &FileDiff,
+    contents: &Contents,
+    start: LineNo,
+    end: LineNo,
+) -> Option<Vec<Quoted>> {
+    quote(&between(file, contents, start, end)?, start, end)
+}
+
+/// Where a comment on `start..=end` of a diff's file posts on GitHub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Anchored {
+    /// GitHub takes only lines in the diff's hunks (422, "could not be
+    /// resolved", hemlock-sandbox#41), so an end outside them moves in to
+    /// the nearest line of the range in one.
+    pub start: LineNo,
+    pub end: LineNo,
+    /// Where the last hunk's lines start, when the range is over more than
+    /// one: GitHub shows only those under the comment.
+    pub last_hunk: Option<LineNo>,
+}
+
+/// Where a comment on `start..=end` of `file` posts; `None` when no line
+/// of the range is in a hunk.
+pub fn anchored(file: &FileDiff, start: LineNo, end: LineNo) -> Option<Anchored> {
     let none = Contents::default();
     let seen = between(file, &none, start, end)?;
-    let k = seen.first()?.hunk?;
-    if seen.iter().any(|line| line.hunk != Some(k)) {
-        return None;
+    let inside: Vec<&Seen> = seen.iter().filter(|line| line.hunk.is_some()).collect();
+    let (first, last) = (*inside.first()?, *inside.last()?);
+    // A changed line has its one side; an unchanged one keeps the end's.
+    let at = |line: &Seen, side: Side| {
+        let side = match line.kind {
+            Kind::Removed => Side::Old,
+            Kind::Added => Side::New,
+            Kind::Context => side,
+        };
+        Some(LineNo {
+            side,
+            no: line.no(side)?,
+        })
+    };
+    let inward = |end: LineNo, line: &Seen| match hunk_of(file, end.side, end.no) {
+        Some(_) => Some(end),
+        None => at(line, end.side),
+    };
+    let last_hunk = match inside.iter().find(|line| line.hunk == last.hunk) {
+        Some(line) if first.hunk != last.hunk => Some(at(line, end.side)?),
+        _ => None,
+    };
+    Some(Anchored {
+        start: inward(start, first)?,
+        end: inward(end, last)?,
+        last_hunk,
+    })
+}
+
+/// Whether `there`, another diff of the same file read from its patch
+/// alone (a PR's), shows lines `start..=end` as `shown` has them: both
+/// ends in its hunks, each of its lines between them the same in `shown`,
+/// and each changed line of `shown` in its hunks. Its patch has no text
+/// for the lines outside its hunks, which are unchanged there.
+pub fn agrees(there: &FileDiff, start: LineNo, end: LineNo, shown: &[Quoted]) -> bool {
+    if hunk_of(there, start.side, start.no).is_none() || hunk_of(there, end.side, end.no).is_none()
+    {
+        return false;
     }
-    quote(&seen, start, end)
+    let none = Contents::default();
+    let Some(seen) = between(there, &none, start, end) else {
+        return false;
+    };
+    let inside: Vec<Seen> = seen
+        .into_iter()
+        .filter(|line| line.hunk.is_some())
+        .collect();
+    let Some(theirs) = quote(&inside, start, end) else {
+        return false;
+    };
+    theirs.iter().all(|line| shown.contains(line))
+        && shown
+            .iter()
+            .all(|line| line.kind == Kind::Context || theirs.contains(line))
 }
 
 /// The lines a new comment from `start` to `end` keeps: every line from
@@ -671,6 +745,62 @@ mod tests {
             loading,
             "@@ -3,3 +3,3 @@ fn one() {\n three\n-let retries = 3;\n+let retries = 5;\n five\n@@ -9,2 +9,3 @@ fn two() {\n nine\n+inserted\n ten",
             "each hunk's part, whole, while the lines between load"
+        );
+    }
+
+    #[test]
+    fn a_range_posts_from_its_first_line_in_a_hunk_to_its_last() {
+        let diff = patch::parse(TWO_HUNKS).unwrap();
+        let file = &diff.files[0];
+        assert_eq!(
+            anchored(file, new(4), new(10)),
+            Some(Anchored {
+                start: new(4),
+                end: new(10),
+                last_hunk: Some(new(9)),
+            }),
+            "both ends in hunks: the whole range; GitHub shows the last hunk's lines"
+        );
+        assert_eq!(
+            anchored(file, new(7), new(10)),
+            Some(Anchored {
+                start: new(9),
+                end: new(10),
+                last_hunk: None,
+            }),
+            "a start in the fold moves down to the next hunk"
+        );
+        assert_eq!(
+            anchored(file, old(4), new(7)),
+            Some(Anchored {
+                start: old(4),
+                end: new(5),
+                last_hunk: None,
+            }),
+            "an end in the fold moves up to the hunk before"
+        );
+        assert_eq!(anchored(file, new(6), new(8)), None, "all in the fold");
+    }
+
+    #[test]
+    fn another_diff_agrees_when_its_hunks_read_the_same_and_it_has_every_change() {
+        let diff = patch::parse(TWO_HUNKS).unwrap();
+        let file = &diff.files[0];
+        let lines = shown(file, &two_hunks_contents("six"), new(4), new(10)).unwrap();
+        assert!(agrees(file, new(4), new(10), &lines));
+        let mut changed_between = lines.clone();
+        changed_between[3].kind = Kind::Added;
+        assert!(
+            !agrees(file, new(4), new(10), &changed_between),
+            "a change the other diff has as unchanged: {:?}",
+            changed_between[3]
+        );
+        let mut other_text = lines.clone();
+        other_text.last_mut().unwrap().text = "TEN".into();
+        assert!(!agrees(file, new(4), new(10), &other_text));
+        assert!(
+            !agrees(file, new(6), new(10), &lines),
+            "an end outside its hunks"
         );
     }
 
