@@ -231,8 +231,15 @@ fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Opti
             Some((sent_to(push_remote)?, name.to_owned(), true))
         })
         .or_else(|| {
-            let name = up_ref.strip_prefix("refs/heads/")?;
-            Some((sent_to(up_remote)?, name.to_owned(), name == branch))
+            // A single-branch or shallow clone fetches no other branch, so
+            // git names no upstream: the branch's settings still do.
+            let (remote, merge) = if up_remote.is_empty() {
+                (of_branch("remote")?, of_branch("merge")?)
+            } else {
+                (up_remote, up_ref)
+            };
+            let name = merge.strip_prefix("refs/heads/")?;
+            Some((sent_to(remote)?, name.to_owned(), name == branch))
         });
     let Some((repo, name, own)) = pushed else {
         return Ok(None);
@@ -628,6 +635,23 @@ mod tests {
             ("pushRemote", "origin"),
         ];
         assert_eq!(goes(dir, "tri", &settings), tracked("up/r", "main", true));
+    }
+
+    #[test]
+    fn a_single_branch_clones_branch_goes_where_its_settings_say() {
+        let dir = pushing_repo();
+        let dir = dir.path();
+        // As `git clone --single-branch` (or --depth) leaves origin.
+        let only_main = [
+            "config",
+            "--replace-all",
+            "remote.origin.fetch",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ];
+        let out = test_git(dir).args(only_main).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let settings = [("remote", "origin"), ("merge", "refs/heads/sb")];
+        assert_eq!(goes(dir, "sb", &settings), at("o/r", "sb", false));
     }
 
     #[test]
