@@ -196,7 +196,15 @@ fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Opti
     let mut fields = refs.trim_end().split('\0');
     let mut field = || fields.next().unwrap_or_default();
     let (push_remote, push, up_remote, up_ref) = (field(), field(), field(), field());
-    // A key set twice takes its last value, as git reads it.
+    // Every value of a key, in the order git reads them.
+    let values = |key: &str| {
+        let key = key.to_owned();
+        config.lines().filter_map(move |line| {
+            let (k, v) = line.split_once(' ')?;
+            (k == key).then(|| v.trim())
+        })
+    };
+    // A single-value key set twice takes its last value, as git reads it.
     let setting = |key: &str| {
         config.lines().rev().find_map(|line| {
             let (k, v) = line.split_once(' ')?;
@@ -204,10 +212,15 @@ fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Opti
         })
     };
     let of_branch = |name: &str| setting(&format!("branch.{branch}.{name}"));
-    // Where commits sent to `remote` land: its pushurl when it has one.
-    let sent_to = |remote: &str| match setting(&format!("remote.{remote}.pushurl")) {
-        Some(url) => url_of(url),
-        None => url_of(remote),
+    // Where commits sent to `remote` land: git sends them to every
+    // pushurl it has, so the first on GitHub; else its url.
+    let sent_to = |remote: &str| {
+        let mut pushurls = values(&format!("remote.{remote}.pushurl")).peekable();
+        if pushurls.peek().is_none() {
+            url_of(remote)
+        } else {
+            pushurls.find_map(&url_of)
+        }
     };
     let pushed = push
         .strip_prefix(&format!("refs/remotes/{push_remote}/"))
@@ -663,6 +676,23 @@ mod tests {
         assert!(out.status.success(), "{out:?}");
         let settings = [("remote", "upstream"), ("merge", "refs/heads/pu")];
         assert_eq!(goes(dir, "pu", &settings), at("fork/r", "pu", false));
+    }
+
+    #[test]
+    fn of_several_pushurls_the_first_on_github_is_where_branches_go() {
+        let dir = pushing_repo();
+        let dir = dir.path();
+        for url in ["https://github.com/o/r.git", "https://gitlab.com/o/r.git"] {
+            let add = ["config", "--add", "remote.upstream.pushurl", url];
+            let out = test_git(dir).args(add).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        let settings = [("remote", "upstream"), ("merge", "refs/heads/pu")];
+        assert_eq!(
+            goes(dir, "pu", &settings),
+            at("o/r", "pu", false),
+            "git sends to both; the GitHub one holds the PR"
+        );
     }
 
     #[test]
