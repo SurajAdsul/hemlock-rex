@@ -432,9 +432,12 @@ pub fn code(file: &FileDiff, contents: &Contents, start: LineNo, end: LineNo) ->
         Some(j) => lines[j + 1..(j + 1 + AROUND).min(lines.len())].to_vec(),
         None => Vec::new(),
     };
-    let left_out = seen.len().saturating_sub(MAX_QUOTED_LINES);
-    seen.truncate(MAX_QUOTED_LINES);
-    let after = if left_out > 0 { Vec::new() } else { after };
+    // The cap counts every line quoted, those around the asked ones too.
+    let room = MAX_QUOTED_LINES.saturating_sub(before.len());
+    let left_out = seen.len().saturating_sub(room);
+    seen.truncate(room);
+    let room = room - seen.len();
+    let after = after.into_iter().take(room).collect::<Vec<_>>();
     let all: Vec<Seen> = before.into_iter().chain(seen).chain(after).collect();
     let mut parts: Vec<String> = all
         .split(|line| line.text.is_none())
@@ -992,6 +995,35 @@ mod tests {
             placed(&grown.files[0], &two_hunks_contents("six"), &comment),
             Placed::Moved,
             "a line in a hunk now that it didn't keep isn't known to read the same"
+        );
+    }
+
+    #[test]
+    fn the_cap_counts_the_lines_quoted_around_the_selection_too() {
+        let mut text =
+            String::from("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,300 +1,300 @@\n");
+        text.push_str("-old 1\n+new 1\n");
+        for n in 2..=300 {
+            text.push_str(&format!(" line {n}\n"));
+        }
+        let diff = patch::parse(&text).unwrap();
+        let quoted = code(&diff.files[0], &Contents::default(), new(10), new(300)).unwrap();
+        let lines: Vec<&str> = quoted.lines().collect();
+        assert_eq!(lines[0], "@@ -2,200 +2,200 @@");
+        assert_eq!(lines[1], " line 2", "the eight lines before stay");
+        assert_eq!(lines[200], " line 201");
+        assert_eq!(
+            lines[201..],
+            ["… cut here: the last 99 lines aren't quoted"],
+            "200 lines quoted in all; 291 asked, 192 of them quoted"
+        );
+
+        let quoted = code(&diff.files[0], &Contents::default(), new(10), new(200)).unwrap();
+        let lines: Vec<&str> = quoted.lines().collect();
+        assert_eq!(
+            (lines[0], lines[1], *lines.last().unwrap()),
+            ("@@ -2,200 +2,200 @@", " line 2", " line 201"),
+            "191 asked, with 8 before and the 1 after there's room for"
         );
     }
 
