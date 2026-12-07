@@ -545,7 +545,9 @@ fn a_branch_started_from_another_feature_branch_doesnt_find_that_branchs_pr() {
         warned(&effects),
         [
             "Not posted: fix only tracks feature-x, a branch of another name, so that branch's \
-             PR isn't fix's; push fix to a branch of its own first (git push -u origin fix)"
+             PR isn't fix's; if feature-x is this work's branch, give fix its name \
+             (git branch -m feature-x), else push fix to a branch of its own first \
+             (git push -u origin fix)"
         ]
     );
 }

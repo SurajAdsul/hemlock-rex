@@ -213,10 +213,11 @@ fn branch_of(cwd: &Path) -> Result<Lookup, String> {
     }
     if !pushed.own {
         return Err(format!(
-            "Not posted: {branch} only tracks {}, a branch of another name, so that branch's \
-             PR isn't {branch}'s; push {branch} to a branch of its own first \
-             (git push -u origin {branch})",
-            pushed.branch
+            "Not posted: {branch} only tracks {theirs}, a branch of another name, so that \
+             branch's PR isn't {branch}'s; if {theirs} is this work's branch, give {branch} \
+             its name (git branch -m {theirs}), else push {branch} to a branch of its own \
+             first (git push -u origin {branch})",
+            theirs = pushed.branch
         ));
     }
     Ok(Lookup {
