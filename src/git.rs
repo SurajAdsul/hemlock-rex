@@ -212,6 +212,8 @@ fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Opti
         })
     };
     let of_branch = |name: &str| setting(&format!("branch.{branch}.{name}"));
+    // The branch's upstream: the first branch it merges, as git takes it.
+    let merged = || values(&format!("branch.{branch}.merge")).next();
     // Where commits sent to `remote` land: git sends them to every
     // pushurl it has, so the first on GitHub; else its url.
     let sent_to = |remote: &str| {
@@ -237,7 +239,7 @@ fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Opti
                 }
                 branch
             } else if push_remote.contains(':') {
-                of_branch("merge")?.strip_prefix("refs/heads/")?
+                merged()?.strip_prefix("refs/heads/")?
             } else {
                 return None;
             };
@@ -247,7 +249,7 @@ fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Opti
             // A single-branch or shallow clone fetches no other branch, so
             // git names no upstream: the branch's settings still do.
             let (remote, merge) = if up_remote.is_empty() {
-                (of_branch("remote")?, of_branch("merge")?)
+                (of_branch("remote")?, merged()?)
             } else {
                 (up_remote, up_ref)
             };
@@ -676,6 +678,40 @@ mod tests {
         assert!(out.status.success(), "{out:?}");
         let settings = [("remote", "upstream"), ("merge", "refs/heads/pu")];
         assert_eq!(goes(dir, "pu", &settings), at("fork/r", "pu", false));
+    }
+
+    #[test]
+    fn a_branch_merging_two_takes_the_first_as_its_upstream() {
+        let dir = pushing_repo();
+        let dir = dir.path();
+        let out = test_git(dir).args(["branch", "pr-fork"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        for args in [
+            &[
+                "config",
+                "branch.pr-fork.remote",
+                "https://github.com/fork/r.git",
+            ][..],
+            &[
+                "config",
+                "--add",
+                "branch.pr-fork.merge",
+                "refs/heads/topic",
+            ],
+            &[
+                "config",
+                "--add",
+                "branch.pr-fork.merge",
+                "refs/heads/other",
+            ],
+        ] {
+            let out = test_git(dir).args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        let pushed = pushed_to_with(|| test_git(dir), "pr-fork")
+            .unwrap()
+            .unwrap();
+        assert_eq!(pushed.branch, "topic");
     }
 
     #[test]
