@@ -883,4 +883,93 @@ mod tests {
             Ok(to) => panic!("posted while loading: {to:?}"),
         }
     }
+
+    /// Posts `target` with `written` kept, on a PR whose diff is now `now`
+    /// and whose full files failed to load.
+    fn post_with_failed_blobs(
+        now: &str,
+        target: &Target,
+        written: &[super::super::comments::Quoted],
+    ) -> Result<Destination, Vec<Effect>> {
+        let state = tempfile::tempdir().unwrap();
+        let item = ItemRef {
+            repo: "o/r".parse().unwrap(),
+            number: 7,
+        };
+        let forge = Fake {
+            patch: Some(pr_patch(now, "def456")),
+            blobs_fail: true,
+            ..Fake::default()
+        };
+        let loaded = loaded(&item, &forge, &state.path().join("cache"));
+        destination(
+            Some(&loaded),
+            Venue::Pr(Standing::Current),
+            target,
+            Some(written),
+            None,
+        )
+    }
+
+    #[test]
+    fn a_comment_whose_change_was_undone_isnt_posted_when_the_files_failed_to_load() {
+        let (start, end) = (
+            comments::LineNo {
+                side: Side::New,
+                no: 4,
+            },
+            comments::LineNo {
+                side: Side::New,
+                no: 10,
+            },
+        );
+        let target = Target::Line {
+            file: "app.rs".into(),
+            start,
+            end,
+        };
+        let then = crate::diff::patch::parse(TWO_HUNKS).unwrap();
+        let new = "one two three FOUR five six seven eight nine inserted ten";
+        let full = Contents {
+            old: None,
+            new: Some(new.split(' ').map(str::to_owned).collect()),
+        };
+        let written = super::super::ask::kept(&then.files[0], &full, start, end).unwrap();
+        // New commits undo FOUR; the insertion after nine stays.
+        let now = "diff --git a/app.rs b/app.rs\nindex 1111111..3333333 100644\n\
+            --- a/app.rs\n+++ b/app.rs\n\
+            @@ -6,5 +6,6 @@\n six\n seven\n eight\n nine\n+inserted\n ten\n";
+        if let Ok(to) = post_with_failed_blobs(now, &target, &written) {
+            panic!("posted though FOUR is gone: {to:?}");
+        }
+    }
+
+    #[test]
+    fn a_one_hunk_comment_whose_change_was_undone_isnt_posted_when_the_files_failed_to_load() {
+        let (start, end) = (
+            comments::LineNo {
+                side: Side::New,
+                no: 3,
+            },
+            comments::LineNo {
+                side: Side::New,
+                no: 5,
+            },
+        );
+        let target = Target::Line {
+            file: "app.rs".into(),
+            start,
+            end,
+        };
+        let then = crate::diff::patch::parse(TWO_HUNKS).unwrap();
+        let written =
+            super::super::ask::kept(&then.files[0], &Contents::default(), start, end).unwrap();
+        // FOUR undone; a new change at line 8 makes a hunk from line 5.
+        let now = "diff --git a/app.rs b/app.rs\nindex 1111111..3333333 100644\n\
+            --- a/app.rs\n+++ b/app.rs\n\
+            @@ -5,7 +5,7 @@\n five\n six\n seven\n-eight\n+EIGHT\n nine\n ten\n eleven\n";
+        if let Ok(to) = post_with_failed_blobs(now, &target, &written) {
+            panic!("posted though FOUR is gone: {to:?}");
+        }
+    }
 }

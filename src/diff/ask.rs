@@ -396,7 +396,9 @@ pub fn stands(
             line.text,
         ) {
             (Some(was), Some(text)) => was.text != text || was.kind != line.kind,
-            (Some(_), None) => false,
+            // A line with no text yet is unchanged code: a kept change
+            // there was undone.
+            (Some(was), None) => was.kind != line.kind,
             (None, _) => line.hunk.is_some(),
         }
     });
@@ -432,11 +434,21 @@ pub fn code(file: &FileDiff, contents: &Contents, start: LineNo, end: LineNo) ->
         Some(j) => lines[j + 1..(j + 1 + AROUND).min(lines.len())].to_vec(),
         None => Vec::new(),
     };
-    // The cap counts every line quoted, those around the asked ones too.
+    // The cap counts every line quoted, those around the asked ones too;
+    // lines whose text hasn't loaded aren't quoted, so they don't count.
+    let quoted = |lines: &[Seen]| lines.iter().filter(|l| l.text.is_some()).count();
     let room = MAX_QUOTED_LINES.saturating_sub(before.len());
-    let left_out = seen.len().saturating_sub(room);
-    seen.truncate(room);
-    let room = room - seen.len();
+    let cut = seen
+        .iter()
+        .scan(0, |n, line| {
+            *n += usize::from(line.text.is_some());
+            Some(*n)
+        })
+        .position(|n| n > room)
+        .unwrap_or(seen.len());
+    let left_out = quoted(&seen[cut..]);
+    seen.truncate(cut);
+    let room = room - quoted(&seen);
     let after = after.into_iter().take(room).collect::<Vec<_>>();
     let all: Vec<Seen> = before.into_iter().chain(seen).chain(after).collect();
     let mut parts: Vec<String> = all
@@ -1056,5 +1068,55 @@ mod tests {
             text,
             "new.md (renamed from old.md) old line 1 to new line 1, in `fn x()`:\n\n`````diff\n@@ -1,2 +1,2 @@\n-```\n+````\n x\n`````\n"
         );
+    }
+
+    #[test]
+    fn a_kept_change_now_in_a_fold_whose_text_hasnt_loaded_reads_moved() {
+        let saved = patch::parse(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n\
+             @@ -3,3 +3,3 @@ fn one() {\n three\n-let retries = 3;\n+let retries = 5;\n five\n\
+             @@ -9,2 +9,3 @@ fn two() {\n nine\n+inserted\n ten\n",
+        )
+        .unwrap();
+        let lines = kept(&saved.files[0], &two_hunks_contents("six"), new(4), new(10));
+        let mut review = Review::default();
+        let target = Target::Line {
+            file: "a.rs".into(),
+            start: new(4),
+            end: new(10),
+        };
+        let id = review.add(target, lines, "b".into(), jiff::Timestamp::UNIX_EPOCH);
+        let comment = review.get(id).unwrap().clone();
+        // New commits undo the change at line 4; the insertion stays.
+        let pushed = patch::parse(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n\
+             @@ -6,5 +6,6 @@\n six\n seven\n eight\n nine\n+inserted\n ten\n",
+        )
+        .unwrap();
+        let mut now: Vec<String> = two_hunks_contents("six").new.unwrap();
+        now[3] = "let retries = 3;".into();
+        let loaded = Contents {
+            old: None,
+            new: Some(now),
+        };
+        assert_eq!(placed(&pushed.files[0], &loaded, &comment), Placed::Moved);
+        assert_eq!(
+            placed(&pushed.files[0], &Contents::default(), &comment),
+            Placed::Moved,
+            "line 4 was added; in a fold now, it's unchanged code"
+        );
+    }
+
+    #[test]
+    fn lines_whose_text_hasnt_loaded_dont_use_up_the_cap() {
+        let diff = patch::parse(
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n\
+             @@ -4,3 +4,3 @@\n line 4\n-line 5\n+LINE 5\n line 6\n\
+             @@ -499,3 +499,3 @@\n line 499\n-line 500\n+LINE 500\n line 501\n",
+        )
+        .unwrap();
+        let quoted = code(&diff.files[0], &Contents::default(), new(4), new(501)).unwrap();
+        assert!(quoted.contains("+LINE 500"), "{quoted}");
+        assert!(!quoted.contains("cut here"), "{quoted}");
     }
 }
