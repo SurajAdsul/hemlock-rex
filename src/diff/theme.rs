@@ -34,13 +34,17 @@ struct Tints {
 const LINE_TINT: f32 = 0.16;
 const WORD_TINT: f32 = 0.38;
 const CURSOR_TINT: f32 = 0.14;
-const SELECTED_TINT: f32 = 0.24;
+/// leaf's focus tint: a selection is the theme's blue at 30%.
+const SELECTED_TINT: f32 = 0.30;
 
 /// Used when the terminal reports a background but not its palette.
 const RED: Rgb = Rgb(0xcc, 0x66, 0x66);
 const GREEN: Rgb = Rgb(0xb5, 0xbd, 0x68);
 const BLUE: Rgb = Rgb(0x81, 0xa2, 0xbe);
-const YELLOW: Rgb = Rgb(0xf0, 0xc6, 0x74);
+
+/// A selection's background when the terminal's colours aren't known:
+/// leaf's dark focus colour, which reads on light and dark alike.
+pub const SELECTED_FALLBACK: Color = Color::Rgb(0x00, 0x5f, 0x87);
 
 fn blend(bg: Rgb, colour: Rgb, amount: f32) -> Color {
     let mix = |b: u8, c: u8| (f32::from(b) + (f32::from(c) - f32::from(b)) * amount).round() as u8;
@@ -73,7 +77,7 @@ impl Theme {
                 removed_word: blend(bg, red, WORD_TINT),
                 added_word: blend(bg, green, WORD_TINT),
                 cursor: blend(bg, ansi(4, BLUE), CURSOR_TINT),
-                selected: blend(bg, ansi(3, YELLOW), SELECTED_TINT),
+                selected: blend(bg, ansi(4, BLUE), SELECTED_TINT),
             }),
         }
     }
@@ -121,11 +125,10 @@ impl Theme {
         }
     }
 
+    /// A selected row, or the range `m` jumped to, over everything else
+    /// it shows: tints, changed words and the cursor's wash.
     pub fn selected(&self) -> Style {
-        match self.tints {
-            Some(t) => Style::new().bg(t.selected),
-            None => Style::new(),
-        }
+        Style::new().bg(self.tints.map_or(SELECTED_FALLBACK, |t| t.selected))
     }
 }
 

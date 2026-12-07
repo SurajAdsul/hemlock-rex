@@ -1968,12 +1968,9 @@ impl DiffScreen {
         }
         let mut row = top;
         while lines.len() < height && row < self.layout.rows.len() {
-            let mark = if row == self.cursor {
-                Mark::Cursor
-            } else if selecting && (from..=to).contains(&row) {
-                Mark::Selected
-            } else {
-                Mark::None
+            let mark = Mark {
+                cursor: row == self.cursor,
+                selected: selecting && (from..=to).contains(&row),
             };
             lines.extend(look.lines(row, mark));
             row += 1;

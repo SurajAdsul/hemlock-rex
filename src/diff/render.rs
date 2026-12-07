@@ -35,11 +35,20 @@ pub struct Look<'a> {
     pub numbers: DiffNumbers,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mark {
-    None,
-    Cursor,
-    Selected,
+/// How a row stands out, as leaf draws it: the cursor's row keeps its
+/// marker inside a selection, and a selected row's background wins over
+/// the cursor's wash, the line tints and the changed words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Mark {
+    pub cursor: bool,
+    pub selected: bool,
+}
+
+impl Mark {
+    pub const NONE: Mark = Mark {
+        cursor: false,
+        selected: false,
+    };
 }
 
 /// One column-counted piece of text.
@@ -124,7 +133,11 @@ impl Look<'_> {
                 Mode::Split => self.split(code, mark),
                 Mode::Inline => self.inline(code, mark),
             },
-            Row::Comment { id, placed } => self.comment(*id, *placed),
+            Row::Comment { id, placed } => self
+                .comment(*id, *placed)
+                .into_iter()
+                .map(|line| self.marked(line, mark))
+                .collect(),
         }
     }
 
@@ -132,17 +145,22 @@ impl Look<'_> {
     pub fn height(&self, row: usize) -> usize {
         match &self.layout.rows[row] {
             Row::Code(_) if !self.wrap => 1,
-            Row::Code(_) | Row::Comment { .. } => self.lines(row, Mark::None).len(),
+            Row::Code(_) | Row::Comment { .. } => self.lines(row, Mark::NONE).len(),
             _ => 1,
         }
     }
 
-    fn marked(&self, line: Line<'static>, mark: Mark) -> Line<'static> {
-        match mark {
-            Mark::None => line,
-            Mark::Cursor => line.patch_style(self.theme.cursor()),
-            Mark::Selected => line.patch_style(self.theme.selected()),
+    /// A header, note, fold or comment line with the cursor's or the
+    /// selection's background across the pane.
+    fn marked(&self, mut line: Line<'static>, mark: Mark) -> Line<'static> {
+        if mark == Mark::NONE {
+            return line;
         }
+        let rest = usize::from(self.width).saturating_sub(line.width());
+        if rest > 0 {
+            line.spans.push(Span::raw(" ".repeat(rest)));
+        }
+        line.patch_style(self.mark_bg(mark))
     }
 
     fn header(&self, file: &FileDiff, folded: bool, viewed: bool, mark: Mark) -> Line<'static> {
@@ -151,8 +169,8 @@ impl Look<'_> {
             Some(at) => (&path[..=at], &path[at + 1..]),
             None => ("", path),
         };
-        let marker = match (mark, folded) {
-            (Mark::Cursor, _) => Span::styled("▌ ", Style::new().fg(Color::Blue).bold()),
+        let marker = match (mark.cursor, folded) {
+            (true, _) => Span::styled("▌ ", Style::new().fg(Color::Blue).bold()),
             (_, true) => Span::styled("▸ ", Style::new().fg(Color::DarkGray)),
             (_, false) => Span::styled("▎ ", Style::new().fg(Color::Blue)),
         };
@@ -264,7 +282,7 @@ impl Look<'_> {
             spans.push(Span::styled(" · ", dim));
             spans.push(Span::styled(label.to_owned(), dim.italic()));
         }
-        if mark == Mark::Cursor {
+        if mark.cursor {
             let hint = if expandable {
                 "   enter shows them"
             } else if self.loading {
@@ -346,14 +364,18 @@ impl Look<'_> {
             &[]
         };
         let mut base = self.theme.line(cell.kind);
-        if cell.kind == Kind::Context {
-            base = base.patch(match mark {
-                Mark::Cursor => self.theme.cursor(),
-                Mark::Selected => self.theme.selected(),
-                Mark::None => Style::new(),
-            });
+        if cell.kind == Kind::Context && mark.cursor {
+            base = base.patch(self.theme.cursor());
         }
-        let word = base.patch(self.theme.word(cell.kind));
+        let mut word = base.patch(self.theme.word(cell.kind));
+        if mark.selected {
+            // leaf's focus overlay: the selection's background over the
+            // tint and the changed words, which without tints are reversed.
+            base = base.patch(self.theme.selected());
+            word = word
+                .patch(self.theme.selected())
+                .remove_modifier(Modifier::REVERSED);
+        }
         let mut out = glyphs(&cell.text, marks, tokens, base, word);
         if cell.no_eol {
             out.extend(glyphs(
@@ -390,50 +412,56 @@ impl Look<'_> {
         dot: Option<&State>,
     ) -> Vec<Span<'static>> {
         let w = self.num_width();
+        let bg = self.mark_bg(mark);
         let Some(cell) = cell else {
-            return vec![Span::raw(" ".repeat(w + 2))];
+            return vec![Span::styled(" ".repeat(w + 2), bg)];
         };
         let accent = Theme::accent(cell.kind);
-        let marker = match (mark, dot) {
-            (_, Some(state)) if first => Span::styled(
-                "●",
-                Style::new()
-                    .fg(state_colour(state))
-                    .patch(self.mark_bg(mark)),
-            ),
-            (mark, _) => self.marker(mark, cell, accent),
+        let marker = match dot {
+            Some(state) if first => Span::styled("●", Style::new().fg(state_colour(state))),
+            _ => self.marker(mark, cell, accent),
         };
         let number = if first {
             format!("{:>w$} ", cell.no)
         } else {
             " ".repeat(w + 1)
         };
-        let style = match (mark, self.numbers) {
-            (Mark::Cursor, _) => Style::new().bold(),
-            (Mark::Selected, _) => Style::new().fg(Color::Yellow),
-            (Mark::None, DiffNumbers::Coloured) => Style::new().fg(accent),
-            (Mark::None, DiffNumbers::Dim) => Style::new().fg(Color::DarkGray),
-        };
         vec![
-            marker,
-            Span::styled(number, style.patch(self.mark_bg(mark))),
+            marker.patch_style(bg),
+            Span::styled(number, self.number_style(mark, accent)),
         ]
     }
 
+    /// The gutter's lead, as leaf has it: the cursor's bar, else a changed
+    /// line's bar in its colour.
     fn marker(&self, mark: Mark, cell: &Cell, accent: Color) -> Span<'static> {
-        match mark {
-            Mark::Cursor => Span::styled("▌", Style::new().fg(Color::Blue).bold()),
-            Mark::Selected => Span::styled("┃", Style::new().fg(Color::Yellow).bold()),
-            Mark::None if cell.kind == Kind::Context => Span::raw(" "),
-            Mark::None => Span::styled("▌", Style::new().fg(accent)),
+        if mark.cursor {
+            Span::styled("▌", Style::new().fg(Color::Blue).bold())
+        } else if cell.kind == Kind::Context {
+            Span::raw(" ")
+        } else {
+            Span::styled("▌", Style::new().fg(accent))
         }
     }
 
+    /// Line numbers: bold on the cursor's row, else as the design has them.
+    fn number_style(&self, mark: Mark, accent: Color) -> Style {
+        let style = match (mark.cursor, self.numbers) {
+            (true, _) => Style::new().bold(),
+            (false, DiffNumbers::Coloured) => Style::new().fg(accent),
+            (false, DiffNumbers::Dim) => Style::new().fg(Color::DarkGray),
+        };
+        style.patch(self.mark_bg(mark))
+    }
+
+    /// A row's background: the selection's, which wins, or the cursor's.
     fn mark_bg(&self, mark: Mark) -> Style {
-        match mark {
-            Mark::Cursor => self.theme.cursor(),
-            Mark::Selected => self.theme.selected(),
-            Mark::None => Style::new(),
+        if mark.selected {
+            self.theme.selected()
+        } else if mark.cursor {
+            self.theme.cursor()
+        } else {
+            Style::new()
         }
     }
 
@@ -464,15 +492,20 @@ impl Look<'_> {
                         let glyphs = self.cell_glyphs(code.file, side, cell, marks, mark);
                         self.side_lines(&glyphs, width, fill)
                     }
-                    None => vec![vec![Span::raw(" ".repeat(width))]],
+                    None => vec![vec![Span::styled(" ".repeat(width), self.mark_bg(mark))]],
                 }
             };
         let left = column(code.old.as_ref(), Side::Old, old_marks);
         let right = column(code.new.as_ref(), Side::New, new_marks);
         let height = left.len().max(right.len());
-        let blank = vec![Span::raw(" ".repeat(width))];
+        let blank = vec![Span::styled(" ".repeat(width), self.mark_bg(mark))];
         let old_dot = self.dot(code.file, Side::Old, code.old.as_ref());
         let new_dot = self.dot(code.file, Side::New, code.new.as_ref());
+        let rule = if mark.selected {
+            Style::new().fg(Color::Blue).patch(self.theme.selected())
+        } else {
+            Style::new().fg(Color::DarkGray)
+        };
         (0..height)
             .map(|k| {
                 let mut spans = self.gutter(code.old.as_ref(), mark, k == 0, old_dot);
@@ -482,7 +515,7 @@ impl Look<'_> {
                         .map(|c| vec![Span::styled(" ".repeat(width), self.fill(c, mark))])
                         .unwrap_or_else(|| blank.clone())
                 }));
-                spans.push(Span::styled("│", Style::new().fg(Color::DarkGray)));
+                spans.push(Span::styled("│", rule));
                 spans.extend(self.gutter(code.new.as_ref(), mark, k == 0, new_dot));
                 spans.extend(right.get(k).cloned().unwrap_or_else(|| {
                     code.new
@@ -490,6 +523,12 @@ impl Look<'_> {
                         .map(|c| vec![Span::styled(" ".repeat(width), self.fill(c, mark))])
                         .unwrap_or_else(|| blank.clone())
                 }));
+                // An odd width leaves a column after the right side.
+                let used: usize = spans.iter().map(Span::width).sum();
+                let rest = usize::from(self.width).saturating_sub(used);
+                if rest > 0 {
+                    spans.push(Span::styled(" ".repeat(rest), self.mark_bg(mark)));
+                }
                 Line::from(spans)
             })
             .collect()
@@ -518,10 +557,10 @@ impl Look<'_> {
             self.dot(code.file, side, Some(cell)),
         );
         let rest = self.gutter(Some(cell), mark, false, None);
-        let number_style = match mark {
-            Mark::Cursor => Style::new().bold(),
-            Mark::Selected => Style::new().fg(Color::Yellow),
-            Mark::None => Style::new().fg(Theme::accent(cell.kind)),
+        let number_style = if mark.cursor {
+            Style::new().bold()
+        } else {
+            Style::new().fg(Theme::accent(cell.kind))
         }
         .patch(self.mark_bg(mark));
         lines
@@ -555,7 +594,7 @@ impl Look<'_> {
             add_modifier: Modifier::empty(),
             ..base
         };
-        if cell.kind == Kind::Context {
+        if mark.selected || cell.kind == Kind::Context {
             base.patch(self.mark_bg(mark))
         } else {
             base
@@ -801,7 +840,7 @@ mod tests {
             numbers: DiffNumbers::Coloured,
         };
         (0..layout.rows.len())
-            .flat_map(|row| look.lines(row, Mark::None))
+            .flat_map(|row| look.lines(row, Mark::NONE))
             .map(|line| text(&line).trim_end().to_owned())
             .collect()
     }
@@ -864,7 +903,7 @@ mod tests {
             loading: false,
             numbers: DiffNumbers::Coloured,
         };
-        let line = &look.lines(2, Mark::None)[0];
+        let line = &look.lines(2, Mark::NONE)[0];
         let reversed: Vec<&str> = line
             .spans
             .iter()
@@ -872,6 +911,125 @@ mod tests {
             .map(|s| s.content.as_ref())
             .collect();
         assert_eq!(reversed, ["3", "5"]);
+    }
+
+    /// The changed row of `PATCH` drawn split with `theme` and `mark`.
+    fn changed_row(theme: Theme, mark: Mark) -> Line<'static> {
+        let diff = patch::parse(PATCH).unwrap();
+        let review = Review::default();
+        let layout = Layout::build(&diff, &[], &review, &Folds::default(), Mode::Split);
+        let look = Look {
+            layout: &layout,
+            diff: &diff,
+            review: &review,
+            syntax: &Syntax::default(),
+            theme,
+            width: 60,
+            mode: Mode::Split,
+            wrap: false,
+            hscroll: 0,
+            loading: false,
+            numbers: DiffNumbers::Coloured,
+        };
+        look.lines(2, mark).remove(0)
+    }
+
+    /// A theme from a black background whose blue is (100, 100, 200).
+    fn tinted() -> Theme {
+        let mut answers = super::super::theme::Answers {
+            background: Some(super::super::theme::Rgb(0, 0, 0)),
+            ..Default::default()
+        };
+        answers.palette[4] = Some(super::super::theme::Rgb(100, 100, 200));
+        Theme::from_answers(&answers)
+    }
+
+    /// Each span's background, by its text.
+    fn backgrounds(line: &Line) -> Vec<(String, Option<Color>)> {
+        line.spans
+            .iter()
+            .map(|s| (s.content.to_string(), s.style.bg))
+            .collect()
+    }
+
+    const SELECTED: Mark = Mark {
+        cursor: false,
+        selected: true,
+    };
+
+    #[test]
+    fn a_selected_changed_line_is_the_selection_colour_over_its_tint_and_changed_words() {
+        let theme = tinted();
+        let blue = Some(Color::Rgb(30, 30, 60));
+        assert_eq!(theme.selected().bg, blue, "leaf's blue at 30%");
+        let plain = changed_row(theme, Mark::NONE);
+        let added = theme.line(Kind::Added).bg;
+        assert!(
+            backgrounds(&plain)
+                .iter()
+                .any(|(text, bg)| text.contains("let retries") && *bg == added),
+            "unselected, the added line has its tint: {plain:?}"
+        );
+        let word = theme.word(Kind::Added).bg;
+        assert!(
+            backgrounds(&plain).contains(&("5".into(), word)),
+            "and its changed word its own: {plain:?}"
+        );
+
+        let selected = changed_row(theme, SELECTED);
+        assert_eq!(text(&selected), text(&plain));
+        let off: Vec<_> = backgrounds(&selected)
+            .into_iter()
+            .filter(|(_, bg)| *bg != blue)
+            .collect();
+        assert_eq!(
+            off,
+            [],
+            "every cell of a selected row, both sides, the changed words and the rule, is blue"
+        );
+    }
+
+    #[test]
+    fn a_selection_without_tints_shows_a_fixed_blue_and_no_yellow_bar() {
+        let selected = changed_row(Theme::default(), SELECTED);
+        let fixed = Some(super::super::theme::SELECTED_FALLBACK);
+        let off: Vec<_> = backgrounds(&selected)
+            .into_iter()
+            .filter(|(_, bg)| *bg != fixed)
+            .collect();
+        assert_eq!(off, [], "{selected:?}");
+        assert!(!text(&selected).contains('┃'), "{}", text(&selected));
+        assert!(
+            selected
+                .spans
+                .iter()
+                .all(|s| s.style.fg != Some(Color::Yellow)
+                    && !s.style.add_modifier.contains(Modifier::REVERSED)),
+            "{selected:?}"
+        );
+    }
+
+    #[test]
+    fn the_cursor_inside_a_selection_keeps_its_bar_on_the_selection_colour() {
+        let theme = tinted();
+        let both = changed_row(
+            theme,
+            Mark {
+                cursor: true,
+                selected: true,
+            },
+        );
+        assert!(
+            backgrounds(&both)
+                .iter()
+                .all(|(_, bg)| *bg == theme.selected().bg),
+            "{both:?}"
+        );
+        let bar = &both.spans[0];
+        assert_eq!(
+            (bar.content.as_ref(), bar.style.fg),
+            ("▌", Some(Color::Blue))
+        );
     }
 
     #[test]

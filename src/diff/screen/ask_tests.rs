@@ -287,6 +287,67 @@ fn two_hunks(mode: Mode) -> (crate::diff::source::tests::TempRepo, DiffScreen) {
     repo_screen(&old, &new, mode)
 }
 
+/// The screen drawn: each line's text and its first and last cells'
+/// backgrounds.
+fn painted(screen: &DiffScreen, width: u16, height: u16) -> Vec<(String, Color, Color)> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|f| {
+            screen.draw(
+                f,
+                f.area(),
+                crate::view::app::Paint::at(jiff::Timestamp::now()),
+            )
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..height)
+        .map(|y| {
+            let text: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+            (text, buffer[(0, y)].bg, buffer[(width - 1, y)].bg)
+        })
+        .collect()
+}
+
+#[test]
+fn a_selection_paints_every_row_it_covers_across_the_pane_folds_and_cursor_included() {
+    for mode in [Mode::Split, Mode::Inline] {
+        let (_repo, mut screen) = two_hunks(mode);
+        to_text(&mut screen, "LINE 5");
+        key(&mut screen, 'V');
+        to_text(&mut screen, "line 36");
+        let lines = painted(&screen, 100, 40);
+        let at = |text: &str| {
+            lines
+                .iter()
+                .position(|(l, ..)| l.contains(text))
+                .unwrap_or_else(|| panic!("{text:?} not shown: {lines:#?}"))
+        };
+        let (first, last) = (at("LINE 5"), at("line 36"));
+        let blue = crate::diff::theme::SELECTED_FALLBACK;
+        let unpainted: Vec<_> = lines[first..=last]
+            .iter()
+            .filter(|(_, left, right)| (*left, *right) != (blue, blue))
+            .collect();
+        assert_eq!(unpainted, Vec::<&(String, Color, Color)>::new(), "{mode:?}");
+        assert!(
+            lines[first..=last]
+                .iter()
+                .any(|(l, ..)| l.contains("unmodified lines")),
+            "the fold is inside: {lines:#?}"
+        );
+        assert!(
+            lines[last].0.starts_with('▌'),
+            "the cursor keeps its bar: {:?}",
+            lines[last].0
+        );
+        assert!(
+            lines[first - 1].1 != blue && lines[last + 1].1 != blue,
+            "{mode:?}: only the selection"
+        );
+    }
+}
+
 #[test]
 fn a_selection_over_two_hunks_is_clipped_to_the_cursors_hunk_and_shown_clipped() {
     let (_repo, mut screen) = two_hunks(Mode::Inline);
