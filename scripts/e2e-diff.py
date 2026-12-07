@@ -237,6 +237,7 @@ def main():
         live_reload(session, pane)
         lua_action(session)
         structure_and_ask(session)
+        two_hunk_ask(session)
         big_diff(session)
     finally:
         rex("session.destroy", {"session_id": session})
@@ -304,8 +305,9 @@ def reading(session, pane):
     while time.time() < deadline and not clip:
         clip = open(CLIPBOARD).read() if os.path.exists(CLIPBOARD) else ""
         time.sleep(0.05)
-    check("y copies what an ask would send: the place and the line (a fold line, so no hunk)",
-          clip.startswith("app.rs line 1 (new side) · uncommitted changes (in ") and "```diff\n use std::fmt;\n```" in clip, clip)
+    check("y copies what an ask would send: the place and the line (a fold line, so no hunk around it)",
+          clip.startswith("app.rs line 1 (new side) · uncommitted changes (in ")
+          and "```diff\n@@ -1 +1 @@\n use std::fmt;\n```" in clip, clip)
     quit_viewer(session, pane)
 
 
@@ -503,6 +505,54 @@ def structure_and_ask(session):
     run = subprocess.run(["rex", "do", "-s", session, "-b", pane, script], env=env, capture_output=True, text=True)
     check("…and with no viewer in the tab, says to open hl diff first",
           run.returncode != 0 and "open hl diff first" in run.stderr, (run.returncode, run.stderr))
+
+
+def two_hunk_ask(session):
+    """V over two hunks and the fold between them, then @: the fake agent
+    gets every selected line, in a tab of its own beside the viewer."""
+    two = os.path.join(TMP, "two")
+    log = os.path.join(TMP, "agent-two.log")
+    os.makedirs(two)
+    git("init", "-q", "-b", "main", cwd=two)
+    git("config", "user.email", "e2e@example.com", cwd=two)
+    git("config", "user.name", "e2e", cwd=two)
+    body = "".join(f"line {n}\n" for n in range(1, 41))
+    write(os.path.join(two, "a.txt"), body)
+    git("add", "-A", cwd=two)
+    git("commit", "-qm", "init", cwd=two)
+    write(os.path.join(two, "a.txt"), body.replace("line 5\n", "LINE 5\n").replace("line 35\n", "LINE 35\n"))
+    pane = zsh_pane(session, two)
+    agent = rex("session.new_split", {"session_id": session, "anchor_id": pane, "direction": "horizontal",
+                                      "side": "after", "focus": False, "layout": {"block": {
+                                          "flavor": SHELL, "label": "fake-claude", "options": {
+                                              "cwd": two,
+                                              "command": [sys.executable, os.path.join(TMP, "claude"), log]}}}})["block_ids"][0]
+    wait_for(session, agent, lambda s: "fake claude ready" in s)
+    rex("session.focus_block", {"session_id": session, "block_id": pane})
+    open_diff(session, pane, "")
+    # Split rows: the header, a fold (line 1), lines 2 to 8, a fold (9 to
+    # 31), lines 32 to 38: line 4 down to line 36.
+    send(session, pane, "jjjjV")
+    wait_for(session, pane, lambda s: "selecting" in s, timeout=5)
+    send(session, pane, "j" * 10)
+    time.sleep(0.3)
+    send(session, pane, "@")
+    shown = wait_for(session, pane, lambda s: "ask the agent about a.txt:4-36" in s, timeout=10)
+    check("@ on a selection over two hunks asks about all of it, not the cursor's hunk",
+          "ask the agent about a.txt:4-36" in shown, shown[-800:])
+    send(session, pane, "both hunks?\r")
+    read = lambda: open(log, "rb").read() if os.path.exists(log) else b""
+    want = [b"a.txt lines 4-36 (new side) \xc2\xb7 uncommitted changes (in ",
+            b"```diff\n@@ -2,37 +2,37 @@",
+            b" line 4\n-line 5\n+LINE 5\n line 6\n",
+            b" line 20\n",
+            b" line 34\n-line 35\n+LINE 35\n line 36\n line 37\n line 38\n```\n\nboth hunks?\n"]
+    got = wait_for(session, pane, lambda s: all(w in read() for w in want), timeout=10) and read()
+    print("     --- the fake agent received (two hunks) ---")
+    print("\n".join("     " + line for line in read().decode(errors="replace").splitlines()[:8]))
+    check("…and the agent gets both hunks' changes and the lines between, as one hunk",
+          all(w in got for w in want), got)
+    quit_viewer(session, pane)
 
 
 def big_diff(session):
