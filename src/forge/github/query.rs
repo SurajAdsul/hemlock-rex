@@ -162,7 +162,7 @@ fragment Event on Node {{
   __typename
   ... on PullRequestCommit {{ commit {{ abbreviatedOid messageHeadline committedDate
     author {{ name user {{ login }} }} }} }}
-  ... on PullRequestReview {{ author {{ login }} state body createdAt }}
+  ... on PullRequestReview {{ author {{ login }} state body createdAt submittedAt }}
   ... on IssueComment {{ author {{ login }} body createdAt url }}
   ... on ReviewRequestedEvent {{ actor {{ login }} createdAt requestedReviewer {{ {REVIEWER} }} }}
   ... on LabeledEvent {{ actor {{ login }} createdAt label {{ name }} }}

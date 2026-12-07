@@ -171,7 +171,7 @@ pub fn detail(
                 .context("the reply has no review threads")
                 .and_then(review_threads)
                 .context("couldn't read the review threads");
-            let pr = pr_detail(&shared.state, pr, &methods)?;
+            let pr = pr_detail(&shared.state, pr, &methods, &timeline)?;
             (DetailKind::Pr(Box::new(pr)), Some(threads))
         }
         other => bail!("#{number} is a {other:?}, not a PR or an issue"),
@@ -200,6 +200,21 @@ pub fn detail(
     Ok((detail, threads))
 }
 
+/// Whether `login`'s pending review request was made after their last
+/// review. GitHub can still list a request for a moment after the review
+/// that answers it, so only a later request (asked again) beats the review.
+/// A review older than the timeline's last events leaves the request
+/// standing: any request made after it would be on the timeline too.
+fn asked_since_review(timeline: &[Event], login: &str) -> bool {
+    let last = |is: &dyn Fn(&Event) -> bool| timeline.iter().filter(|e| is(e)).map(|e| e.at).max();
+    let Some(reviewed) = last(&|e| matches!(e.kind, EventKind::Review { .. }) && e.actor == login)
+    else {
+        return true;
+    };
+    last(&|e| matches!(&e.kind, EventKind::ReviewRequested { reviewer } if reviewer == login))
+        .is_some_and(|asked| asked > reviewed)
+}
+
 fn issue_state(state: &str, reason: Option<&str>) -> Result<IssueState> {
     Ok(match (state, reason) {
         ("OPEN", _) => IssueState::Open,
@@ -209,7 +224,12 @@ fn issue_state(state: &str, reason: Option<&str>) -> Result<IssueState> {
     })
 }
 
-fn pr_detail(state: &str, pr: RawPr, methods: &[(bool, MergeMethod)]) -> Result<PrDetail> {
+fn pr_detail(
+    state: &str,
+    pr: RawPr,
+    methods: &[(bool, MergeMethod)],
+    timeline: &[Event],
+) -> Result<PrDetail> {
     let state = match state {
         "OPEN" => PrState::Open,
         "CLOSED" => PrState::Closed,
@@ -262,6 +282,9 @@ fn pr_detail(state: &str, pr: RawPr, methods: &[(bool, MergeMethod)]) -> Result<
         .filter_map(|r| r.requested_reviewer)
     {
         let login = Actor::name(Some(actor));
+        if reviewers.iter().any(|r| r.login == login) && !asked_since_review(timeline, &login) {
+            continue;
+        }
         reviewers.retain(|r| r.login != login);
         reviewers.push(Reviewer {
             login,
@@ -330,6 +353,7 @@ struct RawEvent {
     actor: Option<Actor>,
     author: Option<Actor>,
     created_at: Option<jiff::Timestamp>,
+    submitted_at: Option<jiff::Timestamp>,
     body: Option<String>,
     url: Option<String>,
     state: Option<String>,
@@ -407,8 +431,9 @@ fn event(node: &Value) -> Result<Option<Event>> {
                 return Ok(None);
             };
             let body = raw.body.unwrap_or_default();
+            // A review started as a draft is created before it's sent.
             (
-                raw.created_at,
+                raw.submitted_at.or(raw.created_at),
                 Actor::name(raw.author),
                 EventKind::Review { state, body },
             )
@@ -751,4 +776,74 @@ pub fn job_run(data: &Value) -> Result<JobRun> {
             })
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const COPILOT: &str = "copilot-pull-request-reviewer";
+
+    /// cli/cli#15111, where copilot was asked to review at 01:54:02 and
+    /// commented at 01:57:03, with GitHub still listing copilot's request,
+    /// and `change` made to the PR's node first.
+    fn copilot(change: impl FnOnce(&mut Value)) -> Option<ReviewState> {
+        let text = include_str!("fixtures/detail-pr.json");
+        let mut data = serde_json::from_str::<Value>(text).unwrap()["data"].take();
+        let pr = data.pointer_mut("/repository/issueOrPullRequest").unwrap();
+        pr["reviewRequests"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"requestedReviewer": {"login": COPILOT}}));
+        change(pr);
+        let (detail, _) = detail(&"cli/cli".parse().unwrap(), 15111, &data).unwrap();
+        let DetailKind::Pr(pr) = detail.kind else {
+            panic!("a PR")
+        };
+        let mine: Vec<_> = pr.reviewers.iter().filter(|r| r.login == COPILOT).collect();
+        assert_eq!(mine.len(), 1, "{:?}", pr.reviewers);
+        mine[0].verdict
+    }
+
+    fn events(pr: &mut Value) -> &mut Vec<Value> {
+        pr["timelineItems"]["nodes"].as_array_mut().unwrap()
+    }
+
+    fn asked_at(at: &str) -> Value {
+        json!({"__typename": "ReviewRequestedEvent", "actor": {"login": "lazerg"},
+            "createdAt": at, "requestedReviewer": {"login": COPILOT}})
+    }
+
+    #[test]
+    fn a_request_still_listed_after_the_review_that_answers_it_shows_the_review() {
+        assert_eq!(copilot(|_| {}), Some(ReviewState::Commented));
+    }
+
+    #[test]
+    fn a_request_made_after_the_review_shows_as_asked_again() {
+        assert_eq!(
+            copilot(|pr| events(pr).push(asked_at("2026-11-20T02:00:00Z"))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_review_drafted_before_a_request_and_sent_after_it_answers_it() {
+        let verdict = copilot(|pr| {
+            events(pr).push(asked_at("2026-11-20T01:58:00Z"));
+            for event in events(pr) {
+                if event["__typename"] == "PullRequestReview" {
+                    event["submittedAt"] = json!("2026-11-20T01:59:00Z");
+                }
+            }
+        });
+        assert_eq!(verdict, Some(ReviewState::Commented));
+    }
+
+    #[test]
+    fn a_review_older_than_the_timeline_leaves_the_request_standing() {
+        let verdict = copilot(|pr| events(pr).retain(|e| e["__typename"] != "PullRequestReview"));
+        assert_eq!(verdict, None);
+    }
 }
