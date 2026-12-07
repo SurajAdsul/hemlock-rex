@@ -179,8 +179,11 @@ pub fn destination(
 }
 
 /// The open PR a local diff of the worktree holding `cwd` posts to: the
-/// one from its branch's upstream, in the repo PRs belong to, which a PR
-/// from a fork names as its base. Why there's none otherwise.
+/// one from the branch its branch goes to on GitHub (where git pushes it,
+/// else what it tracks), in the repo PRs belong to, which a PR from a fork
+/// names as its base. Why there's none otherwise: a branch that only
+/// tracks that repo's default branch, as one started from `origin/main`
+/// and not pushed does, would find someone else's PR from it.
 fn branch_of(cwd: &Path) -> Result<Lookup, String> {
     let loc = crate::git::RepoLoc::find(cwd)
         .map_err(|err| format!("Not posted: couldn't read the repo ({err:#})"))?
@@ -192,7 +195,7 @@ fn branch_of(cwd: &Path) -> Result<Lookup, String> {
         "Not posted: HEAD is detached, so there's no branch whose PR to post to; \
          check out the PR's branch",
     )?;
-    let (pushed_to, name) = crate::git::upstream(cwd, &branch)
+    let pushed = crate::git::pushed_to(cwd, &branch)
         .map_err(|err| format!("Not posted: couldn't read {branch}'s upstream ({err:#})"))?
         .ok_or_else(|| {
             format!(
@@ -200,11 +203,19 @@ fn branch_of(cwd: &Path) -> Result<Lookup, String> {
                  which PR is its; git push -u sets one"
             )
         })?;
+    if pushed.default && pushed.repo == repo {
+        return Err(format!(
+            "Not posted: {branch} tracks {}, the default branch of {repo}, so it has no PR \
+             of its own to post to; push it to a branch of its own first \
+             (git push -u origin {branch})",
+            pushed.branch
+        ));
+    }
     Ok(Lookup {
         repo,
         head: HeadRef {
-            owner: pushed_to.owner().to_owned(),
-            branch: name,
+            owner: pushed.repo.owner().to_owned(),
+            branch: pushed.branch,
         },
     })
 }

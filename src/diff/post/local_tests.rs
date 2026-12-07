@@ -35,9 +35,14 @@ fn repo(setup: impl FnOnce(&TempRepo)) -> TempRepo {
 
 /// Makes `feature` track `branch` on `remote`, as `git push -u` does.
 fn tracks(repo: &TempRepo, remote: &str, branch: &str) {
-    repo.git(&["config", "branch.feature.remote", remote]);
+    tracks_as(repo, "feature", remote, branch);
+}
+
+/// Makes local branch `local` track `branch` on `remote`.
+fn tracks_as(repo: &TempRepo, local: &str, remote: &str, branch: &str) {
+    repo.git(&["config", &format!("branch.{local}.remote"), remote]);
     let merge = format!("refs/heads/{branch}");
-    repo.git(&["config", "branch.feature.merge", &merge]);
+    repo.git(&["config", &format!("branch.{local}.merge"), &merge]);
 }
 
 /// `repo`'s uncommitted diff, open in `mode`, its reviews kept under
@@ -474,6 +479,28 @@ fn refused(repo: &TempRepo) -> (Vec<String>, bool, bool) {
     let kept = shown.contains("why?") && !shown.contains("Post this comment");
     let said = warned(&effects).into_iter().map(str::to_owned).collect();
     (said, post_of(&effects).is_some(), kept)
+}
+
+#[test]
+fn a_branch_on_the_repos_default_branch_has_no_pr_of_its_own_to_post_to() {
+    let on_main = repo(|repo| {
+        repo.git(&["branch", "-m", "feature", "main"]);
+        tracks_as(repo, "main", "origin", "main");
+    });
+    let why = "Not posted: main tracks main, the default branch of o/r, so it has no PR \
+               of its own to post to; push it to a branch of its own first \
+               (git push -u origin main)";
+    assert_eq!(refused(&on_main), (vec![why.to_owned()], false, true));
+    let state = tempfile::tempdir().unwrap();
+    let mut screen = screen(&on_main, state.path(), Mode::Split);
+    let effects = press(&mut screen, "Fnote\x07");
+    assert_eq!(warned(&effects), [why], "nor a note, which needs no lines");
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Fetch(Job::Diff(DiffJob::FindPr { .. })))),
+        "GitHub isn't asked: {effects:?}"
+    );
 }
 
 #[test]

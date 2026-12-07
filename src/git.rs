@@ -90,7 +90,10 @@ fn github_repo(config: &str, ssh_host: impl Fn(&str) -> Option<String>) -> Optio
 
 /// The remote `gh repo set-default` marked as the base, if any, and the
 /// GitHub repo of each remote by name, from `git config --get-regexp
-/// ^(remote|url)\.` output (see [`github_repo`]).
+/// ^(remote|url)\.` output (see [`github_repo`]). A remote given as a URL
+/// instead of a name, as `branch.<name>.remote` may be (`gh pr checkout`
+/// sets one for a fork with no remote), is read from the URL: a remote's
+/// name can't hold a colon, and every GitHub URL does.
 fn remotes(
     config: &str,
     ssh_host: impl Fn(&str) -> Option<String>,
@@ -121,8 +124,11 @@ fn remotes(
         }
     }
     let url_of = move |remote: &str| {
-        let (_, url) = urls.iter().find(|(name, _)| *name == remote)?;
-        let url = rewrite(url, &instead_of);
+        let url = match urls.iter().find(|(name, _)| *name == remote) {
+            Some((_, url)) => rewrite(url, &instead_of),
+            None if remote.contains(':') => rewrite(remote, &instead_of),
+            None => return None,
+        };
         parse_github_url(&url).or_else(|| {
             let (host, path) = ssh_host_and_path(&url)?;
             let real = ssh_host(host).filter(|h| is_github(h))?;
@@ -132,34 +138,111 @@ fn remotes(
     (base, url_of)
 }
 
-/// The upstream of `branch` in the repo holding `dir`: the GitHub repo of
-/// the remote it tracks, and the branch's name there. `None` when it
-/// tracks nothing, or a remote that isn't on GitHub.
-pub fn upstream(dir: &Path, branch: &str) -> Result<Option<(RepoId, String)>> {
-    let git = |args: &[&str]| {
-        Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .output()
-            .context("running git")
+/// The branch on GitHub a local branch's commits go to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pushed {
+    pub repo: RepoId,
+    pub branch: String,
+    /// It's that repo's default branch: the one a remote's `HEAD` for the
+    /// repo names, or with none known, `main` or `master`.
+    pub default: bool,
+}
+
+/// Where `branch` of the repo holding `dir` goes on GitHub: where git
+/// pushes it, else the branch it tracks. git names the push remote
+/// (`branch.<name>.pushRemote`, then `remote.pushDefault`, then
+/// `branch.<name>.remote`) and, when it can, its branch there (`%(push)`,
+/// a remote-tracking ref). It can't for a push remote other than the one
+/// tracked (`%(push)` is empty there under the default `push.default`,
+/// git 2.x, 2026-12-07), where `simple`, `current` and `matching` push to
+/// the local name; nor for a remote given as a URL, which has no
+/// remote-tracking refs: the URL names the repo, and the branch is the
+/// one `branch.<name>.merge` names, as `gh pr checkout` sets a fork's
+/// (whose upstream atoms are empty too). `None` when it goes nowhere on
+/// GitHub. Reads git only.
+pub fn pushed_to(dir: &Path, branch: &str) -> Result<Option<Pushed>> {
+    let git = || {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(dir);
+        git
     };
-    let tracked = git(&[
+    pushed_to_with(git, branch)
+}
+
+/// [`pushed_to`] with `git_in_dir` making the git command, so tests read
+/// none of the user's config.
+fn pushed_to_with(git_in_dir: impl Fn() -> Command, branch: &str) -> Result<Option<Pushed>> {
+    let git = |args: &[&str]| -> Result<String> {
+        let out = git_in_dir().args(args).output().context("running git")?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let refs = git(&[
         "for-each-ref",
-        "--format=%(upstream:remotename)%00%(upstream:remoteref)",
+        "--format=%(push:remotename)%00%(push)%00%(upstream:remotename)%00%(upstream:remoteref)",
         &format!("refs/heads/{branch}"),
     ])?;
-    let tracked = String::from_utf8_lossy(&tracked.stdout);
-    let Some((remote, name)) = tracked.trim_end().split_once('\0') else {
-        return Ok(None);
-    };
-    let Some(name) = name.strip_prefix("refs/heads/") else {
-        return Ok(None);
-    };
-    let config = git(&["config", "--get-regexp", r"^(remote|url)\."])?;
-    let config = String::from_utf8_lossy(&config.stdout);
+    let config = git(&["config", "--get-regexp", r"^(remote|url|branch|push)\."])?;
+    let heads = git(&[
+        "for-each-ref",
+        "--format=%(refname)%00%(symref)",
+        "refs/remotes/*/HEAD",
+    ])?;
     let (_, url_of) = remotes(&config, |host| ssh_hostname(host, None));
-    Ok(url_of(remote).map(|repo| (repo, name.to_owned())))
+    let mut fields = refs.trim_end().split('\0');
+    let mut field = || fields.next().unwrap_or_default();
+    let (push_remote, push, up_remote, up_ref) = (field(), field(), field(), field());
+    let setting = |key: &str| {
+        config.lines().find_map(|line| {
+            let (k, v) = line.split_once(' ')?;
+            (k == key).then(|| v.trim())
+        })
+    };
+    let of_branch = |name: &str| setting(&format!("branch.{branch}.{name}"));
+    let pushed = push
+        .strip_prefix(&format!("refs/remotes/{push_remote}/"))
+        .filter(|_| !push_remote.is_empty())
+        .and_then(|name| Some((url_of(push_remote)?, name.to_owned())))
+        .or_else(|| {
+            if push_remote.is_empty() {
+                return None;
+            }
+            let name = if of_branch("remote") != Some(push_remote) {
+                let refuses = ["nothing", "upstream", "tracking"];
+                if setting("push.default").is_some_and(|how| refuses.contains(&how)) {
+                    return None;
+                }
+                branch
+            } else if push_remote.contains(':') {
+                of_branch("merge")?.strip_prefix("refs/heads/")?
+            } else {
+                return None;
+            };
+            Some((url_of(push_remote)?, name.to_owned()))
+        })
+        .or_else(|| {
+            let name = up_ref.strip_prefix("refs/heads/")?;
+            Some((url_of(up_remote)?, name.to_owned()))
+        });
+    let Some((repo, name)) = pushed else {
+        return Ok(None);
+    };
+    let named_default = heads.lines().find_map(|line| {
+        let (head, target) = line.split_once('\0')?;
+        let remote = head.strip_prefix("refs/remotes/")?.strip_suffix("/HEAD")?;
+        if url_of(remote).as_ref() != Some(&repo) {
+            return None;
+        }
+        target.strip_prefix(&format!("refs/remotes/{remote}/"))
+    });
+    let default = match named_default {
+        Some(default) => default == name,
+        None => name == "main" || name == "master",
+    };
+    Ok(Some(Pushed {
+        repo,
+        branch: name,
+        default,
+    }))
 }
 
 /// `git@github.com:o/r.git`, `ssh://git@github.com/o/r`, and
@@ -392,6 +475,122 @@ mod tests {
         };
         let loc = RepoLoc::find_with(git, Some(&ssh_config)).unwrap().unwrap();
         assert_eq!(loc.repo, repo("cli/cli"));
+    }
+
+    /// A repo of its own, without the user's git config, with remotes
+    /// `origin` (o/r) and `upstream` (up/r) and one commit on `main`.
+    fn pushing_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+            &["remote", "add", "upstream", "https://github.com/up/r.git"],
+        ] {
+            let out = test_git(dir.path()).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        }
+        dir
+    }
+
+    /// Makes branch `name` in `dir` with these `branch.<name>.*` settings,
+    /// and says where it goes: repo, branch, and whether that's the
+    /// default branch.
+    fn goes(dir: &Path, name: &str, settings: &[(&str, &str)]) -> Option<(String, String, bool)> {
+        let out = test_git(dir).args(["branch", name]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        for (key, value) in settings {
+            let key = format!("branch.{name}.{key}");
+            let out = test_git(dir)
+                .args(["config", &key, value])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        pushed_to_with(|| test_git(dir), name)
+            .unwrap()
+            .map(|p| (p.repo.to_string(), p.branch, p.default))
+    }
+
+    fn at(repo: &str, branch: &str, default: bool) -> Option<(String, String, bool)> {
+        Some((repo.to_owned(), branch.to_owned(), default))
+    }
+
+    #[test]
+    fn a_branch_goes_where_git_pushes_it_then_where_it_tracks() {
+        let dir = pushing_repo();
+        let dir = dir.path();
+        let tracking = |remote, branch| [("remote", remote), ("merge", branch)];
+        assert_eq!(
+            goes(dir, "feature", &tracking("origin", "refs/heads/feature")),
+            at("o/r", "feature", false)
+        );
+        assert_eq!(
+            goes(
+                dir,
+                "pr-fork",
+                &tracking("https://github.com/fork/r.git", "refs/heads/topic")
+            ),
+            at("fork/r", "topic", false),
+            "a fork's URL, as gh pr checkout sets it, and the branch it names there"
+        );
+        let mut triangular = tracking("upstream", "refs/heads/main").to_vec();
+        triangular.push(("pushRemote", "origin"));
+        assert_eq!(
+            goes(dir, "tri", &triangular),
+            at("o/r", "tri", false),
+            "pushed to origin, though it tracks upstream's main"
+        );
+        let mut to_a_url = tracking("upstream", "refs/heads/main").to_vec();
+        to_a_url.push(("pushRemote", "git@github.com:fork/r.git"));
+        assert_eq!(
+            goes(dir, "tri-url", &to_a_url),
+            at("fork/r", "tri-url", false)
+        );
+        assert_eq!(
+            goes(dir, "from-main", &tracking("origin", "refs/heads/main")),
+            at("o/r", "main", true),
+            "started from origin/main and not pushed: it tracks the default branch"
+        );
+        assert_eq!(goes(dir, "loose", &[]), None);
+    }
+
+    #[test]
+    fn a_remotes_head_names_its_default_branch() {
+        let dir = pushing_repo();
+        let dir = dir.path();
+        // As a clone leaves them: origin's branches, and its HEAD on trunk.
+        for args in [
+            &["update-ref", "refs/remotes/origin/trunk", "HEAD"][..],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        ] {
+            assert!(test_git(dir).args(args).output().unwrap().status.success());
+        }
+        let tracking = |branch| [("remote", "origin"), ("merge", branch)];
+        assert_eq!(
+            goes(dir, "on-trunk", &tracking("refs/heads/trunk")),
+            at("o/r", "trunk", true)
+        );
+        assert_eq!(
+            goes(dir, "on-main", &tracking("refs/heads/main")),
+            at("o/r", "main", false),
+            "origin's HEAD says main isn't its default"
+        );
     }
 
     #[test]
