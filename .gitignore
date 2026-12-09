@@ -1,2 +1,4 @@
 /target
 __pycache__/
+# Design notes, plans and research stay local.
+/docs/

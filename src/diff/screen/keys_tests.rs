@@ -1,4 +1,4 @@
-//! leaf's diff keys that aren't about asking or commenting: `C`, `o`, `0`,
+//! The diff keys that aren't about asking or commenting: `C`, `o`, `0`,
 //! esc, the PR's tab keys, `g` in the `m` list and `w`'s count.
 
 use super::tests::{key, pr_screen, press, repo_screen, rust_screen};

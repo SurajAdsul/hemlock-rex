@@ -669,14 +669,14 @@ mod tests {
         let home = home();
         let mut f = healthy(home.path());
         server(&mut f).keymap = keymap(json!([
-            { "keys": ["cmd+'"], "action": "leaf_open", "source": "init.lua:70" },
+            { "keys": ["cmd+'"], "action": "other_open", "source": "init.lua:70" },
             { "keys": ["cmd+'"], "action": "hemlock_prompts_open", "source": "plugins/hemlock/prompts.lua:90" },
         ]));
         let report = examine(&f);
         let result = check(&report, "keys");
         assert_eq!(result.status, Status::Fail);
         assert!(
-            result.found.contains("leaf_open (init.lua:70)"),
+            result.found.contains("other_open (init.lua:70)"),
             "{}",
             result.found
         );

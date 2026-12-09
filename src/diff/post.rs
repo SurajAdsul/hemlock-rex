@@ -1,7 +1,7 @@
 //! Posting a diff's saved comments to the forge: a line or selection as
 //! a review comment at the head commit, a file note as a file comment,
 //! and a whole-change note on the conversation. A PR's diff posts to that
-//! PR; a local diff posts to the open PR of its branch, as leaf does. A
+//! PR; a local diff posts to the open PR of its branch. A
 //! line comment goes only while the diff shows the code it was written on
 //! at its lines, and from a local diff only once those lines are the same
 //! in that PR's diff at its head, so it never lands on other code. The

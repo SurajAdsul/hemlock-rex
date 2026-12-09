@@ -15,7 +15,7 @@ use crate::agent::deliver::Outcome;
 use crate::view::app::Effect;
 use std::path::Path;
 
-/// Lines of the hunk kept on each side of the asked ones, as leaf does.
+/// Lines of the hunk kept on each side of the asked ones.
 pub const AROUND: usize = 8;
 
 /// The most lines an ask or a comment quotes, the lines around the asked

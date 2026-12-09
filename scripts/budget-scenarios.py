@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """Measures what a scripted session costs on GitHub's own counters.
 
-Runs one scenario with HemLock (`--tool hl --bin PATH`) or leaf (`--tool
-leaf`, as installed, its config and cache untouched) in a throwaway Rex
+Runs one scenario with the HemLock binary at `--bin` in a throwaway Rex
 session, and reads GitHub's GraphQL points and REST requests before, every
 15 s during, and after (`budget_meter`, which spends nothing). HemLock runs
 with a temp HEMLOCK_HOME and HEMLOCK_GH_RECORD, so its own requests are
 listed one per line beside the counters. Fake pbcopy and open come first on
 PATH. The session is destroyed at the end.
 
-    python3 scripts/budget-scenarios.py SCENARIO --tool hl|leaf [--bin PATH]
-        --label NAME --out DIR [--pr N] [--minutes M] [--rest S]
+    python3 scripts/budget-scenarios.py SCENARIO --bin PATH --label NAME --out DIR [--pr N] [--minutes M] [--rest S]
 
 Scenarios:
   scroll   cli/cli's list, resting on each of 30 rows
@@ -40,15 +38,11 @@ import gitenv  # noqa: E402
 gitenv.scrub()
 
 SHELL = "com.superlogical.terminal.shell"
-LEAF = os.path.expanduser("~/.local/bin/leaf")
 SANDBOX = "SurajAdsul/hemlock-sandbox"
 DOWN, ENTER, CTRL_C = "\x1b[B", "\r", "\x03"
 ROW = re.compile(r"#\d+\s*$", re.M)
-# The page's tabs and how each tool reaches them.
-KEYS = {
-    "hl": {"summary": "1", "timeline": "2", "comments": "3", "checks": "4", "code": "5"},
-    "leaf": {"summary": "1", "timeline": "2", "comments": "3", "checks": "5", "code": "4"},
-}
+# The page's tabs and their keys.
+KEYS = {"summary": "1", "timeline": "2", "comments": "3", "checks": "4", "code": "5"}
 
 
 def rex(method, args):
@@ -109,9 +103,8 @@ class Run:
         return self.repos[slug]
 
     def pane(self, session, cwd):
-        env = ["/usr/bin/env", f"PATH={self.path}", "PS1=budget%# "]
-        if self.args.tool == "hl":
-            env += [f"HEMLOCK_HOME={self.home}", f"HEMLOCK_GH_RECORD={self.record}"]
+        env = ["/usr/bin/env", f"PATH={self.path}", "PS1=budget%# ",
+               f"HEMLOCK_HOME={self.home}", f"HEMLOCK_GH_RECORD={self.record}"]
         block = rex("session.new_window", {"session_id": session, "layout": {"block": {
             "flavor": SHELL, "label": "pane", "options": {"cwd": cwd,
                                                           "command": env + ["/bin/zsh", "-f", "-i"]}}}})
@@ -120,11 +113,9 @@ class Run:
         return block
 
     def command(self, what):
-        """The shell line that starts the tool on `what`: the list (None) or
+        """The shell line that starts HemLock on `what`: the list (None) or
         a sandbox PR number."""
-        if self.args.tool == "hl":
-            return f"{os.path.abspath(self.args.bin)} pr" + (f" {SANDBOX}#{what}" if what else "")
-        return f"{LEAF} pr" + (f" https://github.com/{SANDBOX}/pull/{what}" if what else "")
+        return f"{os.path.abspath(self.args.bin)} pr" + (f" {SANDBOX}#{what}" if what else "")
 
     def shot(self, session, block, name):
         self.shots.append((name, screen(session, block)))
@@ -133,8 +124,7 @@ class Run:
         while not self.stop.wait(15):
             self.samples.append(budget_meter.sample())
 
-    # Scenarios. Each drives already-open panes; rests are the same for
-    # both tools.
+    # Scenarios. Each drives already-open panes.
 
     def start_list(self, session, block):
         write(session, block, self.command(None) + ENTER)
@@ -155,7 +145,7 @@ class Run:
 
     def tabs(self, session, blocks):
         block = blocks[0]
-        keys = KEYS[self.args.tool]
+        keys = KEYS
         self.start_list(session, block)
         for n in range(5):
             if n:
@@ -168,10 +158,9 @@ class Run:
                 time.sleep(3)
             write(session, block, keys["code"])
             time.sleep(3)
-            if self.args.tool == "hl":
-                # HemLock's Code tab lists the files; Enter opens the diff.
-                write(session, block, ENTER)
-                time.sleep(5)
+            # The Code tab lists the files; Enter opens the diff.
+            write(session, block, ENTER)
+            time.sleep(5)
             self.shot(session, block, f"pr {n + 1} code")
             # Out of the diff, then back to the list.
             for _ in range(2):
@@ -183,7 +172,7 @@ class Run:
     def open_checks(self, session, block, pr, job):
         write(session, block, self.command(pr) + ENTER)
         time.sleep(6)
-        write(session, block, KEYS[self.args.tool]["checks"])
+        write(session, block, KEYS["checks"])
         time.sleep(3)
         if job:
             write(session, block, ENTER)
@@ -243,11 +232,11 @@ class Run:
         self.samples.append(after)
         points, gdetail = budget_meter.spend(self.samples, "graphql")
         rest, cdetail = budget_meter.spend(self.samples, "core")
-        result = {"scenario": a.scenario, "tool": a.tool, "label": a.label, "bin": a.bin,
+        result = {"scenario": a.scenario, "label": a.label, "bin": a.bin,
                   "pr": a.pr, "minutes": a.minutes, "rest": a.rest, "seconds": round(ran, 1),
                   "points": points, "rest_requests": rest, "graphql_counters": gdetail,
                   "core_counters": cdetail, "samples": self.samples}
-        if a.tool == "hl" and os.path.exists(self.record):
+        if os.path.exists(self.record):
             result["record"] = summarize(self.record)
         base = os.path.join(a.out, f"{a.scenario}-{a.label}")
         with open(base + ".json", "w") as f:
@@ -278,16 +267,13 @@ def summarize(path):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("scenario", choices=["scroll", "tabs", "watch", "stuck", "two"])
-    p.add_argument("--tool", choices=["hl", "leaf"], required=True)
-    p.add_argument("--bin")
+    p.add_argument("--bin", required=True)
     p.add_argument("--label", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--pr", type=int)
     p.add_argument("--minutes", type=float, default=15)
     p.add_argument("--rest", type=float, default=3)
     args = p.parse_args()
-    if args.tool == "hl" and not args.bin:
-        p.error("--bin is needed with --tool hl")
     os.makedirs(args.out, exist_ok=True)
     Run(args).go()
 

@@ -129,8 +129,7 @@ fn from_disk<'p>(patch: &'p Patch, kept: &Blobs) -> (HashMap<&'p str, Vec<String
     let mut missing = Vec::new();
     for id in ids {
         // A kept blob that can't be shown has no lines to check it by, so
-        // another blob sharing the prefix would pass; see "can't be shown"
-        // in docs/pull-requests-architecture.md.
+        // another blob sharing the prefix would pass.
         match kept
             .get(id)
             .map(|blob| blob.text.map(|t| lines(t.as_bytes())))

@@ -1,7 +1,6 @@
 //! The overview of every file (tab or `O`), and the notes it keeps: one
 //! draft note per file and one on the whole change, which are comments
-//! on a file or on the change. Ported from leaf's `draw_overview` and
-//! `overview_key` (diffview.rs).
+//! on a file or on the change.
 
 use super::*;
 use crate::view::line::truncate;

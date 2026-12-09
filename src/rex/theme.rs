@@ -5,7 +5,7 @@
 //!
 //! The preferences are only the theme on screen when the Rex app on this
 //! Mac shows the pane; a pane another machine's app shows gets this Mac's
-//! theme (leaf asks Rex which app shows it; HemLock doesn't yet).
+//! theme (HemLock doesn't yet ask Rex which app shows it).
 
 use serde_json::Value;
 

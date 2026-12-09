@@ -1,5 +1,5 @@
-//! `S` sends the drafts and notes as one review with a verdict, as leaf's
-//! diff does, and `q` asks again while any are unsent.
+//! `S` sends the drafts and notes as one review with a verdict, and `q`
+//! asks again while any are unsent.
 
 use super::ask_tests::{agent, to_text};
 use super::tests::{key, press, rust_screen, shown};

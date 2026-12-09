@@ -1,7 +1,7 @@
 //! Which removed and added lines pair up, and which words changed between
 //! a pair.
 //!
-//! Pairing follows leaf's similarity realignment (from `@pierre/diffs`):
+//! Pairing follows a similarity realignment (from `@pierre/diffs`):
 //! in a block with more lines on one side, the shorter side shifts along
 //! the longer one to where its lines match best, so pressing Enter above an
 //! edited line doesn't pair the blank line with the edit. Emphasis follows

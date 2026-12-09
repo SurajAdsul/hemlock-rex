@@ -35,7 +35,7 @@ pub struct Look<'a> {
     pub numbers: DiffNumbers,
 }
 
-/// How a row stands out, as leaf draws it: the cursor's row keeps its
+/// How a row stands out: the cursor's row keeps its
 /// marker inside a selection, and a selected row's background wins over
 /// the cursor's wash, the line tints and the changed words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -369,7 +369,7 @@ impl Look<'_> {
         }
         let mut word = base.patch(self.theme.word(cell.kind));
         if mark.selected {
-            // leaf's focus overlay: the selection's background over the
+            // The focus overlay: the selection's background over the
             // tint and the changed words, which without tints are reversed.
             base = base.patch(self.theme.selected());
             word = word
@@ -432,7 +432,7 @@ impl Look<'_> {
         ]
     }
 
-    /// The gutter's lead, as leaf has it: the cursor's bar, else a changed
+    /// The gutter's lead: the cursor's bar, else a changed
     /// line's bar in its colour.
     fn marker(&self, mark: Mark, cell: &Cell, accent: Color) -> Span<'static> {
         if mark.cursor {
@@ -961,7 +961,7 @@ mod tests {
     fn a_selected_changed_line_is_the_selection_colour_over_its_tint_and_changed_words() {
         let theme = tinted();
         let blue = Some(Color::Rgb(30, 30, 60));
-        assert_eq!(theme.selected().bg, blue, "leaf's blue at 30%");
+        assert_eq!(theme.selected().bg, blue, "the theme's blue at 30%");
         let plain = changed_row(theme, Mark::NONE);
         let added = theme.line(Kind::Added).bg;
         assert!(

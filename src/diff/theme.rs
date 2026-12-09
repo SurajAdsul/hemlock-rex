@@ -34,7 +34,7 @@ struct Tints {
 const LINE_TINT: f32 = 0.16;
 const WORD_TINT: f32 = 0.38;
 const CURSOR_TINT: f32 = 0.14;
-/// leaf's focus tint: a selection is the theme's blue at 30%.
+/// The focus tint: a selection is the theme's blue at 30%.
 const SELECTED_TINT: f32 = 0.30;
 
 /// Used when the terminal reports a background but not its palette.
@@ -43,7 +43,7 @@ const GREEN: Rgb = Rgb(0xb5, 0xbd, 0x68);
 const BLUE: Rgb = Rgb(0x81, 0xa2, 0xbe);
 
 /// A selection's background when the terminal's colours aren't known:
-/// leaf's dark focus colour, which reads on light and dark alike.
+/// a dark blue, which reads on light and dark alike.
 pub const SELECTED_FALLBACK: Color = Color::Rgb(0x00, 0x5f, 0x87);
 
 fn blend(bg: Rgb, colour: Rgb, amount: f32) -> Color {

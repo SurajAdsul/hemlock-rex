@@ -1,6 +1,5 @@
 //! The review `S` sends: the draft comments and notes on a diff and the
-//! verdict they go to the agent with, as one numbered message. Ported from
-//! leaf's `review.rs`, whose tests for diffs are ported here too.
+//! verdict they go to the agent with, as one numbered message.
 
 use super::comments::{LineNo, Side};
 use std::fmt::Write as _;
@@ -172,7 +171,7 @@ fn range(start: LineNo, end: LineNo) -> String {
     format!("{lines} ({} side)", side(end.side))
 }
 
-/// Four backticks, as leaf's review uses, or more than any run in `code`.
+/// Four backticks, or more than any run in `code`.
 fn fence(code: &str) -> String {
     let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     "`".repeat((longest + 1).max(4))

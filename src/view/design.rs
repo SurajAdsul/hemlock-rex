@@ -188,7 +188,7 @@ impl Preset {
         };
         match self {
             Preset::Current => current,
-            // leaf's restraint: no dots, glyphs for CI, grey figures, the
+            // Restraint: no dots, glyphs for CI, grey figures, the
             // freshness up top and a short key line.
             Preset::Minimal => Design {
                 width: 96,

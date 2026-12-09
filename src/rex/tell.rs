@@ -3,7 +3,7 @@
 //! `view/control.rs`). ⇧⌘A runs it on the focused pane; when that pane
 //! runs no viewer, the other panes in its tab are tried. The one that
 //! answers is focused when it opened its box for a question; one asked a
-//! question outright is left where it is, as leaf does. A viewer from
+//! question outright is left where it is. A viewer from
 //! before questions could be asked outright can't read one: it's asked to
 //! open its box instead, and the user is told to type the question there.
 

@@ -2466,7 +2466,7 @@ impl Screen for DiffScreen {
     }
 
     /// ⇧⌘A from Rex: the same small ask box as `@`, over the diff; a
-    /// question Rex's palette carried is asked at once, as leaf does.
+    /// question Rex's palette carried is asked at once.
     /// A new head held for a box this closes is shown either way.
     fn ask(&mut self, question: Option<&str>) -> (Vec<Effect>, Result<(), String>) {
         self.overlay = Overlay::None;

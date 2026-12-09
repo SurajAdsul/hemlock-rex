@@ -1,6 +1,5 @@
 //! The text of the box an ask or a comment is written in: a cursor that
 //! moves, wrapping to the box's width, and what a key asks the box to do.
-//! Ported from leaf's `Composer` (diffview.rs).
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Modifier, Style};

@@ -1,5 +1,4 @@
-//! The overview (tab, O) and the notes on a file and on the whole change,
-//! as leaf's overview and note editor do them.
+//! The overview (tab, O) and the notes on a file and on the whole change.
 
 use super::tests::{key, press, shown};
 use super::*;

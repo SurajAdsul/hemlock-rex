@@ -1,6 +1,5 @@
 //! `S`: the draft comments and notes go to the agent as one review, with
-//! the verdict picked; and leaving asks again while any are unsent. Ported from
-//! leaf's `open_verdict`, `send_review` and `ask_quit` (diffview.rs).
+//! the verdict picked; and leaving asks again while any are unsent.
 
 use super::*;
 use crate::diff::verdict::{Note, Place, Review as Sent, Verdict};
