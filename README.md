@@ -353,6 +353,8 @@ The send box shows the text and the pane that will receive it. Nothing is sent u
 | Tab, Shift+Tab | Go to the next or the previous choice |
 | Esc, Ctrl+C | Close |
 
+To jump to a pane in another tab, HemLock asks the Rex app to show that tab. The app accepts the request only when **Remote Control** is turned on in Rex's Settings, under General. When Remote Control is off, the send box stays open and says so. The text has already been sent.
+
 `hl send --yes` and `hl ask --question` send without the box when the choice is clear. A tie, or no chosen CLI to start, still opens the box in a terminal, and so does a diff comment sent with `a` or `S`: it stays a draft until you pick a pane, and Esc sends nothing. With no terminal, a tie goes to the first pane, and `hl ask` needs `--question`. `hl send` and `hl ask` exit with 1 when the pane waits on you, or its agent quits before the text is sent.
 
 ### How a send picks its pane
