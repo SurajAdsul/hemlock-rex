@@ -10,7 +10,7 @@ use super::rank::{Candidate, Pane, Route, Target, Why};
 use crate::paths::Dirs;
 use crate::prompts::picker::view::hint;
 use crate::view::app::{Done, Effect, Paint, Screen};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -269,16 +269,20 @@ impl SendBox {
         (vec![], Some(job))
     }
 
-    /// Runs a job: a jump at once (the box is closing, and a process
-    /// exiting would cut a thread short), the rest off the UI thread.
+    /// Focuses `pane` at once: the box is closing, and a process exiting
+    /// would cut a thread short.
+    fn jump(&self, pane: &Pane) -> Result<()> {
+        self.router
+            .as_ref()
+            .context("no connection to Rex")?
+            .focus(pane)
+    }
+
+    /// Runs a job other than a jump, off the UI thread.
     fn run(&mut self, job: Job) {
         let Some(router) = self.router.clone() else {
             return;
         };
-        if let Job::Jump(pane) = &job {
-            let _ = router.focus(pane);
-            return;
-        }
         let text = self.message();
         self.off_thread(move || match job {
             Job::Send(target) => router.send(&target, &text),
@@ -289,7 +293,7 @@ impl SendBox {
                 router.start(cli, &text)
             }
             Job::Copy(why) => router.copy(why, &text),
-            Job::Jump(_) => unreachable!("a jump runs at once"),
+            Job::Jump(_) => unreachable!("`key` runs a jump itself"),
         });
     }
 
@@ -369,10 +373,21 @@ fn choices(plan: Plan) -> (Vec<Choice>, usize) {
 impl Screen for SendBox {
     fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
         let (effects, job) = self.handle(key);
-        if let Some(job) = job {
-            self.run(job);
+        match job {
+            // A jump Rex refused keeps the box open, saying why.
+            Some(Job::Jump(pane)) => match self.jump(&pane) {
+                Ok(()) => effects,
+                Err(err) => {
+                    self.stage = Stage::Failed(format!("Couldn't jump there: {err:#}"));
+                    Vec::new()
+                }
+            },
+            Some(job) => {
+                self.run(job);
+                effects
+            }
+            None => effects,
         }
-        effects
     }
 
     fn done(&mut self, _: &Done) -> Vec<Effect> {
@@ -553,6 +568,26 @@ pub(crate) mod tests {
         let (effects, job) = press(&mut b, KeyCode::Enter);
         assert!(matches!(effects[..], [Effect::Pop]));
         assert!(matches!(job, Some(Job::Jump(p)) if p.block.as_str() == "block:blocked"));
+    }
+
+    #[test]
+    fn a_jump_rex_refuses_keeps_the_box_open_saying_why() {
+        let blocked = ProgramState::Blocked(Wait::Question);
+        let mut b = sendbox(
+            ranked(vec![cand("blocked", RepoMatch::SameWorktree, blocked)]),
+            Mode::Send,
+        );
+        // This box has no connection to Rex, so the jump fails.
+        let effects = b.key(KeyEvent::from(KeyCode::Enter));
+        assert!(effects.is_empty(), "the box stays open: {effects:?}");
+        assert_eq!(
+            b.target_line().to_string(),
+            " Couldn't jump there: no connection to Rex"
+        );
+        assert!(matches!(
+            b.key(KeyEvent::from(KeyCode::Esc))[..],
+            [Effect::Pop]
+        ));
     }
 
     #[test]

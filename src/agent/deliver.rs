@@ -299,7 +299,8 @@ impl Router {
     }
 
     pub fn focus(&self, pane: &Pane) -> Result<()> {
-        self.rex()?.focus_block(&pane.session, &pane.block)
+        let near = self.here.as_ref().map(|h| &h.block);
+        self.rex()?.show_block(&pane.session, &pane.block, near)
     }
 
     fn remember(&self, block: &BlockId) -> Result<()> {

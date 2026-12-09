@@ -60,6 +60,9 @@ pub struct BlockInfo {
     pub window: Option<WindowId>,
     /// Such as `com.superlogical.terminal`.
     pub creator: Option<String>,
+    /// The client that claimed it: for a pane on screen, the Rex app
+    /// showing it.
+    pub owner: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -69,7 +72,11 @@ struct RawBlock {
     label: String,
     window_id: Option<WindowId>,
     creator_name: Option<String>,
+    owner: Option<String>,
 }
+
+/// What `client.perform` answers while the app refuses outside asks.
+pub const REMOTE_CONTROL_OFF: &str = "Rex didn't switch tabs: turn on Remote Control in Rex's Settings, under General, so HemLock can";
 
 /// What a program in a pane last said it was doing (OSC 7501).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,6 +257,42 @@ impl Rex {
         )?)
     }
 
+    /// Puts `block` on the screen: focuses it, then asks the Rex app to
+    /// show its tab. The server's focus alone moves no app's view, and the
+    /// app takes the ask only with Remote Control on. `near`, the pane
+    /// asking, picks the app showing it when several are connected.
+    pub fn show_block(
+        &self,
+        session: &SessionId,
+        block: &BlockId,
+        near: Option<&BlockId>,
+    ) -> Result<()> {
+        self.focus_block(session, block)?;
+        let blocks = self.list_blocks(session)?;
+        let window = blocks
+            .iter()
+            .find(|b| &b.id == block)
+            .and_then(|b| b.window.clone())
+            .context("the pane is in no tab")?;
+        let app = app_for(
+            self.call("client.list", &json!({}))?,
+            session,
+            &blocks,
+            near,
+        )?
+        .context("no Rex app shows this session")?;
+        let ask = json!({
+            "client_id": app,
+            "action": "session.select",
+            "args": { "session_id": session.as_str(), "window_id": window.as_str() },
+        });
+        match self.call::<Value>("client.perform", &ask) {
+            Ok(_) => Ok(()),
+            Err(err) if format!("{err:#}").contains("Remote Control") => bail!(REMOTE_CONTROL_OFF),
+            Err(err) => Err(err),
+        }
+    }
+
     /// The session holding `block`, such as the pane in `REX_BLOCK`.
     pub fn session_of(&self, block: &BlockId) -> Result<SessionId> {
         for session in self.list_sessions()? {
@@ -340,9 +383,49 @@ fn blocks_from(reply: Value) -> Result<Vec<BlockInfo>> {
                 label: b.label,
                 window: b.window_id,
                 creator: b.creator_name,
+                owner: b.owner,
             })
         })
         .collect())
+}
+
+/// From `client.list`'s reply, the Rex app to ask to show `session`: the
+/// one that owns `near`, else the first app attached to the session.
+fn app_for(
+    reply: Value,
+    session: &SessionId,
+    blocks: &[BlockInfo],
+    near: Option<&BlockId>,
+) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Reply {
+        #[serde(default, deserialize_with = "null_as_empty")]
+        clients: Vec<Client>,
+    }
+    #[derive(Deserialize)]
+    struct Client {
+        client_id: String,
+        info: Option<Info>,
+        #[serde(default, deserialize_with = "null_as_empty")]
+        session_ids: Vec<SessionId>,
+    }
+    #[derive(Deserialize)]
+    struct Info {
+        kind: Option<String>,
+    }
+    let reply: Reply = serde_json::from_value(reply).context("reading client.list")?;
+    let apps: Vec<String> = reply
+        .clients
+        .into_iter()
+        .filter(|c| c.info.as_ref().and_then(|i| i.kind.as_deref()) == Some("app"))
+        .filter(|c| c.session_ids.contains(session))
+        .map(|c| c.client_id)
+        .collect();
+    let owner = near
+        .and_then(|near| blocks.iter().find(|b| &b.id == near))
+        .and_then(|b| b.owner.as_ref())
+        .filter(|owner| apps.contains(owner));
+    Ok(owner.cloned().or_else(|| apps.into_iter().next()))
 }
 
 fn new_block_from(reply: Value) -> Result<BlockId> {
@@ -492,9 +575,50 @@ mod tests {
                 label: "sh1".into(),
                 window: Some(id("window:01a2474b-67da-7762-9d16-efa1f563eb82")),
                 creator: Some("com.superlogical.terminal".into()),
+                owner: None,
             }
         );
         assert_eq!(blocks.len(), 2);
+    }
+
+    #[test]
+    fn the_app_to_show_a_tab_is_the_one_owning_the_asking_pane() {
+        let session: SessionId = id("session:01a241ee-64d8-702a-ab39-33218958e813");
+        let clients = json!({"clients": [
+            {"client_id": "client:cli", "info": {"kind": "cli"}, "session_ids": [session.as_str()]},
+            {"client_id": "client:ipad", "info": {"kind": "app"}, "session_ids": [session.as_str()]},
+            {"client_id": "client:mac", "info": {"kind": "app"}, "session_ids": [session.as_str()]},
+            {"client_id": "client:elsewhere", "info": {"kind": "app"}, "session_ids": []},
+        ]});
+        let block = |id_: &str, owner: Option<&str>| BlockInfo {
+            id: id(id_),
+            label: "shell".into(),
+            window: None,
+            creator: None,
+            owner: owner.map(str::to_owned),
+        };
+        let blocks = [
+            block("block:viewer", Some("client:mac")),
+            block("block:cli-made", Some("client:cli")),
+        ];
+        let pick = |near: Option<&str>| {
+            app_for(
+                clients.clone(),
+                &session,
+                &blocks,
+                near.map(id::<BlockId>).as_ref(),
+            )
+            .unwrap()
+        };
+        assert_eq!(pick(Some("block:viewer")).as_deref(), Some("client:mac"));
+        assert_eq!(
+            pick(Some("block:cli-made")).as_deref(),
+            Some("client:ipad"),
+            "a CLI owner isn't an app"
+        );
+        assert_eq!(pick(None).as_deref(), Some("client:ipad"));
+        let none = app_for(json!({"clients": []}), &session, &blocks, None).unwrap();
+        assert_eq!(none, None);
     }
 
     #[test]
